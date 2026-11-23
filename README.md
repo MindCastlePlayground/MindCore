@@ -28,7 +28,7 @@ python mindcore.py transfer --from codex --session $threadId --to claude-code --
 
 - **Claude Desktop 的个人 Chat 只能迁出。** 可将隐私导出中的 Chat 迁到 Claude Desktop 的 Code 模式或其他支持的目标。Anthropic 的个人 Chat 没有外部会话导入入口，个人隐私导出也没有重新导入入口。需要保留个人 Chat 原会话并往返迁移时，这一步无法完成。仓库因此以私有方式交付。[Claude 入门说明](https://support.claude.com/en/articles/8114491-get-started-with-claude) · [Claude 数据导出说明](https://support.claude.com/en/articles/9450526-export-your-claude-data)
 - **签名和加密思考随原会话保留。** Codex 和 Claude Code 回迁时保留源会话的原始加密或签名条目，并追加可迁移的正文和压缩信息。目标 Agent 无法复用其他提供方的签名，回迁时也无法从明文重建相应的加密内容。图片、工具事件及独立子会话以源备份为准。
-- **实测范围。** 已在隔离数据目录验证 Codex 原生历史分页，以及 Codex、Claude Code、OpenCode、DSH 和 Kimi Code 的 MCP 断连后续接回传。使用本地模拟模型和原生运行时验证了 Claude Code → Kimi Code → 原 Claude Code 会话的往返，也验证了 DSH 回迁后继续读取原会话和新增压缩段。各 Desktop 客户端的实际界面续聊和各提供方的真实模型推理仍待完整验证。
+- **实测范围。** 已在隔离数据目录验证 Codex 原生历史分页，以及 Codex、Claude Code、OpenCode、DSH 和 Kimi Code 的 MCP 断连后续接回传。使用本地模拟模型和原生运行时验证了 Claude Code → Kimi Code → 原 Claude Code 会话的往返，也验证了 DSH 和 OpenCode 回迁后继续读取原会话和新增压缩段。各 Desktop 客户端的实际界面续聊和各提供方的真实模型推理仍待完整验证。
 
 ## 迁移 Claude Code 会话
 

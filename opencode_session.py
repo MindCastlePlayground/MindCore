@@ -72,7 +72,7 @@ class OpenCodeSession:
 
     @staticmethod
     def _id(prefix, seed):
-        # OpenCode IDs use an alphabetic prefix and a lowercase alphanumeric suffix.
+        # Deterministic IDs for imports use an alphabetic prefix and a hex suffix.
         suffix = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:26]
         return f"{prefix}_{suffix}"
 
@@ -246,7 +246,7 @@ class OpenCodeSession:
         cli = cls.executable(executable)
         source = json.loads(original)
         info, before = source["info"], source["messages"]
-        if info["id"] != session or not re.fullmatch(r"ses_[a-z0-9]+", session):
+        if info["id"] != session or not re.fullmatch(r"ses_[A-Za-z0-9]+", session):
             raise ValueError("OpenCode 原会话 ID 与迁出快照不一致")
         if any("type" not in message for message in before):
             raise ValueError("OpenCode 原会话回迁需要 2.x 原生导出")
