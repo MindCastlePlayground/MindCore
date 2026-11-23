@@ -7,9 +7,12 @@ import json
 import os
 import re
 import shutil
+import tomllib
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+
+from agent_runner import Acp, AgentError, Runner
 
 
 class KimiSession:
@@ -273,12 +276,64 @@ class KimiSession:
         with wire_path.open('rb') as wire:
             for expected in wire_records:
                 actual = json.loads(wire.readline())
+                if expected['type'] == 'metadata' and actual.get('protocol_version') == '1.5':
+                    # Kimi upgrades the imported 1.0 header the first time it loads the session.
+                    expected = {**expected, 'protocol_version': '1.5'}
                 if any(actual.get(key) != value for key, value in expected.items() if key not in ('time', 'created_at')):
                     raise ValueError(f'已有 Kimi 会话的迁移前缀不匹配：{wire_path}')
         if not cls._index_has(home, session_id):
             with (home / 'session_index.jsonl').open('a', encoding='utf-8', newline='\n') as stream:
                 stream.write(json.dumps(index_entry, ensure_ascii=False) + '\n')
         return session_id, wire_path
+
+    @classmethod
+    def bind(cls, home, project, session, wire, model, timeout):
+        current = cls.bound_model(wire)
+        if current and (not model or current == model):
+            return current
+        try:
+            command = Runner.executable('kimi')
+        except AgentError:
+            if model:
+                raise
+            return None
+        config_path = home / 'config.toml'
+        try:
+            with config_path.open('rb') as stream:
+                config = tomllib.load(stream)
+        except FileNotFoundError:
+            config = {}
+        except tomllib.TOMLDecodeError:
+            raise ValueError(f'Kimi 配置格式无效：{config_path}') from None
+        default = config.get('default_model')
+        if not model and not default:
+            return None
+        models = config.get('models', {})
+        providers = config.get('providers', {})
+        profile = {**Runner.DEFAULTS['kimi-code'], 'command': command, 'env': {'KIMI_CODE_HOME': str(home)}}
+        inherited = list(profile['inherit_env'])
+        for alias in (default, model):
+            provider = providers.get(models.get(alias, {}).get('provider'), {})
+            key_name = provider.get('api_key_env')
+            if isinstance(key_name, str):
+                inherited.append(key_name.upper())
+        profile['inherit_env'] = inherited
+        Acp.prepare(profile, project, session, model, timeout)
+        current = cls.bound_model(wire)
+        if not current or (model and current != model):
+            raise AgentError('Kimi 未写入所选模型的会话绑定')
+        return current
+
+    @staticmethod
+    def bound_model(wire):
+        alias = None
+        with wire.open('rb') as stream:
+            for line in stream:
+                row = json.loads(line)
+                if (row.get('agentId') == 'main' and 'modelAlias' in row
+                        and row.get('type') in {'profile.bind', 'config.update'}):
+                    alias = row.get('modelAlias')
+        return alias
 
     @staticmethod
     def _turn_records(messages, stamp_ms, turn_offset=0):

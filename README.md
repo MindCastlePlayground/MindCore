@@ -93,7 +93,7 @@ Claude Chat 的隐私导出通过设置页获取。导出有多条会话时须�
 
 Kimi Code CLI 和 Desktop 共享本地会话。在 CLI 用 `kimi session list` 查找导入记录，也可以在 Desktop 打开对应项目后从侧栏选择会话。如果迁移指定了隔离目录，客户端须使用同一个 `KIMI_CODE_HOME`。迁出时，同一用户输入只保留一份，压缩段保留摘要正文。此前导入了重复消息的会话仍可使用，重新迁出相同的 Kimi 日志会生成一份修正后的会话。[Kimi Code 会话共享文档](https://www.kimi.com/code/docs/en/kimi-code-desktop/project-and-session-management.html#sharing-sessions-with-the-cli)
 
-Kimi Code 2.3.1 首次用 CLI 的 `-p` 批处理模式续接导入会话时，用 `kimi -S <会话ID> -m <模型别名> -p "继续原任务"` 选择已配置的模型。
+已安装 Kimi CLI 且目标目录的 `config.toml` 配有 `default_model` 时，迁移会通过本地 ACP 绑定默认模型，无需发起推理。也可以在 `transfer` 中加 `--model <模型别名>` 指定模型。绑定后可直接运行 `kimi -S <会话ID> -p "继续原任务"`。离线导入后，可以在首次续聊时加 `-m <模型别名>` 绑定模型。[Kimi Code 配置说明](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/config-files.html)
 
 OpenCode 目标要求 `--model provider/model`，请填客户端中的实际模型名。默认通过 `opencode debug paths db` 定位当前环境的数据库，导入后可在使用该数据库的 CLI 或 Desktop 项目中打开同一会话。指定 `--target-home` 时，`data`、`state`、`config`、`cache` 对应 OpenCode 的 XDG 目录，数据库在 `db/opencode.db`。用 `--source-home` 读取这种隔离目录，或让客户端指向该数据库。Windows 下，标准安装的 OpenCode Desktop 可以使用随应用附带的 CLI。自定义安装时可传 `--opencode-cli <原生可执行文件>`。[OpenCode 数据库路径说明](https://opencode.ai/docs/cli#paths)
 

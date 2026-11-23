@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from uuid import UUID
 
+from agent_runner import AgentError
 from claude_session import ClaudeSession
 from dsh_session import DshSession
 from kimi_session import KimiSession
@@ -545,6 +546,13 @@ class PortableMigration:
         receipt = {**result, 'provider': args.target}
         cls.save_return_point(args, receipt, data, source, home, project)
         Archive.json(run / 'target.json', receipt)
+        if args.target in ('kimi-code', 'kimi-desktop'):
+            try:
+                model = KimiSession.bind(home, project, session, path, args.model, args.timeout)
+            except (AgentError, OSError, ValueError) as error:
+                raise ValueError(f'Kimi 会话 {session} 已写入，原生模型绑定失败：{error}') from None
+            if model:
+                print(f'Kimi 已绑定模型 {model}')
         return 0
 
     @staticmethod
@@ -831,7 +839,7 @@ class Cli:
         transfer.add_argument('--project', type=Path, help='目标项目目录，按会话 ID 读取时默认沿用来源项目')
         transfer.add_argument('--title', help='目标会话标题')
         transfer.add_argument('--target-home', type=Path, help='目标 Agent 的本地数据目录，可用于隔离试迁移')
-        transfer.add_argument('--model', help='OpenCode 目标续聊所用的 provider/model')
+        transfer.add_argument('--model', help='OpenCode 的 provider/model 或 Kimi 的模型别名')
         transfer.add_argument('--opencode-cli', type=Path, help='OpenCode 原生可执行文件路径')
         merge = commands.add_parser('return', help='把目标会话的增量写回原会话')
         return_source = merge.add_mutually_exclusive_group(required=True)

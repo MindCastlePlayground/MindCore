@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from opencode_session import OpenCodeSession
@@ -161,49 +162,72 @@ class Protocol:
 
 
 class Acp:
-    def __init__(self, job, store):
+    def __init__(self, job, store=None):
         self.job, self.store = job, store
-        self.identity = job['job_id']
+        self.identity = job.get('job_id')
         self.session = None
         self.fragments = []
         self.cancelled = False
 
-    def run(self):
+    @classmethod
+    def prepare(cls, profile, cwd, session, model, timeout):
+        client = cls({'profile': profile, 'cwd': str(cwd), 'resume_session': session})
+        with client.connected():
+            session_data = client.open_session(timeout)
+            if model:
+                client.set_model(session_data, model, timeout)
+
+    @contextmanager
+    def connected(self):
         profile = self.job['profile']
         process = Runner.launch(profile, profile.get('args', []), self.job['cwd'])
         self.protocol = Protocol(process)
         try:
-            init = self.call('initialize', {'protocolVersion': 1, 'clientCapabilities': {},
-                                           'clientInfo': {'name': 'mindcore', 'version': '0.1.0'}}, 60)
-            if init['protocolVersion'] != 1:
-                raise AgentError('Agent 未接受 ACP v1')
-            params = {'cwd': self.job['cwd'], 'mcpServers': profile.get('mcp_servers', [])}
-            previous = self.job.get('resume_session')
-            if previous:
-                resume_method = profile.get('resume_method', 'session/load')
-                capabilities = init.get('agentCapabilities', {})
-                if resume_method == 'session/resume':
-                    supported = 'resume' in capabilities.get('sessionCapabilities', {})
-                else:
-                    supported = capabilities.get('loadSession')
-                if not supported:
-                    raise AgentError(f'ACP Agent 未声明 {resume_method}')
-                session_data = self.call(resume_method, {**params, 'sessionId': previous}, 60)
-                self.session = previous
+            yield
+        finally:
+            self.protocol.close()
+
+    def open_session(self, timeout):
+        init = self.call('initialize', {'protocolVersion': 1, 'clientCapabilities': {},
+                                       'clientInfo': {'name': 'mindcore', 'version': '0.1.0'}}, timeout)
+        if init['protocolVersion'] != 1:
+            raise AgentError('Agent 未接受 ACP v1')
+        profile = self.job['profile']
+        params = {'cwd': self.job['cwd'], 'mcpServers': profile.get('mcp_servers', [])}
+        previous = self.job.get('resume_session')
+        if previous:
+            resume_method = profile.get('resume_method', 'session/load')
+            capabilities = init.get('agentCapabilities', {})
+            if resume_method == 'session/resume':
+                supported = 'resume' in capabilities.get('sessionCapabilities', {})
             else:
-                session_data = self.call('session/new', params, 60)
-                self.session = session_data['sessionId']
+                supported = capabilities.get('loadSession')
+            if not supported:
+                raise AgentError(f'ACP Agent 未声明 {resume_method}')
+            session_data = self.call(resume_method, {**params, 'sessionId': previous}, timeout)
+            self.session = previous
+        else:
+            session_data = self.call('session/new', params, timeout)
+            self.session = session_data['sessionId']
+        return session_data
+
+    def set_model(self, session_data, model, timeout):
+        option = next((entry for entry in (session_data.get('configOptions') or [])
+                       if entry.get('category') == 'model'), None)
+        if option:
+            self.call('session/set_config_option', {'sessionId': self.session, 'configId': option['id'],
+                                                    'value': model}, timeout)
+        else:
+            self.call('session/set_model', {'sessionId': self.session, 'modelId': model}, timeout)
+
+    def run(self):
+        with self.connected():
+            session_data = self.open_session(60)
             self.store.session(self.identity, self.session)
             self.fragments.clear()
             model = self.job.get('model')
             if model:
-                option = next((entry for entry in (session_data.get('configOptions') or [])
-                               if entry.get('category') == 'model'), None)
-                if option:
-                    self.call('session/set_config_option', {'sessionId': self.session, 'configId': option['id'],
-                                                            'value': model}, 30)
-                else:
-                    self.call('session/set_model', {'sessionId': self.session, 'modelId': model}, 30)
+                self.set_model(session_data, model, 30)
             result = self.call('session/prompt', {'sessionId': self.session, 'prompt': [
                 {'type': 'text', 'text': Runner.prompt(self.job)},
             ]})
@@ -213,14 +237,12 @@ class Acp:
             if reason != 'end_turn':
                 return 'failed', ''.join(self.fragments), reason
             return 'completed', ''.join(self.fragments), reason
-        finally:
-            self.protocol.close()
 
     def call(self, method, params, timeout=None):
         request = self.protocol.request(method, params)
         deadline = time.monotonic() + timeout if timeout else None
         while True:
-            if self.store.tick(self.identity) and not self.cancelled:
+            if self.store is not None and self.store.tick(self.identity) and not self.cancelled:
                 if method != 'session/prompt':
                     return self.abort_start()
                 self.protocol.send(method='session/cancel', params={'sessionId': self.session})
@@ -256,6 +278,9 @@ class Acp:
             return
         if method != 'session/request_permission' or params.get('sessionId') != self.session:
             self.protocol.send(id=event['id'], error={'code': -32601, 'message': 'Unsupported client request'})
+            return
+        if self.store is None:
+            self.protocol.send(id=event['id'], result={'outcome': {'outcome': 'cancelled'}})
             return
         request = str(event['id'])
         self.store.permission(self.identity, request, params)
