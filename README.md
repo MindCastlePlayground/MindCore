@@ -28,7 +28,7 @@ python mindcore.py transfer --from codex --session $threadId --to claude-code --
 
 - **Claude Desktop 的个人 Chat 只能迁出。** 可将隐私导出中的 Chat 迁到 Claude Desktop 的 Code 模式或其他支持的目标。Anthropic 的个人 Chat 没有外部会话导入入口，个人隐私导出也没有重新导入入口。需要保留个人 Chat 原会话并往返迁移时，这一步无法完成。仓库因此以私有方式交付。[Claude 入门说明](https://support.claude.com/en/articles/8114491-get-started-with-claude) · [Claude 数据导出说明](https://support.claude.com/en/articles/9450526-export-your-claude-data)
 - **签名和加密思考随原会话保留。** Codex 和 Claude Code 回迁时保留源会话的原始加密或签名条目，并追加可迁移的正文和压缩信息。目标 Agent 无法复用其他提供方的签名，回迁时也无法从明文重建相应的加密内容。图片、工具事件及独立子会话以源备份为准。
-- **实测范围。** 已在隔离数据目录验证 Codex 原生历史分页，以及 Codex、Claude Code 和 Kimi Code 的 MCP 断连后续接回传。使用本地模拟模型验证了 Claude Code → Kimi Code → 原 Claude Code 会话的往返。DSH 已验证原生 ACP 新建和恢复。各 Desktop 客户端的实际界面续聊和各提供方的真实模型推理仍待完整验证。
+- **实测范围。** 已在隔离数据目录验证 Codex 原生历史分页，以及 Codex、Claude Code、OpenCode、DSH 和 Kimi Code 的 MCP 断连后续接回传。使用本地模拟模型和原生运行时验证了 Claude Code → Kimi Code → 原 Claude Code 会话的往返，也验证了 DSH 回迁后继续读取原会话和新增压缩段。各 Desktop 客户端的实际界面续聊和各提供方的真实模型推理仍待完整验证。
 
 ## 迁移 Claude Code 会话
 
@@ -90,6 +90,8 @@ python mindcore.py transfer --from claude-chat --source-file $conversationsJson 
 Claude Chat 的隐私导出通过设置页获取。导出有多条会话时须指定 `--native-session`。备份只保存选中的会话，保留其中的全部 JSON 字段和原始文本，其余账户数据不复制。上传附件原文件不随个人隐私导出提供。[Claude 隐私导出说明](https://support.claude.com/en/articles/9450526-export-your-claude-data)
 
 读取压缩的 DSH 日志和写入 DSH 目标都需要 PATH 上的 `zstd`。DSH Desktop 和 CLI 共享 `DSH_HOME`，默认使用 `~/.dsh`。导入后可在 Desktop 中选择对应项目和会话，也可用 DSH SDK 的 `session/resume` 恢复。试迁移时，从设置了同一个 `DSH_HOME` 的终端启动已退出的 Desktop。无文件头的 DSH JSONL 和脱离 `state.json` 的 Kimi wire 需要加 `--native-session`。[DeepSeek Harness Desktop 说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)
+
+旧版 MindCore 导入的 DSH 会话在第一次续聊后可能无法再次打开，原生错误为 `system/message requires a protected first surface head`。用当前版本重跑原迁移会生成新的 DSH 会话。如需保留旧会话里的新增正文，可用 `transfer --from dsh --source-file <旧日志> --to dsh --project <项目>` 迁入新会话。原日志会留在原位，操作目录也会保留一份备份。
 
 Kimi Code CLI 和 Desktop 共享本地会话。在 CLI 用 `kimi session list` 查找导入记录，也可以在 Desktop 打开对应项目后从侧栏选择会话。如果迁移指定了隔离目录，客户端须使用同一个 `KIMI_CODE_HOME`。迁出时，同一用户输入只保留一份，压缩段保留摘要正文。此前导入了重复消息的会话仍可使用，重新迁出相同的 Kimi 日志会生成一份修正后的会话。[Kimi Code 会话共享文档](https://www.kimi.com/code/docs/en/kimi-code-desktop/project-and-session-management.html#sharing-sessions-with-the-cli)
 

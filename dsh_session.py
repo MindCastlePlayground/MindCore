@@ -14,6 +14,7 @@ from pathlib import Path
 
 class DshSession:
     VERSION = 4
+    IMPORT_REVISION = 2
     LOG_NAME = "session.v4.jsonl.zstd"
     NAMESPACE = uuid.UUID("c539e638-9a04-4c65-9df0-a15f3c462d48")
 
@@ -59,8 +60,9 @@ class DshSession:
         pre-existing valid prefix is retained, including later native events.
         """
         home, project = Path(home).resolve(), Path(project).resolve()
+        # Older imports can no longer be restored after DSH writes a system prompt to them.
         fingerprint = json.dumps(
-            {"identity": str(identity), "project": str(project)},
+            {"identity": str(identity), "project": str(project), "importRevision": cls.IMPORT_REVISION},
             ensure_ascii=False, sort_keys=True, separators=(",", ":"),
         )
         session_id = str(uuid.uuid5(cls.NAMESPACE, fingerprint))
@@ -72,7 +74,7 @@ class DshSession:
         header = {"type": "session", "version": cls.VERSION, "id": session_id,
                   "cwd": str(project), "createdAt": int(time.time() * 1000),
                   "isSeeded": False, "delegationDepth": 0}
-        desired = [header, *cls._events(session_id, rows, title=title)]
+        desired = [header, *cls._events(session_id, rows, title=title, seed_system_head=True)]
         zstd = cls._zstd()
         if not target.exists():
             temp = target.with_name(target.name + "." + uuid.uuid4().hex + ".tmp")
@@ -101,6 +103,10 @@ class DshSession:
         prior = cls._decode(original, zstd)
         if prior[0].get("id") != session:
             raise ValueError("DSH 原会话 ID 与历史快照不符")
+        first_surface = next((entry for entry in prior[1:] if "surfaceOp" in entry), None)
+        if (first_surface and first_surface["type"] != "system/message"
+                and any(entry["type"] == "system/message" for entry in prior[1:])):
+            raise ValueError("DSH 原会话缺少开头的系统消息。请先把原日志迁入新的 DSH 会话再继续")
         started, ended, latest_turn, seq = 0, 0, 0, -1
         for entry in prior[1:]:
             number = entry.get("seq")
@@ -146,7 +152,7 @@ class DshSession:
         return path
 
     @classmethod
-    def _events(cls, session, rows, seq=0, turn=0, title=None):
+    def _events(cls, session, rows, seq=0, turn=0, title=None, seed_system_head=False):
         if not isinstance(rows, list) or not rows:
             raise ValueError("DSH import needs at least one history row")
         desired = []
@@ -158,12 +164,12 @@ class DshSession:
         def event(kind, data):
             nonlocal seq
             entry = {"seq": seq, "time": int(time.time() * 1000), "type": kind, "data": data}
-            if kind in {"user/message", "assistant/message"}:
+            if kind in {"system/message", "user/message", "assistant/message"}:
                 entry["surfaceOp"] = "append"
             desired.append(entry)
             seq += 1
 
-        for row in rows:
+        for index, row in enumerate(rows):
             if not isinstance(row, dict) or row.get("kind") not in {"message", "compact"}:
                 raise ValueError("invalid MindCore session row")
             text = row.get("text")
@@ -189,6 +195,12 @@ class DshSession:
                 step += 1
                 event("step/start", {"turn": turn, "step": step})
                 open_step = True
+            if seed_system_head and index == 0:
+                # DSH fills the protected head with its own system prompt on the first native turn.
+                system_id = str(uuid.uuid5(cls.NAMESPACE, f'{session}:system'))
+                event("system/message", {"turn": turn, "step": step, "message": {
+                    "id": system_id, "role": "system", "source": {"kind": "system-prompt"}, "content": [],
+                }})
             message_id = str(uuid.uuid5(cls.NAMESPACE, f'{session}:{row.get("id", "")}:{seq}'))
             message_text = '[上下文压缩]\n' + text if compact else text
             message = {"content": [{"type": "text", "text": message_text}], "id": message_id, "role": role,
