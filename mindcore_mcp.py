@@ -238,6 +238,7 @@ class Server:
             raise AgentError('cwd 必须是目录')
         resume_job = args.get('resume_job_id')
         resume = args.get('resume_session')
+        model = args.get('model')
         prompt = args['prompt']
         if args.get('handoff'):
             source = self.confined(args['handoff'])
@@ -260,9 +261,12 @@ class Server:
                     or previous['caller'] != args.get('caller')):
                 raise AgentError('续接任务必须属于同一调用方和 Agent，并有原生会话 ID')
             resume = previous['session_id']
+            if model is None:
+                model = spec.get('model')
         self.validate_session(resume)
         resume = self.native_session(name, profile, resume)
-        spec = {**args, 'prompt': prompt, 'cwd': str(cwd), 'profile': profile, 'resume_session': resume}
+        spec = {**args, 'prompt': prompt, 'cwd': str(cwd), 'profile': profile, 'resume_session': resume,
+                'model': model}
         if args.get('wake_caller'):
             route = self.callers.get(args.get('caller'))
             if not route or not route.get('session_id'):
@@ -272,10 +276,13 @@ class Server:
             if not caller_cwd.is_dir():
                 raise AgentError('唤起路由的 cwd 必须是目录')
             agent = route['agent']
+            caller_model = route.get('model')
+            if caller_model is not None and (not isinstance(caller_model, str) or not caller_model.strip()):
+                raise AgentError('唤起路由的 model 必须是非空字符串')
             caller_profile = Runner.profile(agent, self.profiles[agent])
             session = self.native_session(agent, caller_profile, route['session_id'])
             spec['wake_route'] = {'agent': agent, 'cwd': str(caller_cwd), 'resume_session': session,
-                                  'profile': caller_profile}
+                                  'profile': caller_profile, 'model': caller_model}
         return self.enqueue(self.store, spec)
 
     @staticmethod

@@ -28,7 +28,7 @@ python mindcore.py transfer --from codex --session $threadId --to claude-code --
 
 - **Claude Desktop 的个人 Chat 只能迁出。** 可将隐私导出中的 Chat 迁到 Claude Desktop 的 Code 模式或其他支持的目标。Anthropic 的个人 Chat 没有外部会话导入入口，个人隐私导出也没有重新导入入口。需要保留个人 Chat 原会话并往返迁移时，这一步无法完成。仓库因此以私有方式交付。[Claude 入门说明](https://support.claude.com/en/articles/8114491-get-started-with-claude) · [Claude 数据导出说明](https://support.claude.com/en/articles/9450526-export-your-claude-data)
 - **签名和加密思考随原会话保留。** Codex 和 Claude Code 回迁时保留源会话的原始加密或签名条目，并追加可迁移的正文和压缩信息。目标 Agent 无法复用其他提供方的签名，回迁时也无法从明文重建相应的加密内容。图片、工具事件及独立子会话以源备份为准。
-- **实测范围。** 已在隔离数据目录验证 Codex 原生历史分页和同会话续接，以及 Codex 和 Kimi Code 的 MCP 断连后续接回传。DSH 已验证原生 ACP 新建和恢复。各 Desktop 客户端的真实界面续聊，以及各提供方的真实模型推理，仍待完整验证。
+- **实测范围。** 已在隔离数据目录验证 Codex 原生历史分页，以及 Codex、Claude Code 和 Kimi Code 的 MCP 断连后续接回传。使用本地模拟模型验证了 Claude Code → Kimi Code → 原 Claude Code 会话的往返。DSH 已验证原生 ACP 新建和恢复。各 Desktop 客户端的实际界面续聊和各提供方的真实模型推理仍待完整验证。
 
 ## 迁移 Claude Code 会话
 
@@ -93,6 +93,8 @@ Claude Chat 的隐私导出通过设置页获取。导出有多条会话时须�
 
 Kimi Code CLI 和 Desktop 共享本地会话。在 CLI 用 `kimi session list` 查找导入记录，也可以在 Desktop 打开对应项目后从侧栏选择会话。如果迁移指定了隔离目录，客户端须使用同一个 `KIMI_CODE_HOME`。迁出时，同一用户输入只保留一份，压缩段保留摘要正文。此前导入了重复消息的会话仍可使用，重新迁出相同的 Kimi 日志会生成一份修正后的会话。[Kimi Code 会话共享文档](https://www.kimi.com/code/docs/en/kimi-code-desktop/project-and-session-management.html#sharing-sessions-with-the-cli)
 
+Kimi Code 2.3.1 首次用 CLI 的 `-p` 批处理模式续接导入会话时，用 `kimi -S <会话ID> -m <模型别名> -p "继续原任务"` 选择已配置的模型。
+
 OpenCode 目标要求 `--model provider/model`，请填客户端中的实际模型名。默认通过 `opencode debug paths db` 定位当前环境的数据库，导入后可在使用该数据库的 CLI 或 Desktop 项目中打开同一会话。指定 `--target-home` 时，`data`、`state`、`config`、`cache` 对应 OpenCode 的 XDG 目录，数据库在 `db/opencode.db`。用 `--source-home` 读取这种隔离目录，或让客户端指向该数据库。Windows 下，标准安装的 OpenCode Desktop 可以使用随应用附带的 CLI。自定义安装时可传 `--opencode-cli <原生可执行文件>`。[OpenCode 数据库路径说明](https://opencode.ai/docs/cli#paths)
 
 ```powershell
@@ -148,7 +150,7 @@ command = "python"
 args = ["C:/work/MindCore/mindcore_mcp.py", "--state", "C:/work/MindCore/.mindcore/jobs.sqlite", "serve", "--root", "C:/work/project"]
 ```
 
-- 调用 `dispatch` 时传 `agent`、`cwd`、`prompt`，保存返回的 `job_id`。断开连接后后台任务继续运行。重新连接后用 `status` 查看执行结果。需要继续同一个执行方会话时，用新的 `dispatch` 传 `resume_job_id`。
+- 调用 `dispatch` 时传 `agent`、`cwd`、`prompt`，保存返回的 `job_id`。断开连接后后台任务继续运行。重新连接后用 `status` 查看执行结果。需要继续同一个执行方会话时，用新的 `dispatch` 传 `resume_job_id`。续接沿用原任务明确指定的模型，也可以传新的 `model`。
 - 传 `caller` 可在客户端重连后使用 `inbox` 收取已结束的任务。处理完用 `ack` 确认。
 - 要直接唤起调用方原会话，将下面的配置保存为 JSON 并在启动参数末尾追加 `--config` 和该文件的绝对路径。给 `dispatch` 传同名 `caller` 和 `wake_caller: true`。后台会话结束后，原会话会收到任务状态和回复。回传正文超过 16,000 个字符时，通知包含前 16,000 个字符，完整结果可通过 MCP 的 `status` 读取。也可用 `status` 查询 `wake_job_id`。原会话被占用等原因导致唤起失败时，待会话空闲后调用 `wake` 并传 `retry: true`。
 
@@ -164,6 +166,8 @@ args = ["C:/work/MindCore/mindcore_mcp.py", "--state", "C:/work/MindCore/.mindco
 }
 ```
 
-`agents` 列出启动方式。CLI 和 Desktop 共享本地会话存储时，唤起会通过对应运行时续接原生 ID。Claude Desktop 使用 Code 会话。DSH 使用自带的 ACP profile，在 Windows 标准安装下可以直接调用 Desktop 附带的运行时。启动和续接使用同一个 `DSH_HOME`。
+`callers` 的每条唤起路由可加 `model`，指定调用方继续时使用的模型。省略时使用该 Agent 的默认模型选择。该设置独立于后台任务的模型。CLI 和 Desktop 共享本地会话存储时，唤起会通过对应运行时续接原生 ID。Claude Desktop 使用 Code 会话。
+
+`agents` 列出启动方式。DSH 使用自带的 ACP profile，在 Windows 标准安装下可以直接调用 Desktop 附带的运行时。启动和续接使用同一个 `DSH_HOME`。
 
 配置文件的 `agents` 可指定某个 Agent 的 `command`、`args`、`transport`、`env` 或 `inherit_env`。ACP 配置还接受 `mcp_servers`，可在新建或恢复的会话中挂载所需的 MCP 服务。状态库保存在本机，其中包含后台任务提示词和回复。
