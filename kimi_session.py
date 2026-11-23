@@ -1,0 +1,320 @@
+"""Create locally readable Kimi Code sessions from portable conversation rows."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+class KimiSession:
+    """Write a Kimi Code session using its imported-session wire format."""
+
+    _NAMESPACE = uuid.UUID("14c67671-40f9-5cb3-9f4a-96e5c340e56b")
+
+    @classmethod
+    def return_rows(
+        cls, path: Path, original: bytes, session: str, rows: list, backup: Path
+    ) -> Path:
+        """Append portable rows to one Kimi session and preserve an exact backup.
+
+        The operation is idempotent for the same original bytes and rows,
+        including retries with a fresh backup directory. A wire suffix that
+        does not match the requested rows is refused. Returns the native wire
+        path; the operation directory receives exact wire and state backups.
+        """
+        path, backup = Path(path).resolve(), Path(backup).resolve()
+        sid = cls._safe_id(session)
+        if not backup.is_dir():
+            raise ValueError("backup must be an existing operation directory")
+        if not isinstance(original, bytes) or not isinstance(rows, list):
+            raise TypeError("original must be bytes and rows must be a list")
+        state_path = path.parents[2] / "state.json"
+        try:
+            current_state_bytes = state_path.read_bytes()
+            state = json.loads(current_state_bytes)
+        except (OSError, ValueError) as exc:
+            raise ValueError("Kimi session state is missing or invalid") from exc
+        if state.get("id") != sid or path.name != "wire.jsonl" or path.parent.name != "main" or path.parent.parent.name != "agents":
+            raise ValueError("Kimi wire path and session ID do not match")
+        if state.get("version") != 2:
+            raise ValueError("unsupported Kimi session state version")
+        try:
+            existing_records = [json.loads(line) for line in original.splitlines() if line.strip()]
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("original Kimi wire is not valid JSONL") from exc
+        if not existing_records or existing_records[0].get("type") != "metadata":
+            raise ValueError("original Kimi wire has no metadata header")
+        protocol = existing_records[0].get("protocol_version")
+        if protocol not in {"1.0", "1.5"}:
+            raise ValueError(f"unsupported Kimi wire protocol: {protocol!r}")
+        normalized = []
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict) or row.get("kind") not in {"message", "compact"}:
+                raise ValueError(f"invalid portable row at index {index}")
+            text, role = row.get("text"), row.get("role")
+            if not isinstance(text, str):
+                raise ValueError(f"portable row text at index {index} must be a string")
+            if row["kind"] == "message" and role not in {"user", "assistant"}:
+                raise ValueError(f"unsupported portable role at index {index}")
+            if row["kind"] == "compact" and role is not None:
+                raise ValueError(f"compact row at index {index} must have null role")
+            normalized.append({"id": str(row.get("id", index)), "kind": row["kind"], "role": role, "text": text})
+        if not normalized:
+            raise ValueError("no rows to append")
+
+        wire_backup = backup / "original-wire.jsonl"
+        state_backup = backup / "original-state.json"
+        if wire_backup.exists():
+            if wire_backup.read_bytes() != original:
+                raise ValueError("backup contains different original Kimi wire bytes")
+        else:
+            cls._write_exclusive(wire_backup, original)
+        if state_backup.exists():
+            try:
+                if json.loads(state_backup.read_bytes()).get("id") != sid:
+                    raise ValueError("backup contains a different Kimi session state")
+            except (OSError, ValueError) as exc:
+                raise ValueError("backup contains an invalid Kimi session state") from exc
+        else:
+            cls._write_exclusive(state_backup, current_state_bytes)
+
+        current_wire = path.read_bytes()
+        appended_records: list[dict] = []
+        appended_bytes = b""
+        turn_offset = sum(record.get("type") == "turn.prompt" for record in existing_records)
+        original_hash = hashlib.sha256(original).hexdigest()
+        rows_hash = hashlib.sha256(json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        if current_wire == original:
+            stamp_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        else:
+            if not current_wire.startswith(original):
+                raise ValueError("Kimi wire changed since snapshot; refusing to append")
+            appended_bytes = current_wire[len(original):]
+            if not original.endswith((b"\n", b"\r")):
+                if not appended_bytes.startswith(b"\n"):
+                    raise ValueError("Kimi wire changed since snapshot; refusing to append")
+                appended_bytes = appended_bytes[1:]
+            try:
+                appended_records = [json.loads(line) for line in appended_bytes.splitlines() if line.strip()]
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError("Kimi wire has invalid appended JSONL") from exc
+            if not appended_records:
+                raise ValueError("Kimi wire changed since snapshot; refusing to append")
+            stamp_ms = next((record.get("time") for record in appended_records if isinstance(record.get("time"), int)), 0)
+
+        messages = []
+        for row_index, row in enumerate(normalized):
+            role = "user" if row["kind"] == "compact" else row["role"]
+            message_text = ("[迁移前的上下文压缩点]\n" + row["text"]) if row["kind"] == "compact" else row["text"]
+            message_id = uuid.uuid5(cls._NAMESPACE, f"{sid}:{original_hash}:{rows_hash}:{row_index}").hex
+            message = {"role": role, "content": [{"type": "text", "text": message_text}], "toolCalls": [], "id": message_id}
+            event = {"type": "context.append_message", "message": message}
+            if row["kind"] == "compact":
+                event["mindcoreCompact"] = row["text"]
+            messages.append(event)
+        desired = list(cls._turn_records(messages, stamp_ms, turn_offset))
+        separator = b"" if original.endswith((b"\n", b"\r")) else b"\n"
+        suffix = b"".join(json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n" for record in desired)
+        expected_wire = original + separator + suffix
+        if current_wire == original:
+            if state_path.read_bytes() != current_state_bytes:
+                raise ValueError("Kimi session state changed after the supplied snapshot")
+            if path.read_bytes() != original:
+                raise ValueError("Kimi session changed before append")
+            cls._atomic_write(path, expected_wire)
+            current_wire = expected_wire
+        else:
+            def without_time(record):
+                result = dict(record)
+                result.pop("time", None)
+                return result
+            if len(appended_records) != len(desired) or [without_time(r) for r in appended_records] != [without_time(r) for r in desired]:
+                raise ValueError("Kimi wire suffix does not match the requested rows")
+
+        updated = dict(state)
+        updated["updatedAt"] = stamp_ms
+        updated["lastTurnReason"] = "completed"
+        latest_user = next((row["text"] for row in reversed(normalized) if row["kind"] == "message" and row["role"] == "user"), None)
+        if latest_user is not None:
+            updated["lastPrompt"] = latest_user[:200]
+        updated_bytes = (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        if path.read_bytes() != current_wire or state_path.read_bytes() != current_state_bytes:
+            raise ValueError("Kimi session changed during return; the original wire is in the backup")
+        if current_state_bytes != updated_bytes:
+            cls._atomic_write(state_path, updated_bytes)
+        return path
+
+    @staticmethod
+    def _write_exclusive(path: Path, data: bytes) -> None:
+        with path.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    @staticmethod
+    def _atomic_write(path: Path, data: bytes) -> None:
+        temp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+        try:
+            with temp.open("xb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+    @staticmethod
+    def source(home: Path, session_id: str) -> tuple[Path, Path, str | None]:
+        """Locate one native Kimi session by ID without exposing its messages."""
+        sid = KimiSession._safe_id(session_id)
+        root = Path(home).resolve()
+        sessions = root / "sessions"
+        matches: list[tuple[Path, Path, str | None]] = []
+        if not sessions.is_dir():
+            raise FileNotFoundError(f"Kimi session not found: {sid}")
+        for session_dir in sessions.glob(f"*/{sid}"):
+            resolved = session_dir.resolve()
+            if not resolved.is_relative_to(sessions.resolve()) or not resolved.is_dir():
+                continue
+            try:
+                state = json.loads((resolved / "state.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if state.get("id") != sid:
+                continue
+            cwd = state.get("cwd")
+            if not isinstance(cwd, str) or not cwd:
+                continue
+            wire = resolved / "agents" / "main" / "wire.jsonl"
+            if wire.is_file():
+                matches.append((wire, Path(cwd), state.get("title") if isinstance(state.get("title"), str) else None))
+        if not matches:
+            raise FileNotFoundError(f"Kimi session not found or invalid: {sid}")
+        if len(matches) > 1:
+            raise ValueError(f"duplicate Kimi session ID: {sid}")
+        return matches[0]
+
+    @staticmethod
+    def _safe_id(session_id: str) -> str:
+        if (not isinstance(session_id, str) or session_id in {".", ".."}
+                or not re.fullmatch(r"[A-Za-z0-9_.-]+", session_id)):
+            raise ValueError("invalid Kimi session ID")
+        return session_id
+
+    @classmethod
+    def import_rows(
+        cls, home: Path, project: Path, rows: list, identity: str, title: str
+    ) -> tuple[str, Path]:
+        home, project = Path(home), Path(project).resolve()
+        if not isinstance(rows, list):
+            raise TypeError("rows must be a list")
+        canonical = json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        session_id = "ses_" + uuid.uuid5(cls._NAMESPACE, str(identity)).hex
+        bucket = cls._workdir_bucket(str(project))
+        session_dir = home / "sessions" / bucket / session_id
+        wire_path = session_dir / "agents" / "main" / "wire.jsonl"
+        stamp_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        marker = {"mindcore_identity": str(identity), "mindcore_rows_sha256": digest, "mindcore_row_count": len(rows)}
+
+        messages = []
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict):
+                raise TypeError(f"rows[{index}] must be a dict")
+            kind, role = row.get("kind"), row.get("role")
+            text = str(row.get("text") or "")
+            extras = {}
+            if kind == "compact":
+                extras['mindcoreCompact'] = text
+                text = "[迁移前的上下文压缩点]" + ("\n" + text if text else "")
+                role = "user"
+            elif kind != "message" or role not in ("user", "assistant"):
+                raise ValueError(f"unsupported portable row at index {index}: kind={kind!r}, role={role!r}")
+            messages.append({"type": "context.append_message", "message": {
+                "role": role, "content": [{"type": "text", "text": text}], "toolCalls": [],
+            }, **extras})
+
+        wire_records = [{"type": "metadata", "protocol_version": "1.0", "created_at": stamp_ms},
+                        *cls._turn_records(messages, stamp_ms)]
+
+        state = {
+            "id": session_id, "version": 2, "cwd": str(project), "createdAt": stamp_ms, "updatedAt": stamp_ms,
+            "archived": False, "title": title, "titleKind": "generated", "isCustomTitle": False,
+            "lastPrompt": next((str(r.get("text") or "")[:200] for r in reversed(rows) if r.get("kind") == "message" and r.get("role") == "user"), ""),
+            "lastTurnReason": "completed",
+            "agents": {"main": {"homedir": str(session_dir / "agents" / "main"), "type": "main", "parentAgentId": None}},
+            "custom": {"imported_from": "mindcore", **marker},
+        }
+        index_entry = {"sessionId": session_id, "sessionDir": str(session_dir), "workDir": str(project)}
+        sessions_dir = home / "sessions"
+        sessions_dir.mkdir(parents=True, exist_ok=True)
+        session_dir.parent.mkdir(parents=True, exist_ok=True)
+        if not session_dir.exists():
+            temp_dir = session_dir.with_name(session_id + ".tmp-" + uuid.uuid4().hex)
+            try:
+                wire_dir = temp_dir / "agents" / "main"
+                wire_dir.mkdir(parents=True)
+                data = ''.join(json.dumps(record, ensure_ascii=False) + '\n' for record in wire_records)
+                (wire_dir / "wire.jsonl").write_text(data, encoding="utf-8")
+                (temp_dir / "state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+                temp_dir.rename(session_dir)
+            finally:
+                if temp_dir.exists():
+                    shutil.rmtree(temp_dir)
+        native_state = json.loads((session_dir / 'state.json').read_bytes())
+        if any(native_state.get('custom', {}).get(key) != value for key, value in marker.items()):
+            raise FileExistsError(f'已有 Kimi 会话的迁移元数据不匹配：{session_dir}')
+        with wire_path.open('rb') as wire:
+            for expected in wire_records:
+                actual = json.loads(wire.readline())
+                if any(actual.get(key) != value for key, value in expected.items() if key not in ('time', 'created_at')):
+                    raise ValueError(f'已有 Kimi 会话的迁移前缀不匹配：{wire_path}')
+        if not cls._index_has(home, session_id):
+            with (home / 'session_index.jsonl').open('a', encoding='utf-8', newline='\n') as stream:
+                stream.write(json.dumps(index_entry, ensure_ascii=False) + '\n')
+        return session_id, wire_path
+
+    @staticmethod
+    def _turn_records(messages, stamp_ms, turn_offset=0):
+        turns = []
+        for event in messages:
+            if not turns or event["message"]["role"] == "user":
+                turns.append([])
+            turns[-1].append(event)
+        for turn_id, turn in enumerate(turns, turn_offset):
+            first = turn[0]["message"]
+            opener = first if first["role"] == "user" else None
+            yield {"type": "turn.prompt", "agentId": "main", "input": opener["content"] if opener else [],
+                   "origin": {"kind": "user"} if opener else {"kind": "system_trigger", "name": "imported_orphan"},
+                   "time": stamp_ms}
+            yield from turn
+            if any(event["message"]["role"] == "assistant" for event in turn):
+                yield {"type": "turn.ended", "agentId": "main", "turnId": turn_id, "reason": "completed", "time": stamp_ms}
+
+    @staticmethod
+    def _workdir_bucket(project: str) -> str:
+        normalized = project.replace("\\", "/").rstrip("/")
+        base = normalized.split("/")[-1]
+        slug = re.sub(r"[^a-z0-9._-]+", "-", base.lower()).strip("-")[:40].strip("-") or "workspace"
+        digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
+        return f"wd_{slug}_{digest}"
+
+    @staticmethod
+    def _index_has(home: Path, session_id: str) -> bool:
+        path = home / "session_index.jsonl"
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                try:
+                    if json.loads(line).get("sessionId") == session_id:
+                        return True
+                except (ValueError, AttributeError):
+                    continue
+        except OSError:
+            return False
+        return False

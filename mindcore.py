@@ -1,0 +1,865 @@
+import argparse
+import hashlib
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from uuid import UUID
+
+from claude_session import ClaudeSession
+from dsh_session import DshSession
+from kimi_session import KimiSession
+from opencode_session import OpenCodeSession
+from session_flow import SessionFlow
+
+
+class RpcError(RuntimeError):
+    pass
+
+
+class Codex:
+    DETECT = 'externalAgentConfig/detect'
+    IMPORT = 'externalAgentConfig/import'
+    COMPLETED = 'externalAgentConfig/import/completed'
+    IMPORT_HISTORY = 'externalAgentConfig/import/readHistories'
+    READ = 'thread/read'
+    TURNS = 'thread/turns/list'
+    ITEMS = 'thread/items/list'
+    SOURCE = 'claude'
+    SESSIONS = 'SESSIONS'
+
+    def __init__(self, home, timeout):
+        self.cli = shutil.which('codex.exe') or shutil.which('codex')
+        if not self.cli:
+            raise ValueError('找不到 Codex CLI')
+        self.env = {**os.environ, 'CODEX_HOME': str(home)}
+        self.timeout = timeout
+        self.events = queue.Queue()
+        self.pending = []
+        self.sequence = 0
+
+    def __enter__(self):
+        self.process = subprocess.Popen(
+            [self.cli, 'app-server', '--listen', 'stdio://'], env=self.env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding='utf-8', errors='strict', bufsize=1,
+        )
+        self.reader = threading.Thread(target=self.read_stdout, daemon=True)
+        self.reader.start()
+        try:
+            self.call('initialize', {
+                'clientInfo': {'name': 'mindcore', 'version': '0.1.0'},
+                'capabilities': {'experimentalApi': True, 'requestAttestation': False},
+            })
+            self.send({'method': 'initialized'})
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+        return self
+
+    def __exit__(self, *_):
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+        self.reader.join(timeout=3)
+        self.process.stdout.close()
+
+    def read_stdout(self):
+        try:
+            for line in self.process.stdout:
+                self.events.put(json.loads(line))
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.events.put(None)
+
+    def send(self, payload):
+        self.process.stdin.write(json.dumps(payload) + '\n')
+        self.process.stdin.flush()
+
+    def wait(self, matches, label):
+        for index, message in enumerate(self.pending):
+            if matches(message):
+                return self.pending.pop(index)
+        deadline = time.monotonic() + self.timeout
+        while True:
+            try:
+                message = self.events.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                raise RpcError(f'{label} 等待超时，请核对 Codex 状态后再试') from None
+            if message is None:
+                raise RpcError(f'{label} 未完成，Codex app-server 已关闭或返回了无效数据')
+            if matches(message):
+                return message
+            if message.get('method') == self.COMPLETED:
+                self.pending.append(message)
+
+    def call(self, method, params):
+        self.sequence += 1
+        self.send({'id': self.sequence, 'method': method, 'params': params})
+        reply = self.wait(lambda event: event.get('id') == self.sequence and 'method' not in event, method)
+        if 'error' in reply:
+            error = reply['error']
+            raise RpcError(f"{method} 失败（{error['code']}）：{error['message']}")
+        return reply['result']
+
+    def pages(self, method, params, identifier):
+        records, cursors, seen = [], set(), set()
+        count = 0
+        while True:
+            page = self.call(method, params)
+            count += 1
+            for record in page['data']:
+                identity = identifier(record)
+                if identity in seen:
+                    raise ValueError(f'{method} 返回重复记录')
+                seen.add(identity)
+                records.append(record)
+            cursor = page.get('nextCursor')
+            if cursor is None:
+                return records, count
+            if cursor in cursors:
+                raise ValueError(f'{method} 返回重复游标')
+            cursors.add(cursor)
+            params = {**params, 'cursor': cursor}
+
+    def read(self, thread, turns=False):
+        return self.call(self.READ, {'threadId': thread, 'includeTurns': turns})['thread']
+
+    def history(self, thread, limit):
+        query = {'threadId': thread, 'sortDirection': 'asc', 'limit': limit}
+        turns, turn_pages = self.pages(self.TURNS, {**query, 'itemsView': 'notLoaded'}, lambda row: row['id'])
+        items, item_pages = self.pages(self.ITEMS, query, lambda row: (row['turnId'], row['item']['id']))
+        order = {turn['id']: position for position, turn in enumerate(turns)}
+        positions = [order.get(item['turnId'], -1) for item in items]
+        if -1 in positions or positions != sorted(positions):
+            raise ValueError('历史项目的顺序与轮次分页不一致')
+        return turns, items, turn_pages, item_pages
+
+
+class Archive:
+    @staticmethod
+    def json(path, data):
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+    @staticmethod
+    def clone(source, dest):
+        if source.is_symlink():
+            raise ValueError(f'请使用源文件的实际路径：{source}')
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        before = source.stat()
+        shutil.copy2(source, dest)
+        after = source.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError(f'备份过程中源仍在写入：{source}')
+        with dest.open('rb') as file:
+            digest = hashlib.file_digest(file, 'sha256').hexdigest()
+        return {'source': str(source), 'copy': str(dest), 'bytes': after.st_size, 'sha256': digest}
+
+    @staticmethod
+    def source_records(path):
+        messages, errors = [], []
+        with path.open('rb') as file:
+            for line_no, line in enumerate(file, 1):
+                if not line.strip():
+                    continue
+                try:
+                    event = json.loads(line)
+                    if not isinstance(event, dict):
+                        raise ValueError
+                    message = event.get('message')
+                    if not isinstance(message, dict) or event.get('isMeta') or event.get('isSidechain'):
+                        continue
+                    role = message.get('role')
+                    content = message.get('content')
+                    if role not in {'user', 'assistant'}:
+                        continue
+                    blocks = [content] if isinstance(content, str) else [
+                        item['text'] for item in (content or []) if item.get('type') == 'text'
+                    ]
+                    messages.extend((role, block) for block in blocks if block.strip())
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    errors.append(line_no)
+        return messages, errors
+
+    @staticmethod
+    def target_records(items):
+        messages = []
+        for entry in items:
+            item = entry['item']
+            if item['type'] == 'userMessage':
+                messages.extend(('user', block['text']) for block in item['content'] if block['type'] == 'text')
+            elif item['type'] == 'agentMessage':
+                messages.append(('assistant', item['text']))
+        return messages
+
+    @classmethod
+    def compare(cls, source, items):
+        expected, errors = cls.source_records(source)
+        actual = cls.target_records(items)
+        index = offset = 0
+        matched = 0
+        for role, text in expected:
+            for current in range(index, len(actual)):
+                target_role, target = actual[current]
+                position = target.find(text, offset if current == index else 0)
+                if role == target_role and position >= 0:
+                    index, offset = current, position + len(text)
+                    matched += 1
+                    break
+        return {'sourceTextBlocks': len(expected), 'matchedInOrder': matched, 'invalidJsonlLines': errors}
+
+
+class Migration:
+    @staticmethod
+    def path(value):
+        path = str(value)
+        if os.name == 'nt':
+            if path.startswith('\\\\?\\UNC\\'):
+                path = '\\\\' + path[8:]
+            elif path.startswith('\\\\?\\'):
+                path = path[4:]
+        return Path(path).resolve()
+
+    @staticmethod
+    def same(left, right):
+        return Migration.path(left) == Migration.path(right)
+
+    @staticmethod
+    def run_dir(args):
+        args.backup_dir.mkdir(parents=True, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix=f'{args.action}-', dir=args.backup_dir.resolve()))
+        print(f'本次操作记录 {folder}', flush=True)
+        return folder
+
+    @staticmethod
+    def source_files(args):
+        project = args.project.resolve(strict=True)
+        if not project.is_dir():
+            raise ValueError('项目路径必须是目录')
+        claude_home = getattr(args, 'claude_home', None) or Path(os.environ.get('CLAUDE_CONFIG_DIR', Path.home() / '.claude'))
+        folder = (args.source_dir or ClaudeSession.project_dir(claude_home, project)).resolve(strict=True)
+        files = sorted(folder.glob('*.jsonl'))
+        if args.session:
+            files = [file for file in files if file.stem.casefold() == args.session]
+        if not files:
+            raise ValueError(f'在指定来源目录未找到所选会话：{folder}')
+        return project, folder, files, claude_home
+
+    @classmethod
+    def detect(cls, codex, project, wanted):
+        detected = codex.call(Codex.DETECT, {
+            'includeHome': True, 'cwds': [str(project)], 'migrationSource': Codex.SOURCE,
+            'maxSessionAgeDays': 36500, 'maxSessions': max(10000, len(wanted) * 2),
+        })
+        matched = set()
+        selections = []
+        for item in detected['items']:
+            if item['itemType'] != Codex.SESSIONS:
+                continue
+            sessions = []
+            for row in (item['details'] or {}).get('sessions', []):
+                path = cls.path(row['path'])
+                if path in wanted and path not in matched and cls.same(row['cwd'], project):
+                    matched.add(path)
+                    sessions.append(row)
+            if sessions:
+                selections.append({**item, 'details': {'sessions': sessions, 'plugins': [], 'skills': [],
+                                                      'mcpServers': [], 'hooks': [], 'subagents': [], 'commands': []}})
+        return selections, matched
+
+    @classmethod
+    def migrate(cls, args):
+        project, folder, sources, claude_home = cls.source_files(args)
+        run = cls.run_dir(args)
+        records, unique = [], {}
+        for source in sources:
+            record = Archive.clone(source, run / 'sources' / source.name)
+            _, record['invalidJsonlLines'] = Archive.source_records(Path(record['copy']))
+            records.append(record)
+            unique.setdefault(record['sha256'], source)
+            for child in sorted((folder / source.stem).rglob('*')):
+                if child.is_file():
+                    records.append(Archive.clone(child, run / 'sidecars' / child.relative_to(folder)))
+            history = claude_home / 'file-history' / source.stem
+            for child in sorted(history.rglob('*')):
+                if child.is_file():
+                    records.append(Archive.clone(child, run / 'file-history' / source.stem / child.relative_to(history)))
+        for name in ('sessions-index.json',):
+            metadata = folder / name
+            if metadata.is_file() and not args.session:
+                records.append(Archive.clone(metadata, run / 'metadata' / name))
+        report = {'project': str(project), 'archive': records, 'sessions': []}
+        report_path = run / 'migration.json'
+        Archive.json(report_path, report)
+        mapped = {}
+        codex = Codex(args.codex_home, args.timeout)
+        detection_home = getattr(args, 'detection_home', None)
+        if detection_home is not None:
+            codex.env.update(HOME=str(detection_home), USERPROFILE=str(detection_home), CLAUDE_CONFIG_DIR=str(claude_home))
+        with codex:
+            wanted = {path.resolve() for path in unique.values()}
+            selections, selected = cls.detect(codex, project, wanted)
+            missing = wanted - selected
+            if missing:
+                histories = codex.call(Codex.IMPORT_HISTORY, {})['data']
+                for history in sorted(histories, key=lambda row: row['completedAtMs']):
+                    for row in history['successes']:
+                        if row['itemType'] == Codex.SESSIONS and row['source'] and row['target'] and row['cwd']:
+                            source = cls.path(row['source'])
+                            if source in missing and cls.same(row['cwd'], project):
+                                mapped[source] = row
+            report['notDetected'] = sorted(str(path) for path in missing - mapped.keys())
+            if report['notDetected']:
+                Archive.json(report_path, report)
+                raise ValueError('原生检测未覆盖所选源文件。详见 migration.json，尚未执行导入')
+            for digest, source in unique.items():
+                with source.open('rb') as file:
+                    if hashlib.file_digest(file, 'sha256').hexdigest() != digest:
+                        raise ValueError(f'源会话在备份后发生变化，请关闭会话后再试：{source}')
+            report['nativeResult'] = []
+            if selections:
+                native = codex.call(Codex.IMPORT, {'migrationItems': selections, 'migrationSource': Codex.SOURCE,
+                                                   'source': 'mindcore'})
+                import_id = native['importId']
+                report['importId'] = import_id
+                Archive.json(report_path, report)
+                result = codex.wait(lambda msg: msg.get('method') == Codex.COMPLETED
+                                    and msg['params']['importId'] == import_id, Codex.COMPLETED)['params']
+                report['nativeResult'] = result['itemTypeResults']
+            Archive.json(report_path, report)
+        failed = False
+        for result in report['nativeResult']:
+            failed |= bool(result['failures'])
+            for row in result['successes']:
+                if row['source'] and row['target']:
+                    mapped[cls.path(row['source'])] = row
+        failure = failed or mapped.keys() != wanted
+        for source in sorted(mapped.keys() & wanted):
+            row = mapped[source]
+            thread = str(UUID(row['target']))
+            source_record = next(record for record in records if Path(record['source']).resolve() == source)
+            details = {'source': str(source), 'sha256': source_record['sha256'], 'threadId': thread,
+                       'title': row['title'], 'project': row['cwd'], 'alreadyImported': source in missing}
+            report['sessions'].append(details)
+            Archive.json(report_path, report)
+            try:
+                details.update(cls.verify(args, thread, project, run / 'codex' / thread, convert=True,
+                                          source=Path(source_record['copy'])))
+                failure |= details['matchedInOrder'] != details['sourceTextBlocks'] or bool(details['invalidJsonlLines'])
+                print(f"{thread} 轮次 {details['turns']}，项目 {details['items']}，正文 {details['matchedInOrder']}/{details['sourceTextBlocks']}")
+            except (OSError, ValueError, KeyError, RpcError, subprocess.SubprocessError) as error:
+                details['error'] = str(error)
+                failure = True
+            Archive.json(report_path, report)
+        return int(failure)
+
+    @staticmethod
+    def normalize(items):
+        return [(entry['turnId'], {key: value for key, value in entry['item'].items()
+                                  if key not in {'id', 'startedAtMs', 'completedAtMs'}}) for entry in items]
+
+    @classmethod
+    def verify(cls, args, thread, project, backup, convert=False, source=None):
+        legacy = None
+        with Codex(args.codex_home, args.timeout) as codex:
+            metadata = codex.read(thread)
+            if project and not cls.same(metadata['cwd'], project):
+                raise ValueError('Codex 会话的工作目录与来源项目不同')
+            if metadata['historyMode'] == 'legacy' and convert:
+                if metadata['status']['type'] == 'active' or not metadata['path']:
+                    raise ValueError('会话正在运行或缺少 rollout 路径，待空闲后重试')
+                legacy = codex.read(thread, turns=True)['turns']
+                rollout = Path(metadata['path'])
+                Archive.clone(rollout, backup / rollout.name)
+                Archive.json(backup / 'thread.json', metadata)
+        if legacy is not None:
+            command = [codex.cli, 'migrate-rollouts', '--thread', thread, '--json']
+            for name, flags, expected in (('inspect', [], 'eligible'), ('apply', ['--apply'], 'migrated')):
+                process = subprocess.run(command + flags, env=codex.env, capture_output=True,
+                                         timeout=args.timeout)
+                report = json.loads(process.stdout.decode('utf-8'))
+                Archive.json(backup / f'{name}.json', report)
+                outcomes = {row['thread_id']: row['status'] for row in report['outcomes']}
+                if process.returncode or outcomes != {thread: expected}:
+                    raise ValueError(f'Codex 分页转换未完成，状态 {outcomes.get(thread)}，详见备份目录')
+        with Codex(args.codex_home, args.timeout) as codex:
+            current = codex.read(thread)
+            if current['historyMode'] != 'paginated':
+                raise ValueError(f'会话仍为 {current["historyMode"]}。请检查转换结果与写入锁')
+            turns, items, turn_pages, item_pages = codex.history(thread, args.page_size)
+        if (current['id'], current['name'], current['cwd'], current['projectId']) != (
+                metadata['id'], metadata['name'], metadata['cwd'], metadata['projectId']):
+            raise ValueError('会话 ID、标题或项目关联发生变化')
+        if legacy is not None:
+            reference = [{'turnId': turn['id'], 'item': item} for turn in legacy for item in turn['items']]
+            if ([turn['id'] for turn in legacy] != [turn['id'] for turn in turns]
+                    or cls.normalize(reference) != cls.normalize(items)):
+                raise ValueError('转换前后正文或项目顺序存在差异，原 rollout 已保存')
+        data = {'threadId': thread, 'turns': len(turns), 'items': len(items),
+                'turnPages': turn_pages, 'itemPages': item_pages,
+                'firstTurn': turns[0]['id'] if turns else None, 'lastTurn': turns[-1]['id'] if turns else None}
+        if source:
+            data.update(Archive.compare(source, items))
+        return data
+
+    @classmethod
+    def repair(cls, args):
+        backup = cls.run_dir(args)
+        result = cls.verify(args, args.thread, None, backup, convert=True)
+        Archive.json(backup / 'verification.json', result)
+        print(f"{args.thread} 分页读取通过，{result['turns']} 轮，{result['items']} 项")
+        return 0
+
+
+class PortableMigration:
+    TARGETS = ('claude-code', 'claude-desktop', 'codex', 'codex-desktop', 'opencode', 'opencode-desktop',
+               'kimi-code', 'kimi-desktop', 'dsh', 'dsh-desktop')
+    RETURN_ADAPTERS = {'dsh': DshSession, 'kimi': KimiSession}
+    SESSION_HOMES = {'dsh': ('DSH_HOME', '.dsh'), 'kimi': ('KIMI_CODE_HOME', '.kimi-code')}
+
+    @classmethod
+    def session_home(cls, kind, override):
+        variable, folder = cls.SESSION_HOMES[kind]
+        return (override or Path(os.environ.get(variable, Path.home() / folder))).resolve()
+
+    @staticmethod
+    def codex_source(home, session, timeout):
+        with Codex(home.resolve(strict=True), timeout) as codex:
+            thread = codex.read(str(UUID(session)))
+        if thread['status']['type'] == 'active' or not thread['path']:
+            raise ValueError('Codex 会话正在运行或缺少本地历史文件')
+        return Path(thread['path']), Path(thread['cwd']), thread.get('name')
+
+    @classmethod
+    def source(cls, args):
+        provider = SessionFlow.FORMATS[args.provider]
+        if args.source_file:
+            if args.provider == 'claude-desktop' and args.source_file.suffix.lower() == '.json':
+                return ClaudeSession.desktop_source(args.source_file, args.claude_home)
+            return args.source_file, None, None
+        if args.native_session:
+            raise ValueError('--native-session 用于指定源文件内的 ID；直接按会话 ID 读取请使用 --session')
+        if args.thread and provider != 'codex':
+            raise ValueError('--thread 用于 Codex；其他本地 Agent 请用 --session')
+        session = args.session or args.thread
+        home = args.source_home
+        if provider == 'codex':
+            return cls.codex_source(home or args.codex_home, session, args.timeout)
+        if provider == 'claude':
+            claude_home = args.claude_home or ClaudeSession.home()
+            if args.provider == 'claude-desktop':
+                return ClaudeSession.desktop_by_id(claude_home, session, home)
+            return ClaudeSession.source(home or claude_home, session)
+        if provider == 'kimi':
+            return KimiSession.source(cls.session_home(provider, home), session)
+        if provider == 'dsh':
+            return DshSession.source(cls.session_home(provider, home), session)
+        if provider == 'opencode':
+            project = args.project or Path.cwd()
+            args.original_opencode_db = None if home else OpenCodeSession.database(project, args.opencode_cli)
+            raw = OpenCodeSession.export_session(home, project, session, args.opencode_cli,
+                                                 args.original_opencode_db)
+            export = json.loads(raw)
+            info = export['info']
+            location = info.get('location') or export.get('location') or {}
+            directory = location.get('directory') or info.get('directory')
+            return raw.encode('utf-8'), Path(directory) if directory else None, info.get('title')
+        raise ValueError('Claude Chat 需要通过 --source-file 指定隐私导出文件')
+
+    @classmethod
+    def send(cls, args):
+        opencode_modes = ('opencode', 'opencode-desktop')
+        if args.target in opencode_modes or (args.provider in opencode_modes and not args.source_file):
+            desktop = 'opencode-desktop' in (args.provider, args.target)
+            args.opencode_cli = Path(OpenCodeSession.executable(args.opencode_cli, desktop))
+        source, source_project, source_title = cls.source(args)
+        project = args.project or source_project
+        if not project or not project.is_dir():
+            raise ValueError('请指定目标项目目录 --project')
+        project = project.resolve()
+        run = Migration.run_dir(args)
+        if isinstance(source, Path):
+            data = SessionFlow.capture(source.resolve(strict=True), args.provider, run / 'source', args.native_session)
+        else:
+            data = SessionFlow.capture_raw(source, args.provider, run / 'source')
+        if data['invalid_lines']:
+            raise ValueError('源文件有无法解析的记录，原文件已保存在本次操作目录')
+        title = args.title or source_title or f"{data['provider']} · {data['native_session_id']}"
+        identity_provider = 'kimi-code' if data['provider'] == 'kimi-desktop' else data['provider']
+        identity = json.dumps([identity_provider, data['native_session_id'], data['raw_sha256'], str(project)],
+                              ensure_ascii=False)
+        rows = data['records']
+        if args.target in ('codex', 'codex-desktop'):
+            home = (args.target_home or args.codex_home).resolve()
+            result = cls.import_codex(args, run, home, project, rows, identity, title)
+        elif args.target in opencode_modes:
+            if not args.model:
+                raise ValueError('OpenCode 目标需要 --model provider/model')
+            home = args.target_home.resolve() if args.target_home else None
+            database = None if home else OpenCodeSession.database(project, args.opencode_cli)
+            session, path = OpenCodeSession.import_rows(home, project, rows, identity, title, args.model, run,
+                                                        args.opencode_cli, database)
+            result = {'sessionId': session, 'export': str(path), 'textAndCompactRows': len(rows)}
+            if database:
+                result['database'] = str(database)
+            print(f'OpenCode 会话 {session}，{len(rows)} 项正文及压缩记录')
+        elif args.target in ('kimi-code', 'kimi-desktop'):
+            home = cls.session_home('kimi', args.target_home)
+            session, path = KimiSession.import_rows(home, project, rows, identity, title)
+            result = {'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows)}
+            print(f'Kimi Code 会话 {session}，{len(rows)} 项正文及压缩记录')
+        elif args.target in ('dsh', 'dsh-desktop'):
+            home = cls.session_home('dsh', args.target_home)
+            session, path = DshSession.import_rows(home, project, rows, identity, title)
+            result = {'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows)}
+            print(f'DSH 会话 {session}，{len(rows)} 项正文及压缩记录')
+        else:
+            home = args.target_home or ClaudeSession.home()
+            session, path = ClaudeSession.import_rows(home.resolve(), project, rows, identity, title)
+            result = {'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows)}
+            if args.target == 'claude-desktop':
+                result['resumeUrl'] = f'claude://resume?session={session}'
+                print(f'Desktop Code 会话已准备，打开 {result["resumeUrl"]} 完成客户端接入')
+            else:
+                print(f'Claude Code 会话 {session}，{len(rows)} 项正文及压缩记录')
+        receipt = {**result, 'provider': args.target}
+        cls.save_return_point(args, receipt, data, source, home, project)
+        Archive.json(run / 'target.json', receipt)
+        return 0
+
+    @staticmethod
+    def import_codex(args, run, target, project, rows, identity, title):
+        # Codex's native detector looks at ~/.claude. Point it at an isolated staging home.
+        root = args.backup_dir.resolve() / 'staging'
+        home = root / '.claude'
+        session, _ = ClaudeSession.import_rows(home, project, rows, identity, title)
+        target.mkdir(parents=True, exist_ok=True)
+        options = argparse.Namespace(action='import-codex', project=project, source_dir=None, session=session,
+                                     backup_dir=run, codex_home=target, claude_home=home, detection_home=root,
+                                     page_size=args.page_size, timeout=args.timeout)
+        if Migration.migrate(options):
+            raise ValueError('Codex 导入后的历史核对未通过，详见本次操作目录')
+        report = next(run.glob('import-codex-*/migration.json'))
+        return json.loads(report.read_bytes())['sessions'][0]
+
+    @staticmethod
+    def history_digest(rows):
+        return hashlib.sha256(json.dumps(rows, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
+
+    @classmethod
+    def target_history(cls, receipt, locator, timeout, initial=False, opencode_cli=None):
+        provider = receipt['provider']
+        kind = SessionFlow.FORMATS[provider]
+        session = receipt.get('sessionId') or receipt['threadId']
+        home = Path(locator['targetHome']) if locator.get('targetHome') else None
+        if kind == 'opencode' and not initial:
+            executable = opencode_cli or (Path(locator['opencodeCli']) if locator.get('opencodeCli') else None)
+            raw = OpenCodeSession.export_session(home, Path(locator['project']), session, executable,
+                                                 locator.get('targetOpenCodeDb')).encode('utf-8')
+            hint = None
+        else:
+            if kind == 'codex':
+                path, _, _ = cls.codex_source(home, session, timeout)
+            else:
+                path = Path(receipt['export' if kind == 'opencode' else 'path'])
+            raw, hint = SessionFlow.read(path, provider)
+        native = SessionFlow.projection(raw, provider, hint)
+        if native['invalid_lines'] or native['native_session_id'] != session:
+            raise ValueError('目标历史有无法解析的记录或会话 ID 不一致')
+        return native['records']
+
+    @classmethod
+    def save_return_point(cls, args, receipt, data, source, home, project):
+        kind = SessionFlow.FORMATS[data['provider']]
+        if kind not in ('codex', 'claude', 'opencode') and kind not in cls.RETURN_ADAPTERS:
+            return
+        locator = {'project': str(project), 'rowCount': len(data['records']),
+                   'originalSha256': data['raw_sha256']}
+        if home:
+            locator['targetHome'] = str(home.resolve())
+        if receipt['provider'] in ('opencode', 'opencode-desktop') and receipt.get('database'):
+            locator['targetOpenCodeDb'] = receipt['database']
+        if args.opencode_cli:
+            locator['opencodeCli'] = str(args.opencode_cli.resolve())
+        if kind == 'codex' and not args.source_file:
+            locator['originalCodexHome'] = str((args.source_home or args.codex_home).resolve())
+        if kind == 'opencode':
+            if args.source_home:
+                locator['originalOpenCodeHome'] = str(args.source_home.resolve())
+            elif getattr(args, 'original_opencode_db', None):
+                locator['originalOpenCodeDb'] = str(args.original_opencode_db)
+        if kind == 'claude':
+            claude_home = (args.source_home or args.claude_home or ClaudeSession.home()).resolve()
+            desktop_index = (args.provider == 'claude-desktop' and args.source_file
+                             and args.source_file.suffix.lower() == '.json')
+            if (not args.source_file or desktop_index
+                    or source.resolve().parent.parent == claude_home / 'projects'):
+                locator['originalFile'] = str(source.resolve())
+        if kind in cls.RETURN_ADAPTERS:
+            root = cls.session_home(kind, args.source_home) / 'sessions'
+            if not args.source_file or source.resolve().is_relative_to(root):
+                locator['originalFile'] = str(source.resolve())
+        try:
+            prefix = cls.target_history(receipt, locator, args.timeout, initial=True)[:locator['rowCount']]
+            keys = ('kind', 'role', 'text')
+            if ([tuple(row[key] for key in keys) for row in prefix]
+                    != [tuple(row[key] for key in keys) for row in data['records']]):
+                raise ValueError('目标会话的起始正文和压缩段与迁出的内容不一致')
+        except (OSError, ValueError, KeyError, RpcError, subprocess.SubprocessError) as error:
+            print(f'自动回迁不可用：{error}。可用续聊前后的快照执行回迁。', file=sys.stderr)
+            return
+        locator['prefixSha256'] = cls.history_digest(prefix)
+        receipt['returnPoint'] = locator
+
+    @classmethod
+    def automatic_delta(cls, args, source):
+        receipt = json.loads((args.migration / 'target.json').read_bytes())
+        locator = receipt.get('returnPoint')
+        if not locator:
+            raise ValueError('本次迁移缺少自动回迁起点，请用 --original、--foreign-start 和 --returned')
+        if (locator['originalSha256'] != source['raw_sha256'] or locator['rowCount'] != len(source['records'])):
+            raise ValueError('迁移记录与原会话快照不一致')
+        records = cls.target_history(receipt, locator, args.timeout, opencode_cli=args.opencode_cli)
+        length = locator['rowCount']
+        if cls.history_digest(records[:length]) != locator['prefixSha256']:
+            raise ValueError('目标会话的起始历史与迁出时不一致，回迁已停止')
+        original_file = locator.get('originalFile') or locator.get('originalClaudeFile')
+        if not args.original_file and original_file:
+            args.original_file = Path(original_file)
+        if not args.codex_home and locator.get('originalCodexHome'):
+            args.codex_home = Path(locator['originalCodexHome'])
+        if not args.opencode_cli and locator.get('opencodeCli'):
+            args.opencode_cli = Path(locator['opencodeCli'])
+        if not args.opencode_home and locator.get('originalOpenCodeHome'):
+            args.opencode_home = Path(locator['originalOpenCodeHome'])
+        args.original_opencode_db = locator.get('originalOpenCodeDb')
+        return {'format': SessionFlow.HANDOFF, 'records': records[length:],
+                'resume': {'agent': source['provider'], 'session_id': source['native_session_id']}}
+
+    @classmethod
+    def return_history(cls, args):
+        if args.migration:
+            args.original = args.migration / 'source' / 'session.json'
+        source = SessionFlow.verify(args.original)
+        provider = SessionFlow.FORMATS[source['provider']]
+        if provider not in ('codex', 'claude', 'opencode') and provider not in cls.RETURN_ADAPTERS:
+            raise ValueError('回迁原会话支持 Codex、Claude Code、OpenCode 2.x、DSH v4 和 Kimi Code')
+        if source['invalid_lines']:
+            raise ValueError('来源存在无法解析的记录，请检查快照')
+        if args.migration:
+            delta = cls.automatic_delta(args, source)
+        else:
+            delta = SessionFlow.transfer(args.original, args.foreign_start, args.returned)
+        if not delta['records']:
+            print('外部会话没有新增正文或压缩记录')
+            return 0
+        if provider not in ('codex', 'opencode') and not args.original_file:
+            raise ValueError('请通过 --original-file 指定原会话的本地日志')
+        if provider == 'dsh' and source['raw_file'] != 'native.jsonl.zstd':
+            raise ValueError('回迁 DSH 需要原生 v4 Zstandard 日志的迁出快照')
+        run = Migration.run_dir(args)
+        original = args.original.with_name(source['raw_file']).read_bytes()
+        session = delta['resume']['session_id']
+        if provider == 'opencode':
+            rows = delta['records']
+            OpenCodeSession.return_rows(args.opencode_home, original, session, rows, run, args.timeout,
+                                        args.opencode_cli, getattr(args, 'original_opencode_db', None))
+            Archive.json(run / 'target.json', {'sessionId': session, 'modelContextRows': len(rows),
+                                               'previousHistorySha256': source['raw_sha256']})
+            print(f'原 OpenCode 会话 {session} 已保存 {len(rows)} 项续聊记录')
+            return 0
+        if provider in cls.RETURN_ADAPTERS:
+            rows = delta['records']
+            path = cls.RETURN_ADAPTERS[provider].return_rows(args.original_file, original, session, rows, run)
+            Archive.json(run / 'target.json', {'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows),
+                                               'previousHistorySha256': source['raw_sha256']})
+            print(f'原会话 {session} 已收到 {len(rows)} 项续聊记录')
+            return 0
+        session = str(UUID(session))
+        if provider == 'claude':
+            return cls.return_to_claude(args.original_file, run, original, session, delta['records'])
+        home = args.codex_home or Path(os.environ.get('CODEX_HOME', Path.home() / '.codex'))
+        args.codex_home = home.resolve(strict=True)
+        return cls.return_to_codex(args, run, original, session, delta, source['raw_sha256'])
+
+    @staticmethod
+    def return_to_claude(path, run, original, session, rows):
+        if path.name != f'{session}.jsonl' or path.is_symlink():
+            raise ValueError('请指定由原会话 ID 命名的 Claude JSONL 文件')
+        path = path.resolve(strict=True)
+        tip = ClaudeSession.tip(original, session)
+        if not tip.get('cwd'):
+            raise ValueError('Claude 原会话缺少工作目录')
+        entries = list(ClaudeSession.entries(rows, session, tip['cwd'], tip))
+        before = path.read_bytes()
+        if not before.startswith(original):
+            raise ValueError('Claude 原会话与迁出时的历史快照不匹配')
+        if not ClaudeSession.has_suffix(before[len(original):], entries):
+            if before != original:
+                raise ValueError('Claude 原会话在迁出后已有其他新增内容')
+            Archive.clone(path, run / path.name)
+            separator = b'' if original.endswith(b'\n') else b'\n'
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+                stage = Path(file.name)
+            try:
+                stage.write_bytes(original + separator + ClaudeSession.encode(entries))
+                shutil.copymode(path, stage)
+                if path.read_bytes() != before:
+                    raise ValueError('Claude 原会话正在写入，请结束会话后重试')
+                stage.replace(path)
+            finally:
+                stage.unlink(missing_ok=True)
+        after = path.read_bytes()
+        if not after.startswith(original) or not ClaudeSession.has_suffix(after[len(original):], entries):
+            raise ValueError('Claude 回迁后的历史核对失败，详见迁回前的备份')
+        Archive.json(run / 'target.json', {'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows),
+                                          'previousHistorySha256': hashlib.sha256(original).hexdigest()})
+        print(f'原 Claude 会话 {session} 已收到 {len(rows)} 项续聊记录')
+        return 0
+
+    @classmethod
+    def return_to_codex(cls, args, run, original, session, delta, original_digest):
+        expected = []
+        for row in delta['records']:
+            role, text = row['role'], row['text']
+            if row['kind'] == 'compact':
+                role, text = 'user', ClaudeSession.compact_text(text)
+            expected.append((role, text))
+        items = [{'type': 'message', 'role': role, 'content': [{
+            'type': 'output_text' if role == 'assistant' else 'input_text', 'text': text,
+        }]} for role, text in expected]
+        digest = hashlib.sha256(json.dumps(delta, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
+        legacy = [('user', f'以下是从另一 Agent 迁回的会话增量（{digest[:16]}）\n\n' + SessionFlow.context(delta))]
+        appended = 0
+        with Codex(args.codex_home, args.timeout) as codex:
+            thread = codex.read(session)
+            if thread['status']['type'] == 'active' or not thread['path']:
+                raise ValueError('Codex 原会话正在运行或缺少本地历史文件')
+            path = Path(thread['path'])
+            before = path.read_bytes()
+            if not before.startswith(original):
+                raise ValueError('本地原会话与迁出时的历史快照不匹配')
+            previous = cls.codex_return_suffix(before[len(original):], session, len(expected))
+            if previous != expected and previous[:1] != legacy:
+                if previous != expected[:len(previous)]:
+                    raise ValueError('原会话在迁出后已有其他新增内容')
+                Archive.clone(path, run / path.name)
+                codex.call('thread/resume', {'threadId': session, 'excludeTurns': True})
+                resumed = path.read_bytes()
+                if not resumed.startswith(before) or cls.codex_return_suffix(resumed[len(before):], session) != []:
+                    raise ValueError('打开原会话时历史发生变化，未写入迁回内容')
+                pending = items[len(previous):]
+                codex.call('thread/inject_items', {'threadId': session, 'items': pending})
+                appended = len(pending)
+        after = path.read_bytes()
+        saved = cls.codex_return_suffix(after[len(original):], session, len(expected)) if after.startswith(original) else []
+        if saved != expected and saved[:1] != legacy:
+            raise ValueError('磁盘历史核对失败，详见迁回前的备份')
+        Archive.json(run / 'target.json', {'threadId': session, 'modelContextRows': len(delta['records']),
+                                          'previousHistorySha256': original_digest})
+        print(f'原 Codex 会话 {session} 本次追加 {appended} 项，累计回迁 {len(expected)} 项续聊上下文')
+        return 0
+
+    @staticmethod
+    def codex_return_suffix(raw, session, limit=None):
+        rows = []
+        for line in raw.split(b'\n'):
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            payload = event.get('payload', {})
+            if (event.get('type'), payload.get('type'), payload.get('thread_id')) == (
+                    'event_msg', 'thread_settings_applied', session):
+                continue
+            content = payload.get('content')
+            role = payload.get('role')
+            if ((event.get('type'), payload.get('type')) != ('response_item', 'message')
+                    or role not in ('user', 'assistant') or not isinstance(content, list) or len(content) != 1):
+                rows.append(None)
+                break
+            block = content[0]
+            if block.get('type') != ('output_text' if role == 'assistant' else 'input_text'):
+                rows.append(None)
+                break
+            rows.append((role, block.get('text')))
+            if len(rows) == limit:
+                break
+        return rows
+
+
+class Cli:
+    @staticmethod
+    def main():
+        parser = argparse.ArgumentParser(description='迁移本地 Agent 会话和修复 Codex 旧历史分页')
+        commands = parser.add_subparsers(dest='action', required=True)
+        migrate = commands.add_parser('migrate', help='备份、原生导入并核对历史')
+        migrate.add_argument('--project', type=Path, required=True)
+        migrate.add_argument('--source-dir', type=Path, help='项目的 Claude JSONL 目录，覆盖默认路径')
+        migrate.add_argument('--session', type=lambda value: str(UUID(value)), help='仅导入指定源会话')
+        repair = commands.add_parser('repair', help='转换指定 Codex 线程的旧历史并核对分页')
+        repair.add_argument('--thread', type=lambda value: str(UUID(value)), required=True)
+        transfer = commands.add_parser('transfer', help='读取来源会话并生成一个目标原生会话')
+        transfer.add_argument('--from', dest='provider', choices=SessionFlow.FORMATS, required=True)
+        transfer.add_argument('--to', dest='target', choices=PortableMigration.TARGETS, required=True)
+        source = transfer.add_mutually_exclusive_group(required=True)
+        source.add_argument('--source-file', type=Path, help='来源 Agent 的本地会话文件或原生导出')
+        source.add_argument('--thread', type=lambda value: str(UUID(value)), help='本机 Codex 会话 UUID')
+        source.add_argument('--session', help='直接读取源 Agent 的本机会话 ID')
+        transfer.add_argument('--native-session', help='Claude Chat 导出中的会话 ID，或 DSH／独立 Kimi 日志的会话 ID')
+        transfer.add_argument('--source-home', type=Path, help='用会话 ID 读取时指定源 Agent 的数据目录')
+        transfer.add_argument('--claude-home', type=Path, help='为 Desktop Code 指定保存实际 JSONL 的 Claude Code 数据目录')
+        transfer.add_argument('--project', type=Path, help='目标项目目录，按会话 ID 读取时默认沿用来源项目')
+        transfer.add_argument('--title', help='目标会话标题')
+        transfer.add_argument('--target-home', type=Path, help='目标 Agent 的本地数据目录，可用于隔离试迁移')
+        transfer.add_argument('--model', help='OpenCode 目标续聊所用的 provider/model')
+        transfer.add_argument('--opencode-cli', type=Path, help='OpenCode 原生可执行文件路径')
+        merge = commands.add_parser('return', help='把目标会话的增量写回原会话')
+        return_source = merge.add_mutually_exclusive_group(required=True)
+        return_source.add_argument('--migration', type=Path, help='transfer 输出的本次操作记录目录')
+        return_source.add_argument('--original', type=Path, help='手动回迁时的 source/session.json')
+        merge.add_argument('--original-file', type=Path, help='指定原会话的本地日志')
+        merge.add_argument('--foreign-start', type=Path, help='手动回迁时目标会话续聊前的 session.json')
+        merge.add_argument('--returned', type=Path, help='手动回迁时目标会话续聊后的 session.json')
+        merge.add_argument('--opencode-cli', type=Path, help='覆盖迁出时保存的 OpenCode 可执行文件路径')
+        merge.add_argument('--opencode-home', type=Path, help='覆盖原 OpenCode 会话的数据目录')
+        for command in (migrate, repair, transfer, merge):
+            command.add_argument('--backup-dir', type=Path, required=True)
+            default_home = None if command is merge else Path(os.environ.get('CODEX_HOME', Path.home() / '.codex'))
+            command.add_argument('--codex-home', type=Path, default=default_home)
+            command.add_argument('--timeout', type=int, default=120, help='单次本地请求超时秒数')
+            command.add_argument('--page-size', type=int, default=5)
+        args = parser.parse_args()
+        if args.action == 'return':
+            if args.migration and (args.foreign_start or args.returned):
+                merge.error('--migration 直接读取目标会话，请省略 --foreign-start 和 --returned')
+            if args.original and not (args.foreign_start and args.returned):
+                merge.error('--original 须与 --foreign-start 和 --returned 一同使用')
+        try:
+            if args.timeout < 1 or not 1 <= args.page_size <= 10:
+                raise ValueError('超时须为正数，页大小须在 1 到 10 之间')
+            if args.action == 'transfer':
+                return PortableMigration.send(args)
+            if args.action == 'return':
+                return PortableMigration.return_history(args)
+            args.codex_home = args.codex_home.resolve(strict=True)
+            return Migration.migrate(args) if args.action == 'migrate' else Migration.repair(args)
+        except (OSError, ValueError, KeyError, RpcError, subprocess.SubprocessError) as error:
+            print(f'MindCore：{error}', file=sys.stderr)
+            return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(Cli.main())

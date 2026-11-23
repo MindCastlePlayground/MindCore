@@ -1,0 +1,169 @@
+<p align="center"><img src="assets/logo.png" alt="MindCore 标志" width="112" height="112"></p>
+
+# MindCore
+
+MindCore 将本地 AI Agent 的会话迁到另一款客户端，续聊后可把增量带回原会话。它也可以作为 MCP 服务，把任务交给后台 Agent 执行，并在结果返回时续接调用方的会话。
+
+[快速开始](#快速开始) · [会话兼容性](#跨-agent-迁移单个会话) · [回迁](#把续聊内容迁回原会话) · [后台任务](#用-mcp-派发后台任务) · [当前限制](#当前限制)
+
+## 快速开始
+
+需要 Python 3.11 或更新版本。调用原生导入、迁移 DSH 压缩记录或派发后台任务时，另需相应客户端的运行时或 `zstd`。
+
+```powershell
+git clone https://github.com/MindCastlePlayground/MindCore.git
+cd MindCore
+python mindcore.py --help
+python mindcore_mcp.py --help
+```
+
+将下面的源会话 ID 换成要迁移的 Codex 会话。示例会保留源会话，并把备份和迁移记录保存在 `.mindcore/backups`。
+
+```powershell
+$threadId = '填入 Codex 会话 ID'
+python mindcore.py transfer --from codex --session $threadId --to claude-code --backup-dir .mindcore/backups
+```
+
+## 当前限制
+
+- **Claude Desktop 的个人 Chat 只能迁出。** 可将隐私导出中的 Chat 迁到 Claude Desktop 的 Code 模式或其他支持的目标。Anthropic 的个人 Chat 没有外部会话导入入口，个人隐私导出也没有重新导入入口。需要保留个人 Chat 原会话并往返迁移时，这一步无法完成。仓库因此以私有方式交付。[Claude 入门说明](https://support.claude.com/en/articles/8114491-get-started-with-claude) · [Claude 数据导出说明](https://support.claude.com/en/articles/9450526-export-your-claude-data)
+- **签名和加密思考随原会话保留。** Codex 和 Claude Code 回迁时保留源会话的原始加密或签名条目，并追加可迁移的正文和压缩信息。目标 Agent 无法复用其他提供方的签名，回迁时也无法从明文重建相应的加密内容。图片、工具事件及独立子会话以源备份为准。
+- **实测范围。** 已在隔离数据目录验证 Codex 原生历史分页和同会话续接，以及 MCP 断连后的续接回传。DSH 已验证原生 ACP 新建和恢复。各 Desktop 客户端的真实界面续聊，以及各提供方的真实模型推理，仍待完整验证。
+
+## 迁移 Claude Code 会话
+
+先结束待迁移的 Claude 会话，避免它在备份和导入之间继续写入。
+
+```powershell
+python mindcore.py migrate --project 'H:\路径\项目' --backup-dir .mindcore\backups
+```
+
+- `--session` 接受一个 Claude 会话 UUID。省略时处理所选项目目录下的根会话。
+- `--source-dir` 可以指定实际的 Claude 项目 JSONL 目录。源文件仍需处于本机 Codex 原生检测范围内。
+- `--codex-home` 指定目标 Codex 数据目录。默认使用 `CODEX_HOME`，未设置时使用 `~/.codex`。试迁移时可传入一个已创建的空目录。
+
+工具先备份所选源 JSONL、同一会话目录内的资料和对应的 Claude `file-history`，再导入。`migration.json` 记录源路径、SHA-256、目标线程 ID、原生导入结果和分页核对结果。再次运行时，已导入的源路径会从原生导入记录中找回现有线程并重新核对。命令退出码为 `1` 时，查看报告中的缺项或错误。
+
+核对覆盖 Claude 用户和助手的正文块、出现顺序，以及 Codex 轮次和历史项目的分页。Claude 的工具调用、子代理、图片及外部文件在两种历史里的表示可能不同。源 JSONL 和已备份的附属文件保留原格式。独立子代理会话、外部附件路径和云端导出需要单独处理。
+
+## 修复 Codex 旧格式历史
+
+```powershell
+python mindcore.py repair --thread $threadId --backup-dir .mindcore\backups
+```
+
+工具先备份指定线程的完整 rollout，再调用原生转换，检查分页和转换前后的历史内容、线程 ID、标题及工作目录。遇到写入锁时，先结束该线程的活动或关闭加载它的窗口，再重新运行。转换成功后在 Codex 打开原线程即可查看历史。工具的验收范围是历史读取，模型续聊需在 Codex 中发起。
+
+## 跨 Agent 迁移单个会话
+
+在源会话空闲时执行。用 `--target-home` 指定一个独立目录可先试迁移。
+
+```powershell
+python mindcore.py transfer --from codex --session $threadId --to claude-code --backup-dir .mindcore\backups
+```
+
+命令输出 Claude Code 会话 ID。到源项目目录运行 `claude --resume <会话ID>` 即可打开。通过 `--session` 读取时默认沿用源会话的工作目录。用 `--project` 可指定目标项目，源目录缺失时必须指定。读取隔离配置时，用 `--source-home` 指定源 Agent 的数据目录。Codex 原有的 `--thread` 写法仍可使用。
+
+```powershell
+python mindcore.py transfer --from opencode --source-file $exportJson --to codex --project $project --backup-dir .mindcore\backups
+```
+
+`--source-file` 接受下表中的本地数据。目标会话 ID 可在终端和本次操作目录的 `target.json` 中查看。
+
+| Agent | 可读取的来源 | 写入目标 |
+| --- | --- | --- |
+| Claude Code | 会话 UUID 或项目目录内的会话 JSONL | `claude-code`，用 `claude --resume <ID>` 打开 |
+| Claude Desktop · Code | 本地 `local_` ID、Code 会话 UUID、本地会话索引或 Code 会话 JSONL | `claude-desktop`，生成 Desktop 原生接入链接 |
+| Claude Desktop · Chat | `claude-chat`，从官方隐私导出的 `conversations.json` 选择一个会话 | 个人 Chat 暂无会话导入入口 |
+| Codex CLI / Desktop | 会话 ID 或 rollout JSONL | `codex` / `codex-desktop`，原生导入同一类本地线程 |
+| OpenCode CLI / Desktop | 通过 OpenCode 2.x CLI 读取会话 ID，或提供 1.x / 2.x 导出的 JSON | `opencode` / `opencode-desktop`，使用 2.x CLI 原生导入到指定数据目录 |
+| Kimi Code CLI / Desktop | 会话 ID 或 `agents/main/wire.jsonl` | `kimi-code` / `kimi-desktop`，写入共享的 `KIMI_CODE_HOME` |
+| DSH CLI / Desktop | v4 会话 ID、JSONL 或 `session.v4.jsonl.zstd` | `dsh` / `dsh-desktop`，写入 `DSH_HOME` 的 v4 会话目录 |
+
+```powershell
+python mindcore.py transfer --from claude-desktop --session $localSessionId --to codex --backup-dir .mindcore\backups
+python mindcore.py transfer --from claude-chat --source-file $conversationsJson --native-session $chatId --to claude-desktop --project $project --backup-dir .mindcore\backups
+```
+
+读取 Desktop Code 索引时，工具会找到实际 JSONL，并沿用索引里的项目和标题。使用 `local_` ID 时，`--source-home` 指向包含 `claude-code-sessions` 的 Desktop 数据目录，`--claude-home` 指向保存实际 JSONL 的 Claude Code 数据目录。使用普通 UUID 时，`--source-home` 指向 Claude Code 数据目录。迁入 Desktop Code 时，工具先写入本地 Claude Code 会话，再输出接入链接。也可以在 Desktop Code 里用 `/resume` 选择会话，或用支持该选项的 CLI 运行 `claude --desktop --resume <ID>`。客户端需要登录并能找到同一个 Claude Code 数据目录。若用 `--target-home` 创建隔离测试目录，需让目标客户端使用该目录。[Claude Code Desktop 文档](https://code.claude.com/docs/en/desktop#coming-from-the-cli)
+
+Claude Chat 的隐私导出通过设置页获取。导出有多条会话时须指定 `--native-session`。备份只保存选中的会话，保留其中的全部 JSON 字段和原始文本，其余账户数据不复制。上传附件原文件不随个人隐私导出提供。[Claude 隐私导出说明](https://support.claude.com/en/articles/9450526-export-your-claude-data)
+
+读取压缩的 DSH 日志和写入 DSH 目标都需要 PATH 上的 `zstd`。DSH Desktop 和 CLI 共享 `DSH_HOME`，默认使用 `~/.dsh`。导入后可在 Desktop 中选择对应项目和会话，也可用 DSH SDK 的 `session/resume` 恢复。试迁移时，从设置了同一个 `DSH_HOME` 的终端启动已退出的 Desktop。无文件头的 DSH JSONL 和脱离 `state.json` 的 Kimi wire 需要加 `--native-session`。[DeepSeek Harness Desktop 说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)
+
+Kimi Code CLI 和 Desktop 共享本地会话。在 CLI 用 `kimi session list` 查找导入记录，也可以在 Desktop 打开对应项目后从侧栏选择会话。如果迁移指定了隔离目录，客户端须使用同一个 `KIMI_CODE_HOME`。[Kimi Code 会话共享文档](https://www.kimi.com/code/docs/en/kimi-code-desktop/project-and-session-management.html#sharing-sessions-with-the-cli)
+
+OpenCode 目标要求 `--model provider/model`，请填客户端中的实际模型名。默认通过 `opencode debug paths db` 定位当前环境的数据库，导入后可在使用该数据库的 CLI 或 Desktop 项目中打开同一会话。指定 `--target-home` 时，`data`、`state`、`config`、`cache` 对应 OpenCode 的 XDG 目录，数据库在 `db/opencode.db`。用 `--source-home` 读取这种隔离目录，或让客户端指向该数据库。Windows 下，标准安装的 OpenCode Desktop 可以使用随应用附带的 CLI。自定义安装时可传 `--opencode-cli <原生可执行文件>`。[OpenCode 数据库路径说明](https://opencode.ai/docs/cli#paths)
+
+```powershell
+python mindcore.py transfer --from claude-code --session $claudeId --to opencode-desktop --model $model --backup-dir .mindcore\backups
+```
+
+迁移保留用户和助手正文、压缩位置及可读摘要。Codex 只有加密摘要的压缩段会携带压缩位置。OpenCode 写入压缩记录，其他目标以历史消息保存位置和摘要。源文件中的工具事件、图片和私有思考随原文件保存在本次操作目录的 `source` 下。相同源文件和目标项目重跑，沿用同一备份目录可复用已有导入。
+
+## 把续聊内容迁回原会话
+
+从 Claude Code、Claude Desktop 的 Code 会话、Codex、OpenCode 2.x、DSH v4 或 Kimi Code 迁出后，记下 `transfer` 输出的“本次操作记录”目录。关闭原会话和目标会话后，用该目录把新增正文和压缩段回迁到原会话。
+
+```powershell
+python mindcore.py return --migration $transferDir --backup-dir .mindcore\backups
+```
+
+程序会读取目标会话，核对迁出时的历史前缀，然后把新增部分写回原会话。按会话 ID 迁出时，程序会记住原日志位置或数据目录。从独立 Claude、DSH 或 Kimi Code 日志副本迁出时，用 `--original-file <原会话日志>` 后回迁。DSH 使用原生 `session.v4.jsonl.zstd`，Kimi Code 使用原会话的 `agents/main/wire.jsonl`。Codex 数据目录变更后可用 `--codex-home` 指定。
+
+Codex 回迁按原有顺序写入用户、助手和 compact 摘要，保留原线程日志中的加密记录。原线程尚未继续写入时，可用同一份迁移记录再次回迁，只追加目标端新增的内容。使用原模型提供方和模型配置运行 `codex resume <原线程ID>`，Codex 会把可加载的原加密条目和回迁内容带入下一次请求。当前 Codex 界面不会为这些回迁内容生成独立历史气泡。
+
+OpenCode 把回迁内容排进原会话的持久输入队列，保留正文角色和压缩摘要。用同一数据目录在 CLI 或 Desktop 打开原会话并发出下一条消息，OpenCode 会把回迁内容作为一条上下文载入。待处理的回迁输入进入上下文后才会出现在 OpenCode 导出里。可用 `--opencode-home` 指定原数据目录。
+
+### 使用两份快照回迁
+
+早期迁移记录可继续使用快照方式。用 `session_flow.py capture` 分别保存续聊前后的目标会话。以下以迁到 Claude Code 为例，`$claudeLog` 指同一个目标 JSONL。
+
+```powershell
+python session_flow.py capture --provider claude-code --source $claudeLog --output .mindcore\before
+# 在 Claude Code 中续聊，结束该会话后再取第二份快照
+python session_flow.py capture --provider claude-code --source $claudeLog --output .mindcore\after
+python mindcore.py return --original $codexSnapshot --foreign-start .mindcore\before\session.json --returned .mindcore\after\session.json --backup-dir .mindcore\backups
+```
+
+`return` 用 `target.json` 核对迁出时生成的目标会话 ID，并检查两个目标快照的前缀。
+
+如果原会话是 Claude Code，先关闭该会话，用 `--original-file` 指定它的原生 JSONL。`$claudeSnapshot` 指迁出时生成的 `source/session.json`，`$originalClaudeLog` 指同一会话的实际历史文件。
+
+```powershell
+python mindcore.py return --original $claudeSnapshot --original-file $originalClaudeLog --foreign-start .mindcore\before\session.json --returned .mindcore\after\session.json --backup-dir .mindcore\backups
+```
+
+Claude Code 的增量会接在原历史链上，可用原 ID 执行 `claude --resume <ID>`。回迁逐字节保留原历史，包括已有的签名思考、加密记录和原生压缩段。使用原会话的账号和模型配置续聊。外部 Agent 生成的增量仅携带可读历史和压缩摘要。
+
+## 用 MCP 派发后台任务
+
+后台任务的派发、状态查询和 ACP 会话调度沿用 `agy-mcp` 的模式。在 MCP 客户端里配置 `stdio` 服务，填上脚本、状态文件和允许的工作目录的绝对路径。客户端重新连接时使用同一个状态文件。[agy-mcp 上游仓库](https://github.com/MindCastlePlayground/agy-mcp)
+
+以 Codex 的 `config.toml` 为例。
+
+```toml
+[mcp_servers.mindcore]
+command = "python"
+args = ["C:/work/MindCore/mindcore_mcp.py", "--state", "C:/work/MindCore/.mindcore/jobs.sqlite", "serve", "--root", "C:/work/project"]
+```
+
+- 调用 `dispatch` 时传 `agent`、`cwd`、`prompt`，保存返回的 `job_id`。断开连接后后台任务继续运行。重新连接后用 `status` 查看执行结果。需要继续同一个执行方会话时，用新的 `dispatch` 传 `resume_job_id`。
+- 传 `caller` 可在客户端重连后使用 `inbox` 收取已结束的任务。处理完用 `ack` 确认。
+- 要直接唤起调用方原会话，将下面的配置保存为 JSON 并在启动参数末尾追加 `--config` 和该文件的绝对路径。给 `dispatch` 传同名 `caller` 和 `wake_caller: true`。后台会话结束后，原会话会收到任务状态和回复。回传正文超过 16,000 个字符时，通知包含前 16,000 个字符，完整结果可通过 MCP 的 `status` 读取。也可用 `status` 查询 `wake_job_id`。原会话被占用等原因导致唤起失败时，待会话空闲后调用 `wake` 并传 `retry: true`。
+
+```json
+{
+  "callers": {
+    "project-chat": {
+      "agent": "codex-desktop",
+      "cwd": "H:\\路径\\项目",
+      "session_id": "填入原生会话 ID"
+    }
+  }
+}
+```
+
+`agents` 列出启动方式。CLI 和 Desktop 共享本地会话存储时，唤起会通过对应运行时续接原生 ID。Claude Desktop 使用 Code 会话。DSH 使用自带的 ACP profile，在 Windows 标准安装下可以直接调用 Desktop 附带的运行时。启动和续接使用同一个 `DSH_HOME`。
+
+配置文件的 `agents` 可指定某个 Agent 的 `command`、`args`、`transport`、`env` 或 `inherit_env`。ACP 配置还接受 `mcp_servers`，可在新建或恢复的会话中挂载所需的 MCP 服务。状态库保存在本机，其中包含后台任务提示词和回复。

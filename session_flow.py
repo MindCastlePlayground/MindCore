@@ -1,0 +1,410 @@
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from claude_chat_export import ClaudeChatExport
+from claude_session import ClaudeSession
+
+
+class SessionFlow:
+    FORMATS = {'claude-code': 'claude', 'claude-desktop': 'claude', 'claude-chat': 'claude-chat',
+               'codex': 'codex', 'codex-desktop': 'codex',
+               'opencode': 'opencode', 'opencode-desktop': 'opencode', 'dsh': 'dsh', 'dsh-desktop': 'dsh',
+               'kimi-code': 'kimi', 'kimi-desktop': 'kimi'}
+    FORMAT = 'mindcore-session-v1'
+    HANDOFF = 'mindcore-handoff-v1'
+    OPENCODE_RETURN = 'mindcore.return.v1'
+    PRIVATE_FIELDS = {'encrypted_content', 'signature', 'thinking_signature', 'reasoningKey', 'reasoning_content'}
+    PRIVATE_TYPES = {'thinking', 'redacted_thinking', 'reasoning', 'think'}
+    ZSTD = b'\x28\xb5\x2f\xfd'
+
+    @classmethod
+    def sealed(cls, value):
+        if isinstance(value, dict):
+            return (value.get('type') in cls.PRIVATE_TYPES or bool(cls.PRIVATE_FIELDS & value.keys())
+                    or any(cls.sealed(item) for item in value.values()))
+        return isinstance(value, list) and any(cls.sealed(item) for item in value)
+
+    @staticmethod
+    def texts(value, types):
+        if isinstance(value, str):
+            return value
+        if not isinstance(value, list):
+            return ''
+        return '\n'.join(item['text'] for item in value if isinstance(item, dict)
+                         and item.get('type') in types and isinstance(item.get('text'), str)
+                         and not SessionFlow.sealed(item))
+
+    @staticmethod
+    def row(native_id, role, text='', kind='message'):
+        if not isinstance(text, str):
+            text = ''
+        return {'id': str(native_id), 'kind': kind, 'role': role, 'text': text}
+
+    @classmethod
+    def portable_rows(cls, source_format, records):
+        if source_format != 'codex':
+            return records
+        # Codex's native Claude importer keeps the marker text in a user message.
+        rows = []
+        for row in records:
+            label, _, summary = row['text'].partition('\n')
+            if row['role'] == 'user' and label == ClaudeSession.COMPACT_MARKER:
+                row = cls.row(row['id'], None, summary, 'compact')
+            rows.append(row)
+        return rows
+
+    @classmethod
+    def claude(cls, event, line):
+        event_type = event.get('type')
+        message = event.get('message') or {}
+        identity = event.get('uuid') or f'line:{line}'
+        if event_type == 'summary':
+            return cls.row(identity, None, event.get('summary'), 'compact')
+        if event_type == 'system' and event.get('subtype') == 'compact_boundary':
+            return cls.row(identity, None, kind='compact')
+        if event.get('isCompactSummary'):
+            return cls.row(identity, None, cls.texts(message.get('content'), {'text'}), 'compact')
+        if event.get('subtype') == 'mindcore_compact':
+            return cls.row(identity, None, event.get('compactSummary'), 'compact')
+        if (event_type in {'user', 'assistant'} and not event.get('isSidechain')
+                and not event.get('isMeta') and message.get('role') in {'user', 'assistant'}):
+            text = cls.texts(message.get('content'), {'text'})
+            if text.strip():
+                return cls.row(identity, message['role'], text)
+        return None
+
+    @classmethod
+    def codex(cls, event, line, legacy=False):
+        payload = event.get('payload') or {}
+        identity = f"line:{event.get('ordinal', line)}"
+        match event.get('type'), payload.get('type'):
+            case 'compacted', _:
+                return cls.row(identity, None, payload.get('message'), 'compact')
+            case 'event_msg', 'context_compacted':
+                return cls.row(identity, None, kind='compact')
+            case 'response_item', 'compaction':
+                return cls.row(identity, None, kind='compact')
+            case 'response_item', 'context_compaction' if not legacy:
+                return cls.row(identity, None, kind='compact')
+            case 'response_item', 'message':
+                if payload.get('role') in {'user', 'assistant'}:
+                    content = payload.get('content')
+                    meta = payload.get('internal_chat_message_metadata_passthrough') or {}
+                    kinds = meta.get('content_item_kinds')
+                    if isinstance(content, list) and isinstance(kinds, list) and len(content) == len(kinds):
+                        content = [block for block, kind in zip(content, kinds)
+                                   if kind not in ('agents_md.instructions', 'environments.environment_context')]
+                    text = cls.texts(content, {'input_text', 'output_text', 'text'})
+                    if text.strip():
+                        return cls.row(identity, payload['role'], text)
+        return None
+
+    @classmethod
+    def opencode(cls, raw):
+        export = json.loads(raw)
+        session = export['info']['id']
+        rows, opaque = [], 0
+        for index, message in enumerate(export['messages']):
+            if 'type' in message:
+                opaque += cls.sealed(message)
+                kind = message['type']
+                identity = message.get('id', f'msg:{index}')
+                if kind == 'compaction':
+                    rows.append(cls.row(identity, None, message.get('summary'), 'compact'))
+                elif kind == 'synthetic':
+                    metadata = message.get('metadata') or {}
+                    if metadata.get('source') == cls.OPENCODE_RETURN:
+                        restored = [cls.row(f'{identity}:{offset}', role, text, kind)
+                                    for offset, (kind, role, text) in enumerate(metadata['rows'])
+                                    if isinstance(text, str) and ((kind == 'compact' and role is None)
+                                                                  or (kind == 'message' and role in ('user', 'assistant')))]
+                        if (len(restored) != len(metadata['rows'])
+                                or message.get('text') != cls.context({'format': cls.HANDOFF, 'records': restored})):
+                            raise ValueError('OpenCode 回迁记录的正文和结构不一致')
+                        rows.extend(restored)
+                elif kind in ('user', 'assistant'):
+                    text = message.get('text') if kind == 'user' else cls.texts(message.get('content'), {'text'})
+                    if isinstance(text, str) and text.strip():
+                        rows.append(cls.row(identity, kind, text))
+                continue
+            info, parts = message['info'], message['parts']
+            for part in parts:
+                opaque += cls.sealed(part)
+                if part.get('type') == 'compaction':
+                    rows.append(cls.row(part['id'], None, kind='compact'))
+                elif part.get('type') == 'text' and not part.get('synthetic') and not cls.sealed(part):
+                    if info['role'] in {'user', 'assistant'} and part.get('text', '').strip():
+                        compact = info.get('summary') is True
+                        rows.append(cls.row(part['id'], None if compact else info['role'], part['text'],
+                                            'compact' if compact else 'message'))
+        return session, rows, opaque, []
+
+    @classmethod
+    def dsh(cls, event, line):
+        data = event.get('data') or {}
+        identity = f"seq:{event.get('seq', line)}"
+        match event.get('type'):
+            case 'compaction/summary':
+                return cls.row(identity, None, cls.texts(data.get('summary'), {'text'}), 'compact')
+            case 'compaction/prune':
+                return cls.row(identity, None, kind='compact')
+            case 'user/message' | 'assistant/message':
+                message = data.get('message', data)
+                if 'mindcoreCompact' in message:
+                    return cls.row(identity, None, message['mindcoreCompact'], 'compact')
+                text = cls.texts(message.get('content'), {'text'})
+                if text.strip() and message.get('role') in {'user', 'assistant'}:
+                    return cls.row(identity, message['role'], text)
+        return None
+
+    @classmethod
+    def kimi(cls, event, line):
+        identity = f'line:{line}'
+        match event.get('type'):
+            case 'context.apply_compaction':
+                summary = event.get('contextSummary') or event.get('summary')
+                return cls.row(identity, None, cls.texts(summary, {'text'}), 'compact')
+            case 'agent.message.appended' | 'context.append_message':
+                message = event.get('message', {})
+                if event['type'] == 'agent.message.appended':
+                    message = message.get('message', {})
+                if 'mindcoreCompact' in event:
+                    return cls.row(identity, None, event['mindcoreCompact'], 'compact')
+                role = message.get('role')
+                text = cls.texts(message.get('content'), {'text'})
+                if role in {'user', 'assistant'} and text.strip():
+                    return cls.row(identity, role, text)
+        return None
+
+    @classmethod
+    def parse(cls, source_format, raw, native_hint=None, *, legacy_codex=False):
+        if source_format == 'opencode':
+            return cls.opencode(raw)
+        if source_format == 'claude-chat':
+            chat = json.loads(raw)
+            identity, records = ClaudeChatExport.project(chat)
+            return identity, records, sum(cls.sealed(message) for message in chat['chat_messages']), []
+        if source_format == 'dsh' and raw.startswith(cls.ZSTD):
+            executable = shutil.which('zstd')
+            if not executable:
+                raise ValueError('读取 DSH 压缩日志需要 PATH 上的 zstd')
+            result = subprocess.run([executable, '-d', '-c'], input=raw, capture_output=True, timeout=120)
+            if result.returncode:
+                raise ValueError('DSH Zstandard 日志解压失败')
+            raw = result.stdout
+        projectors = {'claude': cls.claude, 'dsh': cls.dsh, 'kimi': cls.kimi}
+        records, bad, native, opaque = [], [], native_hint, 0
+        last_compact = None
+        for line_no, line in enumerate(raw.split(b'\n'), 1):
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line.decode('utf-8-sig' if line_no == 1 else 'utf-8'))
+                if not isinstance(event, dict):
+                    raise ValueError
+                if source_format == 'claude':
+                    native = native or event.get('sessionId')
+                elif source_format == 'codex' and event.get('type') == 'session_meta':
+                    native = native or event['payload']['id']
+                elif source_format == 'dsh' and event.get('type') == 'session':
+                    native = event['id']
+                    if native_hint is not None and native_hint != native:
+                        raise ValueError('指定的 DSH 会话 ID 与文件头不一致')
+                opaque += cls.sealed(event)
+                row = (cls.codex(event, line_no, legacy_codex) if source_format == 'codex'
+                       else projectors[source_format](event, line_no))
+                if source_format == 'codex' and not legacy_codex:
+                    event_type = event.get('type')
+                    message_type = (event.get('payload') or {}).get('type') if event_type == 'event_msg' else None
+                    # A compatibility notification can accompany the persisted checkpoint.
+                    if event_type == 'compacted':
+                        if last_compact == 'notification':
+                            records.pop()
+                        last_compact = 'checkpoint'
+                    elif message_type == 'context_compacted':
+                        if last_compact == 'checkpoint':
+                            last_compact = None
+                            continue
+                        last_compact = 'notification'
+                    elif row is not None or message_type in ('task_started', 'task_complete', 'turn_aborted'):
+                        last_compact = None
+                if row is not None:
+                    records.append(row)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                bad.append(line_no)
+        if not native or not isinstance(native, str):
+            raise ValueError('未识别出原生会话 ID')
+        if not records:
+            raise ValueError('未解析出可流转的会话正文或 compact 段')
+        return native, records, opaque, bad
+
+    @staticmethod
+    def write(path, data):
+        with path.open('x', encoding='utf-8') as file:
+            json.dump(data, file, ensure_ascii=False, indent=2)
+            file.write('\n')
+
+    @classmethod
+    def capture(cls, source, provider, output, native_hint=None, claude_home=None):
+        if provider == 'claude-desktop' and source.suffix.lower() == '.json':
+            source, _, _ = ClaudeSession.desktop_source(source, claude_home)
+        raw, native_hint = cls.read(source, provider, native_hint)
+        return cls.capture_raw(raw, provider, output, native_hint)
+
+    @classmethod
+    def read(cls, source, provider, native_hint=None):
+        before = source.stat()
+        raw = source.read_bytes()
+        after = source.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError('源会话仍在写入，等待空闲后重试')
+        if cls.FORMATS[provider] == 'kimi' and native_hint is None and source.name == 'wire.jsonl' and source.parents[1].name == 'agents':
+            state = source.parents[2] / 'state.json'
+            if state.is_file():
+                native_hint = json.loads(state.read_bytes())['id']
+        return raw, native_hint
+
+    @classmethod
+    def projection(cls, raw, provider, native_hint=None):
+        source_format = cls.FORMATS[provider]
+        identity, records, opaque, invalid = cls.parse(source_format, raw, native_hint)
+        return {'provider': provider, 'native_session_id': identity, 'opaque_record_count': opaque,
+                'invalid_lines': invalid, 'records': cls.portable_rows(source_format, records)}
+
+    @classmethod
+    def capture_raw(cls, raw, provider, output, native_hint=None):
+        source_format = cls.FORMATS[provider]
+        if source_format == 'claude-chat':
+            selected = ClaudeChatExport.select(raw, native_hint)
+            raw = json.dumps(selected, ensure_ascii=False, sort_keys=True).encode('utf-8')
+        elif source_format not in {'dsh', 'kimi'} and native_hint is not None:
+            raise ValueError('--native-session 仅用于 Claude Chat、DSH 和 Kimi')
+        manifest = cls.projection(raw, provider, native_hint)
+        output.mkdir(parents=True, exist_ok=False)
+        raw_path = output / ('native.json' if source_format in ('opencode', 'claude-chat') else 'native.jsonl')
+        if source_format == 'dsh' and raw.startswith(cls.ZSTD):
+            raw_path = raw_path.with_suffix('.jsonl.zstd')
+        raw_path.write_bytes(raw)
+        manifest.update(format=cls.FORMAT, raw_file=raw_path.name, raw_sha256=hashlib.sha256(raw).hexdigest())
+        cls.write(output / 'session.json', manifest)
+        return manifest
+
+    @classmethod
+    def verify(cls, path):
+        snapshot = json.loads(path.read_text(encoding='utf-8'))
+        if snapshot['format'] != cls.FORMAT or snapshot['raw_file'] not in {'native.jsonl', 'native.json', 'native.jsonl.zstd'}:
+            raise ValueError('快照格式无效')
+        raw = path.with_name(snapshot['raw_file']).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != snapshot['raw_sha256']:
+            raise ValueError('原生历史 SHA-256 与快照不符')
+        source_format = cls.FORMATS[snapshot['provider']]
+        hint = snapshot['native_session_id'] if source_format in {'dsh', 'kimi'} else None
+        identity, records, opaque, bad = cls.parse(source_format, raw, hint)
+        portable = cls.portable_rows(source_format, records)
+        if source_format == 'codex' and snapshot['records'] not in (records, portable):
+            # Older receipts record the original row count. Keep it for an already-started transfer.
+            identity, records, opaque, bad = cls.parse(source_format, raw, legacy_codex=True)
+            portable = cls.portable_rows(source_format, records)
+        if ((identity, opaque, bad) != (snapshot['native_session_id'], snapshot['opaque_record_count'],
+                                       snapshot['invalid_lines'])
+                or snapshot['records'] not in (records, portable)):
+            raise ValueError('公开投影与原生记录不符')
+        snapshot['records'] = portable
+        return snapshot
+
+    @classmethod
+    def transfer(cls, original, foreign_start=None, foreign_end=None):
+        source = cls.verify(original)
+        if source['invalid_lines']:
+            raise ValueError('来源存在无法解析的记录，请检查快照')
+        records = source['records']
+        resume = None
+        if foreign_end is not None:
+            end = cls.verify(foreign_end)
+            if end['invalid_lines']:
+                raise ValueError('接手历史存在无法解析的记录，请检查快照')
+            records = end['records']
+            if foreign_start is not None:
+                start = cls.verify(foreign_start)
+                if start['invalid_lines']:
+                    raise ValueError('接手起点存在无法解析的记录，请检查快照')
+                keys = ('provider', 'native_session_id')
+                if any(start[key] != end[key] for key in keys):
+                    raise ValueError('接手前后的快照不属于同一个原生会话')
+                receipt = original.parent.parent / 'target.json'
+                if original.parent.name == 'source' and receipt.is_file():
+                    target = json.loads(receipt.read_bytes())
+                    target_id = target.get('sessionId') or target.get('threadId')
+                    if not target_id or target_id != start['native_session_id']:
+                        raise ValueError('接手快照与本次迁移的目标会话 ID 不符')
+                    target_provider = target.get('provider')
+                    if target_provider and cls.FORMATS[target_provider] != cls.FORMATS[start['provider']]:
+                        raise ValueError('接手快照与本次迁移的目标 Agent 不符')
+                prefix = start['records']
+                if records[:len(prefix)] != prefix:
+                    raise ValueError('接手历史的可读前缀发生变化，无法安全生成回传增量')
+                records = records[len(prefix):]
+            resume = {'agent': source['provider'], 'session_id': source['native_session_id']}
+        return {'format': cls.HANDOFF, 'records': records, 'resume': resume}
+
+    @classmethod
+    def context(cls, handoff):
+        if handoff['format'] != cls.HANDOFF:
+            raise ValueError('交接文件格式无效')
+        sections = []
+        for record in handoff['records']:
+            if record['kind'] == 'compact':
+                sections.append('Context compaction checkpoint' + (':\n' + record['text'] if record['text'] else ''))
+            elif record['kind'] == 'message' and record['role'] in {'user', 'assistant'}:
+                sections.append(record['role'] + ':\n' + record['text'])
+        return '\n\n'.join(sections)
+
+
+class Cli:
+    @staticmethod
+    def main():
+        parser = argparse.ArgumentParser(description='保全原生历史并生成跨 Agent 的会话交接')
+        commands = parser.add_subparsers(dest='action', required=True)
+        capture = commands.add_parser('capture')
+        capture.add_argument('--provider', choices=SessionFlow.FORMATS, required=True)
+        capture.add_argument('--source', type=Path, required=True)
+        capture.add_argument('--output', type=Path, required=True)
+        capture.add_argument('--native-session', help='Claude Chat 导出中的会话 ID，或 DSH／独立 Kimi 日志的会话 ID')
+        capture.add_argument('--claude-home', type=Path, help='解析 Desktop Code 会话索引时使用的 Claude Code 数据目录')
+        verify = commands.add_parser('verify')
+        verify.add_argument('--snapshot', type=Path, required=True)
+        handoff = commands.add_parser('handoff')
+        handoff.add_argument('--snapshot', type=Path, required=True)
+        handoff.add_argument('--output', type=Path, required=True)
+        merge = commands.add_parser('merge-back')
+        merge.add_argument('--original', type=Path, required=True)
+        merge.add_argument('--foreign-start', type=Path)
+        merge.add_argument('--returned', type=Path, required=True)
+        merge.add_argument('--output', type=Path, required=True)
+        args = parser.parse_args()
+        try:
+            match args.action:
+                case 'capture':
+                    data = SessionFlow.capture(args.source, args.provider, args.output, args.native_session,
+                                               args.claude_home)
+                    print(f"已保存 {len(data['records'])} 项可读记录、{data['opaque_record_count']} 项受保护记录")
+                case 'verify':
+                    data = SessionFlow.verify(args.snapshot)
+                    print(f"原生文件和 {len(data['records'])} 项可读记录核对通过")
+                case 'handoff':
+                    SessionFlow.write(args.output, SessionFlow.transfer(args.snapshot))
+                case 'merge-back':
+                    SessionFlow.write(args.output, SessionFlow.transfer(args.original, args.foreign_start, args.returned))
+            return 0
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
+            print(f'MindCore：{error}', file=sys.stderr)
+            return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(Cli.main())
