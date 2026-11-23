@@ -25,7 +25,9 @@ class SessionFlow:
     @classmethod
     def sealed(cls, value):
         if isinstance(value, dict):
-            return (value.get('type') in cls.PRIVATE_TYPES or bool(cls.PRIVATE_FIELDS & value.keys())
+            item_type = value.get('type')
+            return ((isinstance(item_type, str) and item_type in cls.PRIVATE_TYPES)
+                    or bool(cls.PRIVATE_FIELDS & value.keys())
                     or any(cls.sealed(item) for item in value.values()))
         return isinstance(value, list) and any(cls.sealed(item) for item in value)
 
@@ -163,26 +165,41 @@ class SessionFlow:
         return None
 
     @classmethod
-    def kimi(cls, event, line):
+    def kimi(cls, event, line, seen_users=None):
         identity = f'line:{line}'
         match event.get('type'):
             case 'context.apply_compaction':
-                summary = event.get('contextSummary') or event.get('summary')
-                return cls.row(identity, None, cls.texts(summary, {'text'}), 'compact')
+                if seen_users is None:
+                    summary = cls.texts(event.get('contextSummary') or event.get('summary'), {'text'})
+                else:
+                    summary = cls.texts(event.get('summary'), {'text'}) or cls.texts(event.get('contextSummary'), {'text'})
+                return cls.row(identity, None, summary, 'compact')
             case 'agent.message.appended' | 'context.append_message':
                 message = event.get('message', {})
+                meta = {}
                 if event['type'] == 'agent.message.appended':
+                    meta = message.get('meta') or {}
                     message = message.get('message', {})
                 if 'mindcoreCompact' in event:
                     return cls.row(identity, None, event['mindcoreCompact'], 'compact')
                 role = message.get('role')
                 text = cls.texts(message.get('content'), {'text'})
                 if role in {'user', 'assistant'} and text.strip():
+                    if seen_users is not None and role == 'user':
+                        origin = meta.get('origin') or message.get('origin') or {}
+                        if origin.get('kind') == 'injection':
+                            return None
+                        user_id = meta.get('userMessageId') or message.get('id')
+                        # The engine log and the history view can record the same prompt.
+                        if isinstance(user_id, str) and user_id:
+                            if user_id in seen_users:
+                                return None
+                            seen_users.add(user_id)
                     return cls.row(identity, role, text)
         return None
 
     @classmethod
-    def parse(cls, source_format, raw, native_hint=None, *, legacy_codex=False):
+    def parse(cls, source_format, raw, native_hint=None, *, legacy_codex=False, legacy_kimi=False):
         if source_format == 'opencode':
             return cls.opencode(raw)
         if source_format == 'claude-chat':
@@ -197,7 +214,9 @@ class SessionFlow:
             if result.returncode:
                 raise ValueError('DSH Zstandard 日志解压失败')
             raw = result.stdout
-        projectors = {'claude': cls.claude, 'dsh': cls.dsh, 'kimi': cls.kimi}
+        seen_users = None if legacy_kimi else set()
+        projectors = {'claude': cls.claude, 'dsh': cls.dsh,
+                      'kimi': lambda event, line: cls.kimi(event, line, seen_users)}
         records, bad, native, opaque = [], [], native_hint, 0
         last_compact = None
         for line_no, line in enumerate(raw.split(b'\n'), 1):
@@ -295,7 +314,7 @@ class SessionFlow:
         return manifest
 
     @classmethod
-    def verify(cls, path):
+    def verify(cls, path, *, current_kimi=False):
         snapshot = json.loads(path.read_text(encoding='utf-8'))
         if snapshot['format'] != cls.FORMAT or snapshot['raw_file'] not in {'native.jsonl', 'native.json', 'native.jsonl.zstd'}:
             raise ValueError('快照格式无效')
@@ -310,6 +329,10 @@ class SessionFlow:
             # Older receipts record the original row count. Keep it for an already-started transfer.
             identity, records, opaque, bad = cls.parse(source_format, raw, legacy_codex=True)
             portable = cls.portable_rows(source_format, records)
+        if source_format == 'kimi' and snapshot['records'] != portable:
+            current = portable
+            identity, records, opaque, bad = cls.parse(source_format, raw, hint, legacy_kimi=True)
+            portable = current if current_kimi else records
         if ((identity, opaque, bad) != (snapshot['native_session_id'], snapshot['opaque_record_count'],
                                        snapshot['invalid_lines'])
                 or snapshot['records'] not in (records, portable)):
@@ -346,6 +369,10 @@ class SessionFlow:
                     if target_provider and cls.FORMATS[target_provider] != cls.FORMATS[start['provider']]:
                         raise ValueError('接手快照与本次迁移的目标 Agent 不符')
                 prefix = start['records']
+                if records[:len(prefix)] != prefix and cls.FORMATS[start['provider']] == 'kimi':
+                    # The two snapshots may have been taken on different versions.
+                    prefix = cls.verify(foreign_start, current_kimi=True)['records']
+                    records = cls.verify(foreign_end, current_kimi=True)['records']
                 if records[:len(prefix)] != prefix:
                     raise ValueError('接手历史的可读前缀发生变化，无法安全生成回传增量')
                 records = records[len(prefix):]

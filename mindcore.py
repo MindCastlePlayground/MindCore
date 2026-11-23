@@ -499,9 +499,16 @@ class PortableMigration:
             raise ValueError('源文件有无法解析的记录，原文件已保存在本次操作目录')
         title = args.title or source_title or f"{data['provider']} · {data['native_session_id']}"
         identity_provider = 'kimi-code' if data['provider'] == 'kimi-desktop' else data['provider']
-        identity = json.dumps([identity_provider, data['native_session_id'], data['raw_sha256'], str(project)],
-                              ensure_ascii=False)
         rows = data['records']
+        identity_parts = [identity_provider, data['native_session_id'], data['raw_sha256'], str(project)]
+        if identity_provider == 'kimi-code':
+            wire = run / 'source' / data['raw_file']
+            _, earlier_rows, _, _ = SessionFlow.parse('kimi', wire.read_bytes(), data['native_session_id'],
+                                                      legacy_kimi=True)
+            if rows != earlier_rows:
+                # Previously imported sessions may already contain the unfiltered Kimi rows.
+                identity_parts.append(cls.history_digest(rows))
+        identity = json.dumps(identity_parts, ensure_ascii=False)
         if args.target in ('codex', 'codex-desktop'):
             home = (args.target_home or args.codex_home).resolve()
             result = cls.import_codex(args, run, home, project, rows, identity, title)

@@ -28,7 +28,7 @@ python mindcore.py transfer --from codex --session $threadId --to claude-code --
 
 - **Claude Desktop 的个人 Chat 只能迁出。** 可将隐私导出中的 Chat 迁到 Claude Desktop 的 Code 模式或其他支持的目标。Anthropic 的个人 Chat 没有外部会话导入入口，个人隐私导出也没有重新导入入口。需要保留个人 Chat 原会话并往返迁移时，这一步无法完成。仓库因此以私有方式交付。[Claude 入门说明](https://support.claude.com/en/articles/8114491-get-started-with-claude) · [Claude 数据导出说明](https://support.claude.com/en/articles/9450526-export-your-claude-data)
 - **签名和加密思考随原会话保留。** Codex 和 Claude Code 回迁时保留源会话的原始加密或签名条目，并追加可迁移的正文和压缩信息。目标 Agent 无法复用其他提供方的签名，回迁时也无法从明文重建相应的加密内容。图片、工具事件及独立子会话以源备份为准。
-- **实测范围。** 已在隔离数据目录验证 Codex 原生历史分页和同会话续接，以及 MCP 断连后的续接回传。DSH 已验证原生 ACP 新建和恢复。各 Desktop 客户端的真实界面续聊，以及各提供方的真实模型推理，仍待完整验证。
+- **实测范围。** 已在隔离数据目录验证 Codex 原生历史分页和同会话续接，以及 Codex 和 Kimi Code 的 MCP 断连后续接回传。DSH 已验证原生 ACP 新建和恢复。各 Desktop 客户端的真实界面续聊，以及各提供方的真实模型推理，仍待完整验证。
 
 ## 迁移 Claude Code 会话
 
@@ -91,7 +91,7 @@ Claude Chat 的隐私导出通过设置页获取。导出有多条会话时须�
 
 读取压缩的 DSH 日志和写入 DSH 目标都需要 PATH 上的 `zstd`。DSH Desktop 和 CLI 共享 `DSH_HOME`，默认使用 `~/.dsh`。导入后可在 Desktop 中选择对应项目和会话，也可用 DSH SDK 的 `session/resume` 恢复。试迁移时，从设置了同一个 `DSH_HOME` 的终端启动已退出的 Desktop。无文件头的 DSH JSONL 和脱离 `state.json` 的 Kimi wire 需要加 `--native-session`。[DeepSeek Harness Desktop 说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)
 
-Kimi Code CLI 和 Desktop 共享本地会话。在 CLI 用 `kimi session list` 查找导入记录，也可以在 Desktop 打开对应项目后从侧栏选择会话。如果迁移指定了隔离目录，客户端须使用同一个 `KIMI_CODE_HOME`。[Kimi Code 会话共享文档](https://www.kimi.com/code/docs/en/kimi-code-desktop/project-and-session-management.html#sharing-sessions-with-the-cli)
+Kimi Code CLI 和 Desktop 共享本地会话。在 CLI 用 `kimi session list` 查找导入记录，也可以在 Desktop 打开对应项目后从侧栏选择会话。如果迁移指定了隔离目录，客户端须使用同一个 `KIMI_CODE_HOME`。迁出时，同一用户输入只保留一份，压缩段保留摘要正文。此前导入了重复消息的会话仍可使用，重新迁出相同的 Kimi 日志会生成一份修正后的会话。[Kimi Code 会话共享文档](https://www.kimi.com/code/docs/en/kimi-code-desktop/project-and-session-management.html#sharing-sessions-with-the-cli)
 
 OpenCode 目标要求 `--model provider/model`，请填客户端中的实际模型名。默认通过 `opencode debug paths db` 定位当前环境的数据库，导入后可在使用该数据库的 CLI 或 Desktop 项目中打开同一会话。指定 `--target-home` 时，`data`、`state`、`config`、`cache` 对应 OpenCode 的 XDG 目录，数据库在 `db/opencode.db`。用 `--source-home` 读取这种隔离目录，或让客户端指向该数据库。Windows 下，标准安装的 OpenCode Desktop 可以使用随应用附带的 CLI。自定义安装时可传 `--opencode-cli <原生可执行文件>`。[OpenCode 数据库路径说明](https://opencode.ai/docs/cli#paths)
 
