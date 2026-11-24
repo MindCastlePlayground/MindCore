@@ -18,6 +18,8 @@ class AgentError(RuntimeError):
 class Runner:
     DEFAULTS = {
         'agy': {'transport': 'acp', 'command': 'agy', 'args': ['acp', '--sandbox']},
+        'grok': {'transport': 'acp', 'command': 'grok', 'args': ['--no-auto-update', 'agent', '--no-leader', 'stdio'],
+                 'inherit_env': ['GROK_HOME', 'XAI_API_KEY']},
         'dsh': {'transport': 'acp', 'command': 'dsh', 'args': ['--profile', 'acp'],
                 'inherit_env': ['DSH_HOME'], 'resume_method': 'session/resume'},
         'dsh-desktop': {'transport': 'acp', 'command': 'dsh', 'args': ['--profile', 'acp'],

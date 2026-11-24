@@ -4,6 +4,7 @@ import json
 import os
 import queue
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -13,8 +14,10 @@ from pathlib import Path
 from uuid import UUID
 
 from agent_runner import AgentError
+from agy_session import AgySession
 from claude_session import ClaudeSession
 from dsh_session import DshSession
+from grok_session import GrokSession
 from kimi_session import KimiSession
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
@@ -30,6 +33,7 @@ class Codex:
     COMPLETED = 'externalAgentConfig/import/completed'
     IMPORT_HISTORY = 'externalAgentConfig/import/readHistories'
     READ = 'thread/read'
+    LIST = 'thread/list'
     TURNS = 'thread/turns/list'
     ITEMS = 'thread/items/list'
     SOURCE = 'claude'
@@ -137,7 +141,26 @@ class Codex:
             params = {**params, 'cursor': cursor}
 
     def read(self, thread, turns=False):
-        return self.call(self.READ, {'threadId': thread, 'includeTurns': turns})['thread']
+        query = {'threadId': thread, 'includeTurns': turns}
+        try:
+            return self.call(self.READ, query)['thread']
+        except RpcError as error:
+            if 'thread not loaded' not in str(error).lower():
+                raise
+            # Some app-server versions index imports on their first list request.
+            for archived in (False, True):
+                cursor, seen = None, set()
+                while True:
+                    page = self.call(self.LIST, {'limit': 100, 'archived': archived, 'cursor': cursor})
+                    if any(item['id'] == thread for item in page['data']):
+                        return self.call(self.READ, query)['thread']
+                    cursor = page.get('nextCursor')
+                    if cursor is None:
+                        break
+                    if cursor in seen:
+                        raise ValueError('Codex 会话列表返回重复游标')
+                    seen.add(cursor)
+            raise
 
     def history(self, thread, limit):
         query = {'threadId': thread, 'sortDirection': 'asc', 'limit': limit}
@@ -427,9 +450,11 @@ class Migration:
 
 class PortableMigration:
     TARGETS = ('claude-code', 'claude-desktop', 'codex', 'codex-desktop', 'opencode', 'opencode-desktop',
-               'kimi-code', 'kimi-desktop', 'dsh', 'dsh-desktop')
+               'kimi-code', 'kimi-desktop', 'dsh', 'dsh-desktop', 'agy', 'grok')
     RETURN_ADAPTERS = {'dsh': DshSession, 'kimi': KimiSession}
-    SESSION_HOMES = {'dsh': ('DSH_HOME', '.dsh'), 'kimi': ('KIMI_CODE_HOME', '.kimi-code')}
+    FILE_ADAPTERS = {**RETURN_ADAPTERS, 'agy': AgySession, 'grok': GrokSession}
+    SESSION_HOMES = {'dsh': ('DSH_HOME', '.dsh'), 'kimi': ('KIMI_CODE_HOME', '.kimi-code'),
+                     'agy': ('AGY_HOME', '.gemini/antigravity-cli'), 'grok': ('GROK_HOME', '.grok')}
 
     @classmethod
     def session_home(cls, kind, override):
@@ -464,10 +489,8 @@ class PortableMigration:
             if args.provider == 'claude-desktop':
                 return ClaudeSession.desktop_by_id(claude_home, session, home)
             return ClaudeSession.source(home or claude_home, session)
-        if provider == 'kimi':
-            return KimiSession.source(cls.session_home(provider, home), session)
-        if provider == 'dsh':
-            return DshSession.source(cls.session_home(provider, home), session)
+        if provider in cls.FILE_ADAPTERS:
+            return cls.FILE_ADAPTERS[provider].source(cls.session_home(provider, home), session)
         if provider == 'opencode':
             project = args.project or Path.cwd()
             args.original_opencode_db = None if home else OpenCodeSession.database(project, args.opencode_cli)
@@ -532,11 +555,12 @@ class PortableMigration:
             session, path = KimiSession.import_rows(home, project, rows, identity, title)
             result = {'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows)}
             print(f'Kimi Code 会话 {session}，{len(rows)} 项正文及压缩记录')
-        elif args.target in ('dsh', 'dsh-desktop'):
-            home = cls.session_home('dsh', args.target_home)
-            session, path = DshSession.import_rows(home, project, rows, identity, title)
+        elif SessionFlow.FORMATS[args.target] in cls.FILE_ADAPTERS:
+            kind = SessionFlow.FORMATS[args.target]
+            home = cls.session_home(kind, args.target_home)
+            session, path = cls.FILE_ADAPTERS[kind].import_rows(home, project, rows, identity, title)
             result = {'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows)}
-            print(f'DSH 会话 {session}，{len(rows)} 项正文及压缩记录')
+            print(f'{args.target} 会话 {session}，{len(rows)} 项正文及压缩记录')
         else:
             home = args.target_home or ClaudeSession.home()
             session, path = ClaudeSession.import_rows(home.resolve(), project, rows, identity, title)
@@ -836,7 +860,7 @@ class Cli:
         source.add_argument('--source-file', type=Path, help='来源 Agent 的本地会话文件或原生导出')
         source.add_argument('--thread', type=lambda value: str(UUID(value)), help='本机 Codex 会话 UUID')
         source.add_argument('--session', help='直接读取源 Agent 的本机会话 ID')
-        transfer.add_argument('--native-session', help='Claude Chat 导出中的会话 ID，或 DSH／独立 Kimi 日志的会话 ID')
+        transfer.add_argument('--native-session', help='Claude Chat 导出或独立 DSH／Kimi／Grok 日志中的会话 ID')
         transfer.add_argument('--source-home', type=Path, help='用会话 ID 读取时指定源 Agent 的数据目录')
         transfer.add_argument('--claude-home', type=Path, help='为 Desktop Code 指定保存实际 JSONL 的 Claude Code 数据目录')
         transfer.add_argument('--project', type=Path, help='目标项目目录，按会话 ID 读取时默认沿用来源项目')
@@ -874,7 +898,7 @@ class Cli:
                 return PortableMigration.return_history(args)
             args.codex_home = args.codex_home.resolve(strict=True)
             return Migration.migrate(args) if args.action == 'migrate' else Migration.repair(args)
-        except (OSError, ValueError, KeyError, RpcError, subprocess.SubprocessError) as error:
+        except (OSError, ValueError, KeyError, RpcError, sqlite3.Error, subprocess.SubprocessError) as error:
             print(f'MindCore：{error}', file=sys.stderr)
             return 1
 

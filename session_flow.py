@@ -7,15 +7,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+from agy_session import AgySession
 from claude_chat_export import ClaudeChatExport
 from claude_session import ClaudeSession
+from grok_session import GrokSession
 
 
 class SessionFlow:
     FORMATS = {'claude-code': 'claude', 'claude-desktop': 'claude', 'claude-chat': 'claude-chat',
                'codex': 'codex', 'codex-desktop': 'codex',
                'opencode': 'opencode', 'opencode-desktop': 'opencode', 'dsh': 'dsh', 'dsh-desktop': 'dsh',
-               'kimi-code': 'kimi', 'kimi-desktop': 'kimi'}
+               'kimi-code': 'kimi', 'kimi-desktop': 'kimi', 'agy': 'agy', 'grok': 'grok'}
     FORMAT = 'mindcore-session-v1'
     HANDOFF = 'mindcore-handoff-v1'
     OPENCODE_RETURN = 'mindcore.return.v1'
@@ -216,6 +218,10 @@ class SessionFlow:
 
     @classmethod
     def parse(cls, source_format, raw, native_hint=None, *, legacy=False, codex_version=CODEX_PROJECTION):
+        if source_format == 'agy':
+            return AgySession.parse(raw, native_hint)
+        if source_format == 'grok':
+            return GrokSession.parse(raw, native_hint)
         if source_format == 'opencode':
             return cls.opencode(raw)
         if source_format == 'claude-chat':
@@ -326,6 +332,8 @@ class SessionFlow:
 
     @classmethod
     def read(cls, source, provider, native_hint=None):
+        if cls.FORMATS[provider] == 'agy':
+            return AgySession.snapshot(source), native_hint
         before = source.stat()
         raw = source.read_bytes()
         after = source.stat()
@@ -335,6 +343,8 @@ class SessionFlow:
             state = source.parents[2] / 'state.json'
             if state.is_file():
                 native_hint = json.loads(state.read_bytes())['id']
+        if cls.FORMATS[provider] == 'grok' and source.name == 'updates.jsonl':
+            raw = GrokSession.snapshot(source, raw)
         return raw, native_hint
 
     @classmethod
@@ -350,13 +360,16 @@ class SessionFlow:
         if source_format == 'claude-chat':
             selected = ClaudeChatExport.select(raw, native_hint)
             raw = json.dumps(selected, ensure_ascii=False, sort_keys=True).encode('utf-8')
-        elif source_format not in {'dsh', 'kimi'} and native_hint is not None:
-            raise ValueError('--native-session 仅用于 Claude Chat、DSH 和 Kimi')
+        elif source_format not in {'dsh', 'kimi', 'grok'} and native_hint is not None:
+            raise ValueError('--native-session 仅用于 Claude Chat、DSH、Kimi 和 Grok')
         manifest = cls.projection(raw, provider, native_hint)
         output.mkdir(parents=True, exist_ok=False)
-        raw_path = output / ('native.json' if source_format in ('opencode', 'claude-chat') else 'native.jsonl')
+        filename = {'agy': 'native.sqlite3', 'opencode': 'native.json', 'claude-chat': 'native.json'}
+        raw_path = output / filename.get(source_format, 'native.jsonl')
         if source_format == 'dsh' and raw.startswith(cls.ZSTD):
             raw_path = raw_path.with_suffix('.jsonl.zstd')
+        if source_format == 'grok' and raw.startswith(b'PK\x03\x04'):
+            raw_path = raw_path.with_suffix('.zip')
         raw_path.write_bytes(raw)
         manifest.update(format=cls.FORMAT, raw_file=raw_path.name, raw_sha256=hashlib.sha256(raw).hexdigest())
         cls.write(output / 'session.json', manifest)
@@ -365,13 +378,15 @@ class SessionFlow:
     @classmethod
     def verify(cls, path, *, current=False):
         snapshot = json.loads(path.read_text(encoding='utf-8'))
-        if snapshot['format'] != cls.FORMAT or snapshot['raw_file'] not in {'native.jsonl', 'native.json', 'native.jsonl.zstd'}:
+        if snapshot['format'] != cls.FORMAT or snapshot['raw_file'] not in {
+            'native.jsonl', 'native.json', 'native.jsonl.zstd', 'native.sqlite3', 'native.zip'
+        }:
             raise ValueError('快照格式无效')
         raw = path.with_name(snapshot['raw_file']).read_bytes()
         if hashlib.sha256(raw).hexdigest() != snapshot['raw_sha256']:
             raise ValueError('原生历史 SHA-256 与快照不符')
         source_format = cls.FORMATS[snapshot['provider']]
-        hint = snapshot['native_session_id'] if source_format in {'dsh', 'kimi'} else None
+        hint = snapshot['native_session_id'] if source_format in {'dsh', 'kimi', 'grok'} else None
         identity, records, opaque, bad = cls.parse(source_format, raw, hint)
         portable = cls.portable_rows(source_format, records)
         accepted = (records, portable)

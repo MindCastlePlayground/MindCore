@@ -1,0 +1,145 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from datetime import datetime, timezone
+
+from kimi_session import KimiSession
+from session_flow import SessionFlow
+
+
+class KimiCompactionImportTests(unittest.TestCase):
+    def test_import_writes_native_checkpoint_at_source_position(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            home = root / "kimi-home"
+            project = root / "project"
+            rows = []
+            for index in range(7):
+                rows.extend((
+                    {"kind": "message", "role": "user", "text": f"question {index}"},
+                    {"kind": "message", "role": "assistant", "text": f"answer {index}"},
+                ))
+            rows.extend((
+                {"kind": "compact", "role": None, "text": "summary of the first seven turns"},
+                {"kind": "message", "role": "user", "text": "continue"},
+                {"kind": "message", "role": "assistant", "text": "continued"},
+            ))
+
+            session_id, wire_path = KimiSession.import_rows(
+                home, project, rows, "codex:source-thread", "Compaction fixture"
+            )
+
+            records = [json.loads(line) for line in wire_path.read_text(encoding="utf-8").splitlines()]
+            checkpoints = [r for r in records if r.get("type") == "context.apply_compaction"]
+            self.assertEqual(len(checkpoints), 1)
+            checkpoint = checkpoints[0]
+            self.assertEqual(checkpoint["summary"], "summary of the first seven turns")
+            self.assertEqual(checkpoint["compactedCount"], 14)
+            self.assertEqual(checkpoint["agentId"], "main")
+
+            checkpoint_index = records.index(checkpoint)
+            before = records[:checkpoint_index]
+            after = records[checkpoint_index + 1:]
+            self.assertEqual(sum(r.get("type") == "context.append_message" for r in before), 14)
+            self.assertEqual(sum(r.get("type") == "context.append_message" for r in after), 2)
+            self.assertEqual(sum(r.get("type") == "turn.ended" for r in before), 7)
+            self.assertEqual(sum(r.get("type") == "turn.prompt" for r in after), 1)
+            self.assertFalse(any(
+                "迁移前的上下文压缩点" in json.dumps(r, ensure_ascii=False)
+                or "mindcoreCompact" in r
+                for r in records
+            ))
+
+            restored = []
+            for line, record in enumerate(records, 1):
+                parsed = SessionFlow.kimi(record, line)
+                if parsed is not None:
+                    restored.append(parsed)
+            self.assertEqual(len(restored), len(rows))
+            self.assertEqual(restored[14]["kind"], "compact")
+            self.assertEqual(restored[15]["text"], "continue")
+            self.assertTrue(session_id.startswith("ses_"))
+
+    def test_empty_summary_marks_boundary_without_dropping_history(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            rows = [
+                {"kind": "message", "role": "user", "text": "before"},
+                {"kind": "message", "role": "assistant", "text": "answer"},
+                {"kind": "compact", "role": None, "text": ""},
+                {"kind": "message", "role": "user", "text": "after"},
+            ]
+            _, wire_path = KimiSession.import_rows(
+                root / "kimi-home", root / "project", rows,
+                "codex:encrypted-compaction-fixture", "Empty summary fixture"
+            )
+
+            records = [json.loads(line) for line in wire_path.read_text(encoding="utf-8").splitlines()]
+            checkpoint_index = next(i for i, r in enumerate(records)
+                                    if r.get("type") == "context.apply_compaction")
+            checkpoint = records[checkpoint_index]
+            self.assertEqual(checkpoint["summary"], "")
+            self.assertEqual(checkpoint["compactedCount"], 0)
+            self.assertEqual(sum(r.get("type") == "context.append_message"
+                                 for r in records[:checkpoint_index]), 2)
+
+            restored = [SessionFlow.kimi(record, line) for line, record in enumerate(records, 1)]
+            restored = [row for row in restored if row is not None]
+            self.assertEqual([row["text"] for row in restored if row["kind"] == "message"],
+                             ["before", "answer", "after"])
+
+    def test_repeat_import_of_legacy_fake_bubble_gets_stable_repaired_id(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            home, project = root / "kimi-home", root / "project"
+            identity = "codex:legacy-compaction-fixture"
+            rows = [
+                {"kind": "message", "role": "user", "text": "before"},
+                {"kind": "message", "role": "assistant", "text": "answer"},
+                {"kind": "compact", "role": None, "text": "summary"},
+                {"kind": "message", "role": "user", "text": "after"},
+                {"kind": "message", "role": "assistant", "text": "continued"},
+            ]
+            legacy_id, legacy_wire = KimiSession.import_rows(home, project, rows, identity, "Legacy fixture")
+            legacy_messages = []
+            for row in rows:
+                if row["kind"] == "compact":
+                    text = "[迁移前的上下文压缩点]\n" + row["text"]
+                    legacy_messages.append({
+                        "type": "context.append_message",
+                        "message": {"role": "user", "content": [{"type": "text", "text": text}], "toolCalls": []},
+                        "mindcoreCompact": row["text"],
+                    })
+                else:
+                    legacy_messages.append({"type": "context.append_message", "message": {
+                        "role": row["role"], "content": [{"type": "text", "text": row["text"]}], "toolCalls": [],
+                    }})
+            stamp = int(datetime.now(timezone.utc).timestamp() * 1000)
+            legacy_records = [
+                {"type": "metadata", "protocol_version": "1.0", "created_at": stamp},
+                *KimiSession._turn_records(legacy_messages, stamp),
+            ]
+            legacy_wire.write_text(
+                "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in legacy_records),
+                encoding="utf-8",
+            )
+            original_legacy_bytes = legacy_wire.read_bytes()
+
+            repaired_id, repaired_wire = KimiSession.import_rows(home, project, rows, identity, "Legacy fixture")
+            repeated_id, repeated_wire = KimiSession.import_rows(home, project, rows, identity, "Legacy fixture")
+
+            self.assertNotEqual(repaired_id, legacy_id)
+            self.assertEqual(repeated_id, repaired_id)
+            self.assertEqual(repeated_wire, repaired_wire)
+            self.assertEqual(legacy_wire.read_bytes(), original_legacy_bytes)
+            repaired_records = [json.loads(line) for line in repaired_wire.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(sum(r.get("type") == "context.apply_compaction" for r in repaired_records), 1)
+            self.assertFalse(any("mindcoreCompact" in record for record in repaired_records))
+            index_records = [json.loads(line) for line in (home / "session_index.jsonl").read_text().splitlines()]
+            self.assertEqual(sum(r.get("sessionId") == legacy_id for r in index_records), 1)
+            self.assertEqual(sum(r.get("sessionId") == repaired_id for r in index_records), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

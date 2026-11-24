@@ -113,15 +113,16 @@ class KimiSession:
 
         messages = []
         for row_index, row in enumerate(normalized):
-            role = "user" if row["kind"] == "compact" else row["role"]
-            message_text = ("[迁移前的上下文压缩点]\n" + row["text"]) if row["kind"] == "compact" else row["text"]
             message_id = uuid.uuid5(cls._NAMESPACE, f"{sid}:{original_hash}:{rows_hash}:{row_index}").hex
-            message = {"role": role, "content": [{"type": "text", "text": message_text}], "toolCalls": [], "id": message_id}
-            event = {"type": "context.append_message", "message": message}
             if row["kind"] == "compact":
-                event["mindcoreCompact"] = row["text"]
+                event = {"type": "context.apply_compaction", "summary": row["text"]}
+            else:
+                message = {"role": row["role"], "content": [{"type": "text", "text": row["text"]}], "toolCalls": [], "id": message_id}
+                event = {"type": "context.append_message", "message": message}
             messages.append(event)
-        desired = list(cls._turn_records(messages, stamp_ms, turn_offset))
+        desired = list(cls._turn_records(
+            messages, stamp_ms, turn_offset, cls._context_message_count(existing_records)
+        ))
         separator = b"" if original.endswith((b"\n", b"\r")) else b"\n"
         suffix = b"".join(json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n" for record in desired)
         expected_wire = original + separator + suffix
@@ -223,6 +224,13 @@ class KimiSession:
         bucket = cls._workdir_bucket(str(project))
         session_dir = home / "sessions" / bucket / session_id
         wire_path = session_dir / "agents" / "main" / "wire.jsonl"
+        generation = 1
+        while cls._legacy_import_has_compact(session_dir, identity, digest, len(rows)):
+            seed = f"{identity}\nKimi Code native compaction repair {generation}"
+            session_id = "ses_" + uuid.uuid5(cls._NAMESPACE, seed).hex
+            session_dir = home / "sessions" / bucket / session_id
+            wire_path = session_dir / "agents" / "main" / "wire.jsonl"
+            generation += 1
         stamp_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         marker = {"mindcore_identity": str(identity), "mindcore_rows_sha256": digest, "mindcore_row_count": len(rows)}
 
@@ -232,16 +240,14 @@ class KimiSession:
                 raise TypeError(f"rows[{index}] must be a dict")
             kind, role = row.get("kind"), row.get("role")
             text = str(row.get("text") or "")
-            extras = {}
             if kind == "compact":
-                extras['mindcoreCompact'] = text
-                text = "[迁移前的上下文压缩点]" + ("\n" + text if text else "")
-                role = "user"
-            elif kind != "message" or role not in ("user", "assistant"):
+                messages.append({"type": "context.apply_compaction", "summary": text})
+                continue
+            if kind != "message" or role not in ("user", "assistant"):
                 raise ValueError(f"unsupported portable row at index {index}: kind={kind!r}, role={role!r}")
             messages.append({"type": "context.append_message", "message": {
                 "role": role, "content": [{"type": "text", "text": text}], "toolCalls": [],
-            }, **extras})
+            }})
 
         wire_records = [{"type": "metadata", "protocol_version": "1.0", "created_at": stamp_ms},
                         *cls._turn_records(messages, stamp_ms)]
@@ -285,6 +291,27 @@ class KimiSession:
             with (home / 'session_index.jsonl').open('a', encoding='utf-8', newline='\n') as stream:
                 stream.write(json.dumps(index_entry, ensure_ascii=False) + '\n')
         return session_id, wire_path
+
+    @classmethod
+    def _legacy_import_has_compact(cls, session_dir, identity, digest, row_count):
+        state_path = session_dir / "state.json"
+        wire_path = session_dir / "agents" / "main" / "wire.jsonl"
+        try:
+            state = json.loads(state_path.read_bytes())
+            custom = state.get("custom", {})
+            if (state.get("id") != session_dir.name
+                    or custom.get("mindcore_identity") != str(identity)
+                    or custom.get("mindcore_rows_sha256") != digest
+                    or custom.get("mindcore_row_count") != row_count):
+                return False
+            with wire_path.open(encoding="utf-8") as wire:
+                return any(
+                    isinstance(record, dict) and record.get("type") == "context.append_message"
+                    and "mindcoreCompact" in record
+                    for record in (json.loads(line) for line in wire if line.strip())
+                )
+        except (OSError, ValueError, TypeError):
+            return False
 
     @classmethod
     def bind(cls, home, project, session, wire, model, timeout):
@@ -336,13 +363,35 @@ class KimiSession:
         return alias
 
     @staticmethod
-    def _turn_records(messages, stamp_ms, turn_offset=0):
-        turns = []
+    def _turn_records(messages, stamp_ms, turn_offset=0, initial_message_count=0):
+        entries, turn = [], []
+        active_message_count = initial_message_count
         for event in messages:
-            if not turns or event["message"]["role"] == "user":
-                turns.append([])
-            turns[-1].append(event)
-        for turn_id, turn in enumerate(turns, turn_offset):
+            compact = event["type"] == "context.apply_compaction"
+            if turn and (compact or event["message"]["role"] == "user"):
+                entries.append(("turn", turn))
+                turn = []
+            if compact:
+                summary = event.get("summary", "")
+                entries.append(("compact", {
+                    "type": "context.apply_compaction",
+                    "agentId": "main",
+                    "compactedCount": active_message_count if summary else 0,
+                    "summary": summary,
+                    "time": stamp_ms,
+                }))
+                active_message_count = 1 if summary else active_message_count + 1
+                continue
+            turn.append(event)
+            active_message_count += 1
+        if turn:
+            entries.append(("turn", turn))
+        turn_id = turn_offset
+        for kind, payload in entries:
+            if kind == "compact":
+                yield payload
+                continue
+            turn = payload
             first = turn[0]["message"]
             opener = first if first["role"] == "user" else None
             yield {"type": "turn.prompt", "agentId": "main", "input": opener["content"] if opener else [],
@@ -351,6 +400,19 @@ class KimiSession:
             yield from turn
             if any(event["message"]["role"] == "assistant" for event in turn):
                 yield {"type": "turn.ended", "agentId": "main", "turnId": turn_id, "reason": "completed", "time": stamp_ms}
+            turn_id += 1
+
+    @staticmethod
+    def _context_message_count(records):
+        count = 0
+        for record in records:
+            if record.get("type") == "context.append_message":
+                count += 1
+            elif record.get("type") == "context.apply_compaction":
+                compacted = record.get("compactedCount")
+                if isinstance(compacted, int) and not isinstance(compacted, bool) and compacted >= 0:
+                    count = 1 + max(0, count - compacted)
+        return count
 
     @staticmethod
     def _workdir_bucket(project: str) -> str:
