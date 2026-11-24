@@ -199,7 +199,7 @@ class SessionFlow:
         return None
 
     @classmethod
-    def parse(cls, source_format, raw, native_hint=None, *, legacy_codex=False, legacy_kimi=False):
+    def parse(cls, source_format, raw, native_hint=None, *, legacy=False):
         if source_format == 'opencode':
             return cls.opencode(raw)
         if source_format == 'claude-chat':
@@ -214,11 +214,13 @@ class SessionFlow:
             if result.returncode:
                 raise ValueError('DSH Zstandard 日志解压失败')
             raw = result.stdout
-        seen_users = None if legacy_kimi else set()
+        seen_users = None if legacy else set()
         projectors = {'claude': cls.claude, 'dsh': cls.dsh,
                       'kimi': lambda event, line: cls.kimi(event, line, seen_users)}
         records, bad, native, opaque = [], [], native_hint, 0
         last_compact = None
+        claude_boundary = None
+        claude_compact_prompt = None
         for line_no, line in enumerate(raw.split(b'\n'), 1):
             if not line.strip():
                 continue
@@ -235,9 +237,23 @@ class SessionFlow:
                     if native_hint is not None and native_hint != native:
                         raise ValueError('指定的 DSH 会话 ID 与文件头不一致')
                 opaque += cls.sealed(event)
-                row = (cls.codex(event, line_no, legacy_codex) if source_format == 'codex'
+                row = (cls.codex(event, line_no, legacy) if source_format == 'codex'
                        else projectors[source_format](event, line_no))
-                if source_format == 'codex' and not legacy_codex:
+                if source_format == 'claude' and not legacy and row is not None:
+                    if event.get('type') == 'system' and event.get('subtype') == 'compact_boundary':
+                        claude_boundary = event.get('uuid')
+                    elif event.get('isCompactSummary'):
+                        if (claude_boundary and event.get('parentUuid') == claude_boundary
+                                and records[-1]['id'] == claude_boundary):
+                            records.pop()
+                        claude_boundary = None
+                        claude_compact_prompt = event.get('promptId')
+                    elif (row['role'] == 'user' and claude_compact_prompt
+                          and event.get('promptId') == claude_compact_prompt
+                          and row['text'].startswith(('<command-name>/compact</command-name>',
+                                                     '<local-command-stdout>', '<local-command-stderr>'))):
+                        continue
+                if source_format == 'codex' and not legacy:
                     event_type = event.get('type')
                     message_type = (event.get('payload') or {}).get('type') if event_type == 'event_msg' else None
                     # A compatibility notification can accompany the persisted checkpoint.
@@ -314,7 +330,7 @@ class SessionFlow:
         return manifest
 
     @classmethod
-    def verify(cls, path, *, current_kimi=False):
+    def verify(cls, path, *, current=False):
         snapshot = json.loads(path.read_text(encoding='utf-8'))
         if snapshot['format'] != cls.FORMAT or snapshot['raw_file'] not in {'native.jsonl', 'native.json', 'native.jsonl.zstd'}:
             raise ValueError('快照格式无效')
@@ -325,17 +341,17 @@ class SessionFlow:
         hint = snapshot['native_session_id'] if source_format in {'dsh', 'kimi'} else None
         identity, records, opaque, bad = cls.parse(source_format, raw, hint)
         portable = cls.portable_rows(source_format, records)
-        if source_format == 'codex' and snapshot['records'] not in (records, portable):
-            # Older receipts record the original row count. Keep it for an already-started transfer.
-            identity, records, opaque, bad = cls.parse(source_format, raw, legacy_codex=True)
-            portable = cls.portable_rows(source_format, records)
-        if source_format == 'kimi' and snapshot['records'] != portable:
-            current = portable
-            identity, records, opaque, bad = cls.parse(source_format, raw, hint, legacy_kimi=True)
-            portable = current if current_kimi else records
+        accepted = (records, portable)
+        if source_format in {'codex', 'claude', 'kimi'} and snapshot['records'] not in accepted:
+            # An existing transfer still needs the row count from its verified receipt.
+            identity, records, opaque, bad = cls.parse(source_format, raw, hint, legacy=True)
+            previous = cls.portable_rows(source_format, records)
+            accepted = (records, previous)
+            if not current:
+                portable = previous
         if ((identity, opaque, bad) != (snapshot['native_session_id'], snapshot['opaque_record_count'],
                                        snapshot['invalid_lines'])
-                or snapshot['records'] not in (records, portable)):
+                or snapshot['records'] not in accepted):
             raise ValueError('公开投影与原生记录不符')
         snapshot['records'] = portable
         return snapshot
@@ -369,10 +385,10 @@ class SessionFlow:
                     if target_provider and cls.FORMATS[target_provider] != cls.FORMATS[start['provider']]:
                         raise ValueError('接手快照与本次迁移的目标 Agent 不符')
                 prefix = start['records']
-                if records[:len(prefix)] != prefix and cls.FORMATS[start['provider']] == 'kimi':
+                if records[:len(prefix)] != prefix and cls.FORMATS[start['provider']] in {'kimi', 'claude'}:
                     # The two snapshots may have been taken on different versions.
-                    prefix = cls.verify(foreign_start, current_kimi=True)['records']
-                    records = cls.verify(foreign_end, current_kimi=True)['records']
+                    prefix = cls.verify(foreign_start, current=True)['records']
+                    records = cls.verify(foreign_end, current=True)['records']
                 if records[:len(prefix)] != prefix:
                     raise ValueError('接手历史的可读前缀发生变化，无法安全生成回传增量')
                 records = records[len(prefix):]

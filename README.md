@@ -103,7 +103,7 @@ OpenCode 目标要求 `--model provider/model`，请填客户端中的实际模�
 python mindcore.py transfer --from claude-code --session $claudeId --to opencode-desktop --model $model --backup-dir .mindcore\backups
 ```
 
-迁移保留用户和助手正文、压缩位置及可读摘要。Codex 只有加密摘要的压缩段会携带压缩位置。OpenCode 写入压缩记录，其他目标以历史消息保存位置和摘要。源文件中的工具事件、图片和私有思考随原文件保存在本次操作目录的 `source` 下。相同源文件和目标项目重跑，沿用同一备份目录可复用已有导入。
+迁移保留用户和助手正文、压缩位置及可读摘要。Claude Code 的原生 `/compact` 边界和摘要合为一条压缩记录，命令回显保留在源备份里。Codex 只有加密摘要的压缩段会携带压缩位置。OpenCode 写入压缩记录，其他目标以历史消息保存位置和摘要。源文件中的工具事件、图片和私有思考随原文件保存在本次操作目录的 `source` 下。相同源文件和目标项目重跑，沿用同一备份目录可复用已有导入。有重复 Claude 压缩条目的旧导入可以重跑原迁移，生成修正后的会话。
 
 ## 把续聊内容迁回原会话
 

@@ -502,12 +502,12 @@ class PortableMigration:
         identity_provider = 'kimi-code' if data['provider'] == 'kimi-desktop' else data['provider']
         rows = data['records']
         identity_parts = [identity_provider, data['native_session_id'], data['raw_sha256'], str(project)]
-        if identity_provider == 'kimi-code':
+        if SessionFlow.FORMATS[identity_provider] in {'kimi', 'claude'}:
             wire = run / 'source' / data['raw_file']
-            _, earlier_rows, _, _ = SessionFlow.parse('kimi', wire.read_bytes(), data['native_session_id'],
-                                                      legacy_kimi=True)
+            _, earlier_rows, _, _ = SessionFlow.parse(SessionFlow.FORMATS[identity_provider], wire.read_bytes(),
+                                                      data['native_session_id'], legacy=True)
             if rows != earlier_rows:
-                # Previously imported sessions may already contain the unfiltered Kimi rows.
+                # Earlier imports keep their original history when the projection changes.
                 identity_parts.append(cls.history_digest(rows))
         identity = json.dumps(identity_parts, ensure_ascii=False)
         if args.target in ('codex', 'codex-desktop'):
