@@ -27,7 +27,7 @@ python mindcore.py transfer --from codex --session $threadId --to claude-code --
 ## 当前限制
 
 - **Claude Desktop 的个人 Chat 只能迁出。** 可将隐私导出中的 Chat 迁到 Claude Desktop 的 Code 模式或其他支持的目标。Anthropic 的个人 Chat 没有外部会话导入入口，个人隐私导出也没有重新导入入口。需要保留个人 Chat 原会话并往返迁移时，这一步无法完成。仓库因此以私有方式交付。[Claude 入门说明](https://support.claude.com/en/articles/8114491-get-started-with-claude) · [Claude 数据导出说明](https://support.claude.com/en/articles/9450526-export-your-claude-data)
-- **签名和加密思考随原会话保留。** Codex 和 Claude Code 回迁时保留源会话的原始加密或签名条目，并追加可迁移的正文和压缩信息。目标 Agent 无法复用其他提供方的签名，回迁时也无法从明文重建相应的加密内容。图片、工具事件及独立子会话以源备份为准。
+- **签名和加密思考随原会话保留。** Codex 和 Claude Code 回迁时保留源会话的原始加密或签名条目，并追加可迁移的正文和压缩信息。目标 Agent 无法复用其他提供方的签名，回迁时也无法从明文重建相应的加密内容。原生记录中已有的工具、图片引用等条目保存在原始归档内。独立附件、文件检查点、分支及目标新增非文本数据的完整往返未覆盖。每个方向的完整验收条件见[无损迁移与往返测试设计](LOSSLESS-ACCEPTANCE.md)。
 - **回迁原会话。** Claude Code、Claude Desktop Code、Codex、OpenCode 2.x、DSH v4 和 Kimi Code 可将增量写回原 ID。Antigravity CLI 和 Grok Build CLI 可双向迁移，目标端创建迁入会话。独立的 Gemini CLI 尚无会话适配器。
 - **实测范围。** Antigravity CLI 和 Grok Build CLI 已从迁入的长会话分别完成真实续聊，续聊前后的历史均可再迁入 Codex。隔离环境还验证了五种运行时的 MCP 断连后续接回传，以及 Codex 加密思考、加密压缩及 Claude 签名思考的原 ID 往返。OpenCode Desktop 2.3.0 已在界面中打开迁入会话并续聊，2.4.1 的自带运行时已用旧 ID 打开、续聊并迁出。新版桌面界面的完整验收和 Kimi 的真实推理仍待完成。测试覆盖和运行方式见 [验收用例](ACCEPTANCE.md)。
 

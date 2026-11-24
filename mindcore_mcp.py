@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -38,10 +39,11 @@ class Jobs:
                 if field not in columns:
                     database.execute(f'ALTER TABLE jobs ADD COLUMN {field} TEXT')
 
+    @contextmanager
     def connect(self):
-        database = sqlite3.connect(self.path, timeout=5)
-        database.row_factory = sqlite3.Row
-        return database
+        with closing(sqlite3.connect(self.path, timeout=5)) as database, database:
+            database.row_factory = sqlite3.Row
+            yield database
 
     @staticmethod
     def overlap(left, right):

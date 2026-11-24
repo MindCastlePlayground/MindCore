@@ -18,7 +18,9 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
 from agy_session import AgySession
 from claude_chat_export import ClaudeChatExport
@@ -184,6 +186,7 @@ def seed_sources(run_root, project, rows, opencode_cli):
     chat_id = "5e10d0c4-b80d-5de5-8853-2b3e4786278c"
     write_json(source_files["claude-chat"], chat_export(rows, chat_id))
 
+    source_archives = {}
     # Ensure each seeded physical source really projects to the expected rows.
     for alias in SOURCE_ALIASES:
         source_format = SessionFlow.FORMATS[alias]
@@ -215,7 +218,15 @@ def seed_sources(run_root, project, rows, opencode_cli):
         records = SessionFlow.portable_rows(source_format, records)
         if native != ids[alias] or canonical(records) != canonical(rows) or bad or opaque:
             raise RuntimeError(f"seeded source {alias} does not match the canonical fixture")
-    return homes, ids, source_files, chat_id
+        if source_format == "grok":
+            checkpoints = path.parent / "compaction_checkpoints"
+            source_archives[alias] = {path.name: raw, **{
+                file.relative_to(path.parent).as_posix(): file.read_bytes()
+                for file in checkpoints.glob("*.json")
+            }}
+        else:
+            source_archives[alias] = raw
+    return homes, ids, source_archives, source_files, chat_id
 
 
 def source_options(alias, home, session_id, project, opencode_cli):
@@ -249,7 +260,16 @@ def target_raw(target, receipt, target_home, project, opencode_cli, timeout):
     return SessionFlow.read(path, provider)
 
 
-def verify_case(case, run_root, homes, source_ids, expected_rows, project, opencode_cli, timeout=60):
+def verify_source_archive(receipt_path, source_alias, source_id):
+    path = receipt_path.parent / "source" / "session.json"
+    snapshot = SessionFlow.verify(path)
+    if (snapshot["provider"], snapshot["native_session_id"]) != (source_alias, source_id):
+        raise RuntimeError("source archive does not identify the original session and alias")
+    return path.with_name(snapshot["raw_file"]).read_bytes()
+
+
+def verify_case(case, run_root, homes, source_ids, source_archives, expected_rows, project, opencode_cli,
+                timeout=60):
     source_alias, target_alias = case["source"], case["target"]
     case_id = case["id"]
     case_root = run_root / "cases" / case_id
@@ -271,6 +291,12 @@ def verify_case(case, run_root, homes, source_ids, expected_rows, project, openc
     receipts = list(backup.glob("transfer-*/target.json"))
     if len(receipts) != 1:
         raise RuntimeError(f"expected one transfer receipt, found {len(receipts)}")
+    archived = verify_source_archive(receipts[0], source_alias, source_ids[source_alias])
+    if source_alias == "grok":
+        with ZipFile(BytesIO(archived)) as bundle:
+            archived = {name: bundle.read(name) for name in bundle.namelist()}
+    if archived != source_archives[source_alias]:
+        raise RuntimeError("source archive differs from the native bytes captured before migration")
     receipt = json.loads(receipts[0].read_text(encoding="utf-8"))
     native_id = receipt.get("sessionId") or receipt.get("threadId")
     if not native_id:
@@ -313,6 +339,10 @@ def verify_chat_case(target_alias, run_root, source_file, chat_id, project, open
     receipts = list(backup.glob("transfer-*/target.json"))
     if len(receipts) != 1:
         raise RuntimeError(f"expected one transfer receipt, found {len(receipts)}")
+    archived = verify_source_archive(receipts[0], "claude-chat", chat_id)
+    selected_chat = ClaudeChatExport.select(source_file.read_bytes(), chat_id)
+    if json.loads(archived) != selected_chat:
+        raise RuntimeError("source archive differs from the selected Claude Chat conversation")
     receipt = json.loads(receipts[0].read_text(encoding="utf-8"))
     session = receipt.get("sessionId") or receipt.get("threadId")
     if not session:
@@ -320,9 +350,7 @@ def verify_chat_case(target_alias, run_root, source_file, chat_id, project, open
     raw, hint = target_raw(target_alias, receipt, target_home, project, opencode_cli, timeout)
     native, rows, opaque, bad = SessionFlow.parse(SessionFlow.FORMATS[target_alias], raw, hint)
     rows = SessionFlow.portable_rows(SessionFlow.FORMATS[target_alias], rows)
-    expected_source = json.loads(source_file.read_bytes())
-    _, expected = ClaudeChatExport.project(ClaudeChatExport.select(
-        json.dumps(expected_source, ensure_ascii=False).encode("utf-8"), chat_id))
+    _, expected = ClaudeChatExport.project(selected_chat)
     if native != session or canonical(rows) != canonical(expected) or opaque or bad:
         raise RuntimeError("Claude Chat export target native history verification failed")
     return {"status": "PASS", "source": "claude-chat", "target": target_alias,
@@ -364,6 +392,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--limit", type=int, help="run only the first N cases; default runs all 156")
+    parser.add_argument("--source", choices=(*SOURCE_ALIASES, "claude-chat"))
+    parser.add_argument("--target", choices=TARGET_ALIASES)
     parser.add_argument("--timeout", type=int, default=60)
     args = parser.parse_args()
     if args.workers < 1 or args.timeout < 1 or (args.limit is not None and args.limit < 1):
@@ -380,8 +410,10 @@ def main():
     write_json(run_root / "fixture.json", {"title": TITLE, "turnsBeforeCheckpoint": 7,
                                            "turnsAfterCheckpoint": 1, "compactCount": 2,
                                            "checkpointAfterTurn": 7, "records": rows})
-    homes, source_ids, chat_files, chat_id = seed_sources(run_root, project, rows, opencode_cli)
-    cases = case_matrix()
+    homes, source_ids, source_archives, chat_files, chat_id = seed_sources(run_root, project, rows, opencode_cli)
+    cases = [case for case in case_matrix()
+             if (args.source is None or case["source"] == args.source)
+             and (args.target is None or case["target"] == args.target)]
     if args.limit is not None:
         cases = cases[:args.limit]
     storage_edges = {(STORAGE[source], STORAGE[target])
@@ -421,7 +453,7 @@ def main():
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = {}
         for case in native_cases:
-            future = pool.submit(verify_case, case, run_root, homes, source_ids, rows, project,
+            future = pool.submit(verify_case, case, run_root, homes, source_ids, source_archives, rows, project,
                                  opencode_cli, args.timeout)
             futures[future] = case
         for future in as_completed(futures):

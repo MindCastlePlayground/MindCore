@@ -17,6 +17,8 @@
 
 ## 可枚举的方向
 
+[无损迁移与往返测试设计](LOSSLESS-ACCEPTANCE.md)定义全量有向矩阵、每个方向的原生续聊和往返数据断言，以及现有覆盖情况。
+
 可写入的 12 个客户端入口为 Codex CLI、Codex Desktop、Claude Code CLI、Claude Desktop Code、OpenCode CLI、OpenCode Desktop、DSH CLI、DSH Desktop、Kimi Code CLI、Kimi Desktop、Antigravity CLI、Grok Build CLI。另有 Claude Desktop 个人 Chat 导出入口。
 
 方向矩阵含 132 个不同可写入口的有向用例，其中 122 个跨存储入口和 10 个同存储别名。跨存储入口去重后覆盖 42 个有向格式组合。另有 12 个 Claude Chat 迁出和 12 个同入口复制用例，共 156 个正例，加一个 Claude Chat 目标拒绝用例。原生应用打开、追加及重新读取见 M01 和 M07。
@@ -40,11 +42,12 @@
 ```powershell
 python test_transfer_matrix.py
 python -m unittest -v test_grok_session test_kimi_session test_snapshot_compat
+python -m pytest -q test_mcp_reconnect.py
 ```
 
-方向矩阵通过公开命令迁移合成会话，检查目标原生存储中的 ID、正文、角色、顺序和压缩点。Codex 使用原生 App Server，OpenCode 使用原生导出。结果、各次操作回执和目标 ID 记录在 `.mindcore/transfer-matrix`。应用界面、同 ID 实际续聊和 MCP 回传按上表分开验收。
+方向矩阵通过公开命令迁移合成会话，检查目标原生存储中的 ID、正文、角色、顺序和压缩点。另核对源 ID、归档校验值和捕获的原始记录，Grok 逐文件比对更新日志与压缩检查点。Codex 使用原生 App Server，OpenCode 使用原生导出。可用 `--source` 和 `--target` 选中单个方向。结果、各次操作回执和目标 ID 记录在 `.mindcore/transfer-matrix`。应用界面、同 ID 实际续聊和 MCP 回传按上表验收。
 
-2026-11-25 Windows 基准：156 个迁移正例及 Claude Chat 目标拒绝用例全部通过。7+1 轮样本包含中文、Unicode、一个可读压缩摘要和一个无摘要压缩点。Claude Chat 导出用例从含多条会话的导出中选取指定 ID。
+2026-11-25 Windows 基准：156 个迁移正例及 Claude Chat 目标拒绝用例全部通过，含 Grok 作为来源的 12 条方向专项复测。7+1 轮样本包含中文、Unicode、一个可读压缩摘要和一个无摘要压缩点。Claude Chat 导出用例从含多条会话的导出中选取指定 ID，并核对保存的对象与源导出中的选中对象一致。
 
 ### 已验证的升级路径
 
@@ -53,7 +56,14 @@ python -m unittest -v test_grok_session test_kimi_session test_snapshot_compat
 | OpenCode Desktop 2.3.0 → 2.4.1 | 利用隔离的旧数据库，以原 ID 打开并通过本地模拟模型续聊。新一轮持久化，模型收到旧压缩摘要一次，更新后的会话成功迁到 Kimi Code。 |
 | DeepSeek Harness Desktop 0.2.1-rc.5 → 0.2.3-alpha.2 | 新版自带 ACP 在旧会话的隔离副本中按原 ID 续聊，本地模拟模型应答持久化，原有的单个无摘要压缩点仍可读取。另用含摘要的样本核对了模型请求、MCP 重连和回迁。 |
 | Codex 旧版迁移回执与快照 | 当前版本可验证旧投影，使用旧回执检查原会话增量，并识别混合版本快照间的新增历史。按新规则重新迁入时移除重复压缩摘要，旧 ID 与原始日志保留。 |
-| Kimi Code 旧版压缩气泡 | 旧日志和回执仍可读取，重新迁移生成稳定的修复版 ID。修复版写入原生压缩事件，保留压缩前后的历史。原生 CLI 能载入，桌面显示和线上模型续聊待验收。 |
+| Kimi Code 旧版压缩气泡 | 旧日志和回执仍可读取，重新迁移生成稳定的修复版 ID。修复版写入原生压缩事件，保留压缩前后的历史。原生 CLI 能载入。 |
+| Kimi Desktop 1.4.2.0 → 1.4.3.0 | 正式签名的安装包覆盖安装成功。新版桌面打开旧迁入 ID `ses_fb53af650f9d53499717a80ca37fa609`，多轮历史可读。桌面提交新问题后报模型请求失败。原生压缩记录已在存储中验收，桌面没有独立压缩区块的通过证据，线上回答和重开后的持久化尚未通过。 |
+| Kimi Code CLI 2.3.1 | 同一迁入会话的隔离副本以原 ID 接回环模型续聊，记录从 18 项增至 20 项，压缩点仍为一个。模型请求含压缩前后的已知事实，原会话日志保持原样。 |
+| Codex Desktop 26.1117.4957.0 → 26.1120.5083.0（Windows 包版本） | Windows 已部署新包。旧进程运行期间延迟注册，新版桌面续聊及兼容验收须在重启完成后执行。 |
+
+### MCP 进程重连
+
+自动化用例启动两个独立 stdio 进程并复用 SQLite 状态库，检查任务完成后收件、错误调用方与非终态确认拒绝、重复确认以及收件箱清空。路由列表验证了 12 个入口。另用原生 Codex CLI 接回环模型，确认首个 MCP 进程断开后后台任务能继续，结果唤起并追加到调用方原会话，新 MCP 进程仍能读取该任务结果。此次回环验收的后台会话为 `01a20ec1-299f-7182-a0be-09b23a2c298f`，调用方为 `01a209ef-f1bc-73d1-8d62-5c95b9ec9f49`。
 
 ### 长会话实测
 
