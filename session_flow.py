@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,14 @@ class SessionFlow:
     PRIVATE_FIELDS = {'encrypted_content', 'signature', 'thinking_signature', 'reasoningKey', 'reasoning_content'}
     PRIVATE_TYPES = {'thinking', 'redacted_thinking', 'reasoning', 'think'}
     CODEX_LOCAL_SUMMARY_PREFIX = 'Another language model started to solve this problem'
+    CODEX_BEFORE_SUMMARY_MERGE = 1
+    CODEX_BEFORE_DELEGATIONS = 2
+    CODEX_PROJECTION = 3
+    CODEX_DELEGATION_TOOLS = {'create_thread', 'send_message_to_thread'}
+    CODEX_DELEGATION = re.compile(
+        r'<codex_delegation>\n  <source_thread_id>[\da-f-]{36}</source_thread_id>'
+        r'\n  <input>(.*)</input>\n</codex_delegation>', re.DOTALL,
+    )
     ZSTD = b'\x28\xb5\x2f\xfd'
 
     @classmethod
@@ -82,7 +91,7 @@ class SessionFlow:
         return None
 
     @classmethod
-    def codex(cls, event, line, legacy=False):
+    def codex(cls, event, line, legacy=False, version=CODEX_PROJECTION):
         payload = event.get('payload') or {}
         identity = f"line:{event.get('ordinal', line)}"
         match event.get('type'), payload.get('type'):
@@ -94,6 +103,12 @@ class SessionFlow:
                 return cls.row(identity, None, kind='compact')
             case 'response_item', 'context_compaction' if not legacy:
                 return cls.row(identity, None, kind='compact')
+            case 'response_item', 'function_call_output' if not legacy and version > cls.CODEX_BEFORE_DELEGATIONS:
+                output = payload.get('output')
+                if (payload.get('namespace') == 'codex_app' and payload.get('name') in cls.CODEX_DELEGATION_TOOLS
+                        and isinstance(output, str) and (match := cls.CODEX_DELEGATION.fullmatch(output))
+                        and match[1].strip()):
+                    return cls.row(identity, 'user', match[1])
             case 'response_item', 'message':
                 if payload.get('role') in {'user', 'assistant'}:
                     content = payload.get('content')
@@ -200,7 +215,7 @@ class SessionFlow:
         return None
 
     @classmethod
-    def parse(cls, source_format, raw, native_hint=None, *, legacy=False, merge_codex_summary=True):
+    def parse(cls, source_format, raw, native_hint=None, *, legacy=False, codex_version=CODEX_PROJECTION):
         if source_format == 'opencode':
             return cls.opencode(raw)
         if source_format == 'claude-chat':
@@ -239,7 +254,7 @@ class SessionFlow:
                     if native_hint is not None and native_hint != native:
                         raise ValueError('指定的 DSH 会话 ID 与文件头不一致')
                 opaque += cls.sealed(event)
-                row = (cls.codex(event, line_no, legacy) if source_format == 'codex'
+                row = (cls.codex(event, line_no, legacy, codex_version) if source_format == 'codex'
                        else projectors[source_format](event, line_no))
                 if source_format == 'claude' and not legacy and row is not None:
                     if event.get('type') == 'system' and event.get('subtype') == 'compact_boundary':
@@ -263,7 +278,8 @@ class SessionFlow:
                     if event_type == 'compacted':
                         if last_compact == 'notification':
                             records.pop()
-                        if merge_codex_summary and codex_assistant and records and records[-1] is codex_assistant[0]:
+                        if (codex_version >= cls.CODEX_BEFORE_DELEGATIONS and codex_assistant
+                                and records and records[-1] is codex_assistant[0]):
                             assistant, turn = codex_assistant
                             checkpoint_turn = (payload.get('resume_metadata') or {}).get('last_started_turn_id')
                             header, _, summary = row['text'].partition('\n')
@@ -360,10 +376,13 @@ class SessionFlow:
         portable = cls.portable_rows(source_format, records)
         accepted = (records, portable)
         previous = portable
-        if source_format == 'codex' and snapshot['records'] not in accepted:
-            identity, records, opaque, bad = cls.parse(source_format, raw, hint, merge_codex_summary=False)
-            previous = cls.portable_rows(source_format, records)
-            accepted = (records, previous)
+        if source_format == 'codex':
+            for version in (cls.CODEX_BEFORE_DELEGATIONS, cls.CODEX_BEFORE_SUMMARY_MERGE):
+                if snapshot['records'] in accepted:
+                    break
+                identity, records, opaque, bad = cls.parse(source_format, raw, hint, codex_version=version)
+                previous = cls.portable_rows(source_format, records)
+                accepted = (records, previous)
         if source_format in {'codex', 'claude', 'kimi'} and snapshot['records'] not in accepted:
             # An existing transfer still needs the row count from its verified receipt.
             identity, records, opaque, bad = cls.parse(source_format, raw, hint, legacy=True)

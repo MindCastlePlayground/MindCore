@@ -506,7 +506,8 @@ class PortableMigration:
         if source_format in {'codex', 'kimi', 'claude'}:
             wire = run / 'source' / data['raw_file']
             _, earlier_rows, _, _ = SessionFlow.parse(source_format, wire.read_bytes(), data['native_session_id'],
-                                                      legacy=source_format != 'codex', merge_codex_summary=False)
+                                                      legacy=source_format != 'codex',
+                                                      codex_version=SessionFlow.CODEX_BEFORE_SUMMARY_MERGE)
             earlier_rows = SessionFlow.portable_rows(source_format, earlier_rows)
             if rows != earlier_rows:
                 # Earlier imports keep their original history when the projection changes.
