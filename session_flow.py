@@ -20,6 +20,7 @@ class SessionFlow:
     OPENCODE_RETURN = 'mindcore.return.v1'
     PRIVATE_FIELDS = {'encrypted_content', 'signature', 'thinking_signature', 'reasoningKey', 'reasoning_content'}
     PRIVATE_TYPES = {'thinking', 'redacted_thinking', 'reasoning', 'think'}
+    CODEX_LOCAL_SUMMARY_PREFIX = 'Another language model started to solve this problem'
     ZSTD = b'\x28\xb5\x2f\xfd'
 
     @classmethod
@@ -199,7 +200,7 @@ class SessionFlow:
         return None
 
     @classmethod
-    def parse(cls, source_format, raw, native_hint=None, *, legacy=False):
+    def parse(cls, source_format, raw, native_hint=None, *, legacy=False, merge_codex_summary=True):
         if source_format == 'opencode':
             return cls.opencode(raw)
         if source_format == 'claude-chat':
@@ -219,6 +220,7 @@ class SessionFlow:
                       'kimi': lambda event, line: cls.kimi(event, line, seen_users)}
         records, bad, native, opaque = [], [], native_hint, 0
         last_compact = None
+        codex_assistant = None
         claude_boundary = None
         claude_compact_prompt = None
         for line_no, line in enumerate(raw.split(b'\n'), 1):
@@ -255,11 +257,21 @@ class SessionFlow:
                         continue
                 if source_format == 'codex' and not legacy:
                     event_type = event.get('type')
-                    message_type = (event.get('payload') or {}).get('type') if event_type == 'event_msg' else None
+                    payload = event.get('payload') or {}
+                    message_type = payload.get('type') if event_type == 'event_msg' else None
                     # A compatibility notification can accompany the persisted checkpoint.
                     if event_type == 'compacted':
                         if last_compact == 'notification':
                             records.pop()
+                        if merge_codex_summary and codex_assistant and records and records[-1] is codex_assistant[0]:
+                            assistant, turn = codex_assistant
+                            checkpoint_turn = (payload.get('resume_metadata') or {}).get('last_started_turn_id')
+                            header, _, summary = row['text'].partition('\n')
+                            # The local compactor stores its model reply before the checkpoint.
+                            if (turn and turn == checkpoint_turn and summary == assistant['text']
+                                    and header.startswith(cls.CODEX_LOCAL_SUMMARY_PREFIX)):
+                                records.pop()
+                                row = cls.row(row['id'], None, summary, 'compact')
                         last_compact = 'checkpoint'
                     elif message_type == 'context_compacted':
                         if last_compact == 'checkpoint':
@@ -268,6 +280,11 @@ class SessionFlow:
                         last_compact = 'notification'
                     elif row is not None or message_type in ('task_started', 'task_complete', 'turn_aborted'):
                         last_compact = None
+                        if row is not None and row['role'] == 'assistant':
+                            meta = payload.get('internal_chat_message_metadata_passthrough') or {}
+                            codex_assistant = (row, meta.get('turn_id'))
+                        else:
+                            codex_assistant = None
                 if row is not None:
                     records.append(row)
             except (ValueError, KeyError, TypeError, AttributeError):
@@ -342,18 +359,21 @@ class SessionFlow:
         identity, records, opaque, bad = cls.parse(source_format, raw, hint)
         portable = cls.portable_rows(source_format, records)
         accepted = (records, portable)
+        previous = portable
+        if source_format == 'codex' and snapshot['records'] not in accepted:
+            identity, records, opaque, bad = cls.parse(source_format, raw, hint, merge_codex_summary=False)
+            previous = cls.portable_rows(source_format, records)
+            accepted = (records, previous)
         if source_format in {'codex', 'claude', 'kimi'} and snapshot['records'] not in accepted:
             # An existing transfer still needs the row count from its verified receipt.
             identity, records, opaque, bad = cls.parse(source_format, raw, hint, legacy=True)
             previous = cls.portable_rows(source_format, records)
             accepted = (records, previous)
-            if not current:
-                portable = previous
         if ((identity, opaque, bad) != (snapshot['native_session_id'], snapshot['opaque_record_count'],
                                        snapshot['invalid_lines'])
                 or snapshot['records'] not in accepted):
             raise ValueError('公开投影与原生记录不符')
-        snapshot['records'] = portable
+        snapshot['records'] = portable if current else previous
         return snapshot
 
     @classmethod
@@ -385,7 +405,7 @@ class SessionFlow:
                     if target_provider and cls.FORMATS[target_provider] != cls.FORMATS[start['provider']]:
                         raise ValueError('接手快照与本次迁移的目标 Agent 不符')
                 prefix = start['records']
-                if records[:len(prefix)] != prefix and cls.FORMATS[start['provider']] in {'kimi', 'claude'}:
+                if records[:len(prefix)] != prefix and cls.FORMATS[start['provider']] in {'kimi', 'claude', 'codex'}:
                     # The two snapshots may have been taken on different versions.
                     prefix = cls.verify(foreign_start, current=True)['records']
                     records = cls.verify(foreign_end, current=True)['records']
