@@ -26,6 +26,10 @@ RETURNABLE = tuple(alias for alias in CANONICAL if SessionFlow.FORMATS[alias] in
 DELTA = [
     {"id": "b-user", "kind": "message", "role": "user", "text": "合成目标续聊：更新交接号 R-8001。"},
     {"id": "b-assistant", "kind": "message", "role": "assistant", "text": "已记录交接号 R-8001。"},
+    {"id": "b-summary", "kind": "compact", "role": None, "text": "交接号 R-8001 已替换旧编号。"},
+    {"id": "b-next-user", "kind": "message", "role": "user", "text": "合成压缩后续聊：新库房编号 B-37。"},
+    {"id": "b-next-assistant", "kind": "message", "role": "assistant", "text": "后续以 B-37 为准。"},
+    {"id": "b-empty", "kind": "compact", "role": None, "text": ""},
 ]
 
 
@@ -68,25 +72,62 @@ def run_return(migration, root, project, timeout):
     return result, log
 
 
-def append_target(alias, target_home, target_receipt, target_id, project, target_before, backup, timeout):
+def append_opencode(target_home, project, target_before, backup, cli):
+    original = json.loads(target_before)
+    prefix = original["messages"].copy()
+    backup.mkdir(parents=True)
+    _, delta_file = OpenCodeSession.import_rows(backup / "delta-home", project, DELTA,
+                                                "matrix-target-delta", "MindCore target delta",
+                                                OPEN_CODE_MODEL, backup, cli)
+    added = json.loads(delta_file.read_bytes())["messages"]
+    last = max(message["time"]["created"] for message in prefix)
+    for index, message in enumerate(added, 1):
+        message["time"] = {key: last + index for key in message["time"]}
+    original["messages"].extend(added)
+    original["info"]["time"]["updated"] = last + len(added)
+    fixture = backup / "target-with-delta.json"
+    fixture.write_text(json.dumps(original, ensure_ascii=False), encoding="utf-8")
+
+    # Arrange a settled native history using the supported import in a fresh
+    # store. Replacing the isolated store avoids merging two exports with the
+    # same session ID and does not simulate native queue consumption.
+    fresh = backup / "arranged-target"
+    env = OpenCodeSession._environment(fresh)
+    OpenCodeSession._run(str(cli), env, ["session", "import", fixture, "--directory", project, "--standalone"], project)
+    checked = OpenCodeSession.export_session(fresh, project, original["info"]["id"], cli)
+    if json.loads(checked)["messages"][:len(prefix)] != prefix:
+        raise ValueError("OpenCode target fixture changed its original native messages")
+    target_home.rename(backup / "pre-delta-target")
+    fresh.rename(target_home)
+    return "opencode-native-export-import-fixture"
+
+
+def append_target(alias, target_home, target_receipt, target_id, project, target_before, backup, timeout, cli):
     if alias == "codex":
-        items = [{"type": "message", "role": row["role"], "content": [{
-            "type": "input_text" if row["role"] == "user" else "output_text", "text": row["text"],
-        }]} for row in DELTA]
+        items = []
+        for row in DELTA:
+            role, text = (("user", ClaudeSession.compact_text(row["text"])) if row["kind"] == "compact"
+                          else (row["role"], row["text"]))
+            items.append({"type": "message", "role": role, "content": [{
+                "type": "input_text" if role == "user" else "output_text", "text": text,
+            }]})
         with Codex(target_home, timeout) as codex:
             codex.read(target_id)
             codex.call("thread/resume", {"threadId": target_id, "excludeTurns": True})
             codex.call("thread/inject_items", {"threadId": target_id, "items": items})
-        return
+        return "codex-app-server-injection"
+    if alias == "opencode":
+        return append_opencode(target_home, project, target_before, backup, cli)
     target_file = Path(target_receipt["path"])
     if alias == "claude-code":
         tip = ClaudeSession.tip(target_before, target_id)
         with target_file.open("ab") as stream:
             stream.write(ClaudeSession.encode(ClaudeSession.entries(DELTA, target_id, project, tip)))
-        return
+        return "claude-native-jsonl-fixture"
     backup.mkdir(parents=True)
     adapter = PortableMigration.RETURN_ADAPTERS[SessionFlow.FORMATS[alias]]
     adapter.return_rows(target_file, target_before, target_id, DELTA, backup)
+    return f"{SessionFlow.FORMATS[alias]}-native-adapter-fixture"
 
 
 def verify_opencode_queue(home, session, before, cli, project, timeout):
@@ -141,9 +182,8 @@ def run_case(a, b, item, root, home, session, project, cli, rows, timeout):
         raise ValueError("no-delta return did not report the no-op or changed session history")
     item["assertions"]["no-target-delta"] = True
 
-    if b == "opencode" or b not in RETURNABLE:
-        return
-    append_target(b, target_home, target_receipt, target_id, project, target_before[0], root / "target-before", timeout)
+    item["targetDeltaMethod"] = append_target(
+        b, target_home, target_receipt, target_id, project, target_before[0], root / "target-before", timeout, cli)
     target_with_delta = read_target()
     if read_rows(b, *target_with_delta, target_id) != canonical(rows + DELTA):
         raise ValueError("B native append did not produce the expected delta")
@@ -198,7 +238,7 @@ def main():
     project.mkdir(parents=True, exist_ok=True)
     rows = fixture_rows()
     cli = Path(OpenCodeSession.executable(None, desktop=True)).resolve(strict=True)
-    homes, ids, _, _, _ = seed_sources(root, project, rows, cli)
+    homes, ids, _ = seed_sources(root, project, rows, cli)
     def exercise(pair):
         a, b = pair
         item = {"source": a, "target": b, "assertions": {}, "status": "PASS"}
@@ -210,13 +250,12 @@ def main():
             case = root / f"{a}__{b}"
             try:
                 home, session = homes[STORAGE[a]], ids[a]
-                if b in RETURNABLE and b != "opencode":
-                    if a == "codex":
-                        # The app server indexes absolute rollout paths, so seed a new home per pair.
-                        home, session = seed_codex(case / "origin", project, homes["claude"], ids["claude-code"])
-                    else:
-                        home = case / "origin"
-                        copytree(homes[STORAGE[a]], home)
+                if a == "codex":
+                    # The app server indexes absolute rollout paths, so seed a new home per pair.
+                    home, session = seed_codex(case / "origin", project, homes["claude"], ids["claude-code"])
+                else:
+                    home = case / "origin"
+                    copytree(homes[STORAGE[a]], home)
                 run_case(a, b, item, case, home, session, project, cli, rows, args.timeout)
             except Exception as error:
                 item.update(status="FAIL", error=f"{type(error).__name__}: {error}")

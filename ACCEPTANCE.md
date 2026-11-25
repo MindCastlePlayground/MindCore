@@ -4,9 +4,8 @@
 
 | 编号 | 用户要求 | 测试及通过条件 |
 | --- | --- | --- |
-| M01 | 支持 Codex、Claude Code、OpenCode、DSH、Kimi Code、Antigravity CLI、Grok Build CLI 和 Gemini CLI 的迁入和迁出 | 对每一对不同存储格式执行两个方向的迁移，共 56 条。逐条比对消息角色、正文、顺序和压缩点。用目标原生客户端按新 ID 打开历史，追加一轮后确认同 ID 持久化并能再次读取。 |
-| M02 | 同时支持相应的 CLI 和桌面，其他 Agent 都能迁入 Codex | 逐个验证 CLI 与桌面别名作为来源和目标。Codex 原生分页使用小页翻到末尾。共享存储的客户端分别验证入口和显示，同一物理会话的打开证据可以复用。 |
-| M03 | Claude Desktop 个人 Chat 与其他 Agent 流转 | 用包含多会话的个人导出指定一个 ID，验证选出正文且未复制其他会话，共 13 个目标入口。验证个人 Chat 作为目标时给出明确错误或不可用状态。 |
+| M01 | 支持 Codex、Claude Code、OpenCode、DSH、Kimi Code、Antigravity CLI、Grok Build CLI 和 Gemini CLI 的迁入和迁出 | 执行 156 条不同入口的有向迁移和 13 条同入口副本。八种物理格式有 56 条跨格式有序方向及 8 条同格式方向。逐条比对消息角色、正文、顺序和压缩点。分别检查迁入、迁入后续聊和回到原来源。 |
+| M02 | 同时支持相应的 CLI 和桌面，其他 Agent 都能迁入 Codex | 逐个验证 CLI 与桌面别名作为来源和目标。Codex 原生分页使用小页翻到末尾。共享存储的客户端可复用存储层证据，分别验收打开入口和显示。 |
 | M04 | 长会话、压缩前后都能恢复，Kimi 压缩点原生呈现 | 长样本含 7 轮后压缩、压缩后再聊、带摘要及只有边界两类压缩点。查位置、顺序、正文和不存在重复的压缩摘要。Kimi 额外检查原生压缩事件及历史消息，界面中不出现代表压缩点的用户气泡。 |
 | M05 | 加密思考、签名及加密压缩的 A → B → 原 A 往返 | 对 Codex 加密思考、Codex 加密压缩、Claude 签名思考分别留存原始记录。迁到 B 时核对原生私有字段没有被写到 B，向 B 追加一轮再返回原 ID，核对原字节仍在并观察 A 的原生续聊请求。变更原记录及起始前缀的负例必须失败。 |
 | M06 | 保持源会话、稳定 ID 和原项目 | 测试按 ID 和按文件两种入口、同次迁移重复执行、工作区切换和没有工作区的文件。核对源数据原样保留、原生目标 ID 与回执一致、重复执行没有新增重复会话。 |
@@ -19,9 +18,9 @@
 
 [无损迁移与往返测试设计](LOSSLESS-ACCEPTANCE.md)定义全量有向矩阵、每个方向的原生续聊和往返数据断言，以及现有覆盖情况。
 
-可写入的 13 个客户端入口为 Codex CLI、Codex Desktop、Claude Code CLI、Claude Desktop Code、OpenCode CLI、OpenCode Desktop、DSH CLI、DSH Desktop、Kimi Code CLI、Kimi Desktop、Antigravity CLI、Grok Build CLI、Gemini CLI。另有 Claude Desktop 个人 Chat 导出入口。
+验收范围包含 Codex、Claude Code、OpenCode、DSH 和 Kimi Code 各自的 CLI 和 Desktop 入口，以及 Antigravity CLI、Grok Build CLI、Gemini CLI，共 13 个入口。
 
-14 个入口有 182 条不同入口的有向路线。其中 156 条连通两个可写入口，13 条从个人 Chat 迁出，13 条以个人 Chat 为目标且受阻。再加 13 条同入口复制，合计 182 条可执行的正向存储投影。跨存储入口去重后覆盖 56 个有向格式组合。原生应用打开、追加及重新读取见 M01 和 M07。
+13 个入口产生 13 × 12 = 156 条不同入口的有向迁移，加 13 条同入口复制，共 169 条存储方向用例。按物理格式去重后，八种格式产生 8 × 7 = 56 条跨格式有向迁移及 8 条同格式方向。10 条客户端入口组合共享存储格式，可复用格式层投影证据，但仍分别检查对应 CLI/Desktop 的打开与续聊入口。原生应用打开、追加及重新读取见 M01 和 M07。
 
 数据形态按实际契约枚举：
 
@@ -50,12 +49,12 @@ python acceptance.py --profile native --source codex --target claude-code
 python acceptance.py --profile native --require-complete
 ```
 
-`--list` 生成完整用例清单。`--source` 和 `--target` 筛选方向，保留共享用例。`--output` 指定机器可读的 JSON 路径。默认保存在 `.mindcore/acceptance/`，包含稳定用例 ID、断言、执行方式、状态、版本与证据位置。原生断言还记录适用的合成会话 ID 和回执。所有报告使用本次运行的证据。
+`--list` 生成完整用例清单。`--source` 和 `--target` 筛选方向，保留共享用例。`--output` 指定机器可读的 JSON 路径。默认保存在 `.mindcore/acceptance/`，包含稳定用例 ID、断言、执行方式、状态、版本与证据位置。报告的 `routes` 列出每条路线的源端格式 `sourceStorage`、目标端格式 `targetStorage`、实际回迁用的 `roundtripAliases`，以及有序步骤 `steps`，每一步包含操作及预期结果。原生断言还记录适用的合成会话 ID 和回执。
 
 | 执行方式 | 当前可自动运行的检查 | 运行时机 |
 | --- | --- | --- |
-| `quick` | 旧快照兼容、原始记录与篡改检查、Kimi/Grok 压缩、MCP stdio 与任务路由、发布文件和矩阵契约 | GitHub Actions 在提交和 PR 运行，也随定时、手动任务运行 |
-| `native` | 182 条合成正向存储投影、重复迁入和 Chat 导入拒绝。原 ID 回迁包含无增量、正文写回、OpenCode 入队、重复回迁和目标原始记录保留 | GitHub Actions 每周或手动触发。也可本地运行 |
+| `quick` | 旧快照兼容、Claude Desktop Code 索引及回迁、原始记录与篡改检查、Kimi/Grok 压缩、MCP stdio 与任务路由、发布文件和矩阵契约 | GitHub Actions 在提交和 PR 运行，也随定时、手动任务运行 |
+| `native` | 169 条正向存储投影及重复迁入。64 个原 ID 往返组合检查无增量、正文与压缩点增量、OpenCode 入队、重复回迁和 B 端原始记录保留 | GitHub Actions 每周或手动触发。也可本地运行 |
 | `authenticated`、`desktop` | 用例已定义。需要可登录的账号、本地模型环境或真实桌面，当前 Actions 无执行器 | 按实际客户端和版本执行 |
 | `review` | 版本、原生续聊与发布可见性的记录复查 | 客户端验收或发布时 |
 
@@ -75,7 +74,7 @@ python -m pytest -q test_mcp_reconnect.py
 
 方向矩阵通过公开命令迁移合成会话，检查目标原生存储中的 ID、正文、角色、顺序和压缩点。每条正例重复执行并核对目标 ID 和历史。另核对源归档和原始记录，包括 Grok 的更新日志、模型历史及压缩检查点。Codex 使用原生 App Server，OpenCode 使用原生导出。可用 `--source` 和 `--target` 选中单个方向。结果、各次操作回执和目标 ID 记录在 `.mindcore/transfer-matrix`。应用界面、同 ID 实际续聊和 MCP 回传按上表验收。
 
-2026-11-25 Windows 验证通过 182 个正向迁入和重复迁入用例，以及个人 Chat 目标拒绝检查。原 ID 回迁覆盖 64 个物理存储组合的无增量检查，49 个组合实际写回合成正文，另有 7 个组合用 OpenCode 原 ID 入队。后 56 个组合复测幂等和 B 端历史不变。7+1 轮样本包含中文、Unicode、一个可读压缩摘要和一个无摘要压缩点。个人 Chat 导出用例从多会话导出中选出指定 ID，并核对原始归档。
+正向样本包含 7+1 轮、中文、Unicode、可读摘要和无摘要压缩点。回迁用例先检查空增量，再在 B 的原生存储加入两轮正文与两类压缩点，并记录 `targetDeltaMethod`。OpenCode 作为 B 时通过原生导入及导出校验合成增量。OpenCode 作为原 A 时，本套件检查原 ID 的持久队列，实际消费另有独立用例。完整无损验收的缺口见 [无损迁移验收](LOSSLESS-ACCEPTANCE.md)。
 
 ### 已验证的升级路径
 

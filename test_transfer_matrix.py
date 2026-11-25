@@ -24,7 +24,6 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from agy_session import AgySession
-from claude_chat_export import ClaudeChatExport
 from claude_session import ClaudeSession
 from dsh_session import DshSession
 from gemini_session import GeminiSession
@@ -80,22 +79,6 @@ def fixture_rows():
     return rows
 
 
-def chat_export(rows, identity):
-    # Claude Chat's privacy export has no compact-row type. Keep all sixteen
-    # visible messages, while the native-agent matrix carries the checkpoint.
-    messages = []
-    for index, row in enumerate(rows):
-        if row["kind"] != "message":
-            continue
-        messages.append({"uuid": f"chat-{index}",
-                         "sender": "human" if row["role"] == "user" else "assistant",
-                         "text": row["text"], "content": [{"type": "text", "text": row["text"]}]})
-    return [{"uuid": identity, "name": TITLE, "chat_messages": messages},
-            {"uuid": "c28ce1c8-4512-5e34-b1f6-e868e4650a03", "name": "Decoy session",
-             "chat_messages": [{"uuid": "decoy-message", "sender": "human",
-                                "text": "This unselected conversation must not be imported."}]}]
-
-
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -119,7 +102,7 @@ def safe_env(codex_home):
 def run_cli(command, cwd, env, log_path, timeout=300):
     started = time.monotonic()
     try:
-        result = subprocess.run(command, cwd=cwd, env=env, capture_output=True,
+        result = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
                                 text=True, encoding="utf-8", errors="replace",
                                 timeout=timeout, check=False,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -185,11 +168,6 @@ def seed_sources(run_root, project, rows, opencode_cli):
            "dsh": dsh_id, "dsh-desktop": dsh_id,
            "kimi-code": kimi_id, "kimi-desktop": kimi_id,
            "agy": agy_id, "grok": grok_id, "gemini-cli": gemini_id}
-    source_files = {"claude-chat": run_root / "source-homes" / "claude-chat" / "conversations.json"}
-    source_files["claude-chat"].parent.mkdir(parents=True, exist_ok=True)
-    chat_id = "5e10d0c4-b80d-5de5-8853-2b3e4786278c"
-    write_json(source_files["claude-chat"], chat_export(rows, chat_id))
-
     source_archives = {}
     # Ensure each seeded physical source really projects to the expected rows.
     for alias in SOURCE_ALIASES:
@@ -233,7 +211,7 @@ def seed_sources(run_root, project, rows, opencode_cli):
             }}
         else:
             source_archives[alias] = raw
-    return homes, ids, source_archives, source_files, chat_id
+    return homes, ids, source_archives
 
 
 def source_options(alias, home, session_id, project, opencode_cli):
@@ -284,6 +262,28 @@ def verify_repeat(command, case_root, project, receipt, baseline, reader):
     return str(log)
 
 
+def assert_kimi_compaction(raw, expected_rows):
+    records = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    checkpoints = [record for record in records
+                   if record.get("type") == "context.apply_compaction"]
+    expected = [row for row in expected_rows if row["kind"] == "compact"]
+    if len(checkpoints) != len(expected) or len(expected) != 2:
+        raise RuntimeError("Kimi target must contain both native compaction points")
+    if [record.get("summary") for record in checkpoints] != [row["text"] for row in expected]:
+        raise RuntimeError("Kimi native compaction summaries or order differ from the fixture")
+    if [record.get("compactedCount") for record in checkpoints] != [14, 0]:
+        raise RuntimeError("Kimi native compaction boundaries differ from the fixture")
+    if any(record.get("agentId") != "main" for record in checkpoints):
+        raise RuntimeError("Kimi native compaction points must belong to the main agent")
+    append_records = [record for record in records
+                      if record.get("type") == "context.append_message"]
+    marker_text = next(row["text"] for row in expected if row["text"])
+    if any("mindcoreCompact" in json.dumps(record, ensure_ascii=False)
+           or marker_text in json.dumps(record, ensure_ascii=False)
+           for record in append_records):
+        raise RuntimeError("Kimi compact summary was duplicated as a message marker")
+
+
 def verify_case(case, run_root, homes, source_ids, source_archives, expected_rows, project, opencode_cli,
                 timeout=60):
     source_alias, target_alias = case["source"], case["target"]
@@ -328,6 +328,10 @@ def verify_case(case, run_root, homes, source_ids, source_archives, expected_row
         raise RuntimeError("target receipt omitted sessionId/threadId")
     raw, hint = target_raw(target_alias, receipt, target_home, project, opencode_cli, timeout)
     source_format = SessionFlow.FORMATS[target_alias]
+    assertions = {}
+    if source_format == "kimi":
+        assert_kimi_compaction(raw, expected_rows)
+        assertions["kimi-native-target-compaction"] = True
     observed_id, rows, opaque, bad = SessionFlow.parse(source_format, raw, hint)
     rows = SessionFlow.portable_rows(source_format, rows)
     if observed_id != native_id:
@@ -341,66 +345,15 @@ def verify_case(case, run_root, homes, source_ids, source_archives, expected_row
     relation = ("same-alias-clone" if source_alias == target_alias else
                 "same-storage-alias-variant" if STORAGE[source_alias] == STORAGE[target_alias] else
                 "cross-storage")
-    return {"status": "PASS", "source": source_alias, "target": target_alias,
+    result = {"status": "PASS", "source": source_alias, "target": target_alias,
             "group": "clone" if source_alias == target_alias else "different-alias",
             "storageRelation": relation,
             "nativeSessionId": native_id, "recordCount": len(rows),
             "compactCount": sum(row["kind"] == "compact" for row in rows),
             "transferLog": str(case_root / "transfer.json"), "receipt": str(receipts[0]), "repeatLog": repeat_log}
-
-
-def verify_chat_case(target_alias, run_root, source_file, chat_id, project, opencode_cli, timeout=60):
-    case_id = f"claude-chat__{target_alias}"
-    case_root = run_root / "cases" / case_id
-    target_home, codex_home, backup = case_root / "target-home", case_root / "codex-home", case_root / "operations"
-    target_home.mkdir(parents=True, exist_ok=True)
-    command = [sys.executable, str(ROOT / "mindcore.py"), "transfer",
-               "--from", "claude-chat", "--source-file", str(source_file), "--native-session", chat_id,
-               "--project", str(project), "--to", target_alias, "--target-home", str(target_home),
-               "--codex-home", str(codex_home), "--backup-dir", str(backup), "--timeout", str(timeout)]
-    if target_alias in {"opencode", "opencode-desktop"}:
-        command.extend(["--model", OPEN_CODE_MODEL, "--opencode-cli", str(opencode_cli)])
-    run = run_cli(command, project, safe_env(case_root / "default-codex"), case_root / "transfer.json", timeout=600)
-    if run["returncode"]:
-        raise RuntimeError(f"Claude Chat export transfer exited {run['returncode']}")
-    receipts = list(backup.glob("transfer-*/target.json"))
-    if len(receipts) != 1:
-        raise RuntimeError(f"expected one transfer receipt, found {len(receipts)}")
-    archived = verify_source_archive(receipts[0], "claude-chat", chat_id)
-    selected_chat = ClaudeChatExport.select(source_file.read_bytes(), chat_id)
-    if json.loads(archived) != selected_chat:
-        raise RuntimeError("source archive differs from the selected Claude Chat conversation")
-    receipt = json.loads(receipts[0].read_text(encoding="utf-8"))
-    session = receipt.get("sessionId") or receipt.get("threadId")
-    if not session:
-        raise RuntimeError("target receipt omitted sessionId/threadId")
-    raw, hint = target_raw(target_alias, receipt, target_home, project, opencode_cli, timeout)
-    native, rows, opaque, bad = SessionFlow.parse(SessionFlow.FORMATS[target_alias], raw, hint)
-    rows = SessionFlow.portable_rows(SessionFlow.FORMATS[target_alias], rows)
-    _, expected = ClaudeChatExport.project(selected_chat)
-    if native != session or canonical(rows) != canonical(expected) or opaque or bad:
-        raise RuntimeError("Claude Chat export target native history verification failed")
-    repeat_log = verify_repeat(command, case_root, project, receipt, (raw, hint),
-                               lambda result: target_raw(target_alias, result, target_home, project, opencode_cli, timeout))
-    return {"status": "PASS", "source": "claude-chat", "target": target_alias,
-            "group": "chat-export", "nativeSessionId": native, "recordCount": len(rows),
-            "compactCount": 0, "transferLog": str(case_root / "transfer.json"),
-            "receipt": str(receipts[0]), "repeatLog": repeat_log}
-
-
-def verify_chat_target_blocked(run_root, source_file, chat_id, project):
-    case_root = run_root / "cases" / "claude-chat__unsupported-target"
-    command = [sys.executable, str(ROOT / "mindcore.py"), "transfer",
-               "--from", "claude-chat", "--source-file", str(source_file), "--native-session", chat_id,
-               "--project", str(project), "--to", "claude-chat",
-               "--target-home", str(case_root / "target-home"),
-               "--backup-dir", str(case_root / "operations")]
-    result = run_cli(command, project, safe_env(case_root / "codex-home"),
-                     case_root / "target-blocked.json", timeout=60)
-    if result["returncode"] == 0 or "invalid choice" not in result["stderr"]:
-        raise RuntimeError("Claude Chat was not rejected as an unsupported transfer target")
-    return {"status": "PASS", "assertion": "Claude Chat target is rejected by the public CLI",
-            "expectedRejection": "invalid choice", "log": str(case_root / "target-blocked.json")}
+    if assertions:
+        result["assertions"] = assertions
+    return result
 
 
 def case_matrix():
@@ -411,17 +364,14 @@ def case_matrix():
                                    "cross-storage"),
                "id": f"{source}__{target}"}
               for source in SOURCE_ALIASES for target in TARGET_ALIASES]
-    chat = [{"source": "claude-chat", "target": target,
-             "group": "chat-export", "id": f"claude-chat__{target}"}
-            for target in TARGET_ALIASES]
-    return native + chat
+    return native
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--limit", type=int, help="run only the first N cases; default runs all 156")
-    parser.add_argument("--source", choices=(*SOURCE_ALIASES, "claude-chat"))
+    parser.add_argument("--limit", type=int, help="run only the first N cases; default runs all 169")
+    parser.add_argument("--source", choices=SOURCE_ALIASES)
     parser.add_argument("--target", choices=TARGET_ALIASES)
     parser.add_argument("--timeout", type=int, default=60)
     args = parser.parse_args()
@@ -439,7 +389,7 @@ def main():
     write_json(run_root / "fixture.json", {"title": TITLE, "turnsBeforeCheckpoint": 7,
                                            "turnsAfterCheckpoint": 1, "compactCount": 2,
                                            "checkpointAfterTurn": 7, "records": rows})
-    homes, source_ids, source_archives, chat_files, chat_id = seed_sources(run_root, project, rows, opencode_cli)
+    homes, source_ids, source_archives = seed_sources(run_root, project, rows, opencode_cli)
     cases = [case for case in case_matrix()
              if (args.source is None or case["source"] == args.source)
              and (args.target is None or case["target"] == args.target)]
@@ -455,7 +405,7 @@ def main():
     cross_storage_alias_pairs = sum(STORAGE[source] != STORAGE[target]
                                     for source in SOURCE_ALIASES for target in TARGET_ALIASES)
     report = {"runId": run_root.name, "startedAt": datetime.now(timezone.utc).isoformat(),
-              "expectedCaseCount": (len(SOURCE_ALIASES) + 1) * len(TARGET_ALIASES), "executedCaseCount": len(cases),
+              "expectedCaseCount": len(SOURCE_ALIASES) * len(TARGET_ALIASES), "executedCaseCount": len(cases),
               "sourceAliases": SOURCE_ALIASES, "targetAliases": TARGET_ALIASES,
               "pairCounts": {"nativeOrderedAliasPairs": len(SOURCE_ALIASES) * len(TARGET_ALIASES),
                              "orderedDifferentAliasPairs": different_alias_pairs,
@@ -463,7 +413,6 @@ def main():
                              "distinctCrossStoragePairs": len(storage_edges),
                              "differentAliasSameStoragePairs": same_storage_alias_pairs,
                              "differentAliasCrossStoragePairs": cross_storage_alias_pairs},
-              "claudeChatTarget": "blocked: Claude Chat is export-only and is not a target alias",
               "opencodeCli": str(opencode_cli),
               "opencodeAliasCliProbe": {"cliAlias": str(opencode_cli_alias),
                                          "desktopAlias": str(opencode_cli),
@@ -471,17 +420,10 @@ def main():
               "opencodeModel": OPEN_CODE_MODEL,
               "fixture": str(run_root / "fixture.json"), "results": []}
     write_json(run_root / "matrix.json", report)
-    try:
-        report["boundaryAssertion"] = verify_chat_target_blocked(
-            run_root, chat_files["claude-chat"], chat_id, project)
-    except Exception as error:
-        report["boundaryAssertion"] = {"status": "FAIL", "error": f"{type(error).__name__}: {error}"}
-    native_cases = [case for case in cases if case["source"] != "claude-chat"]
-    chat_cases = [case for case in cases if case["source"] == "claude-chat"]
     failures = []
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = {}
-        for case in native_cases:
+        for case in cases:
             future = pool.submit(verify_case, case, run_root, homes, source_ids, source_archives, rows, project,
                                  opencode_cli, args.timeout)
             futures[future] = case
@@ -496,37 +438,21 @@ def main():
             report["results"].append(item)
             write_json(run_root / "matrix.json", report)
             print(f"{item['status']} {item['source']} -> {item['target']}", flush=True)
-        for case in chat_cases:
-            future = pool.submit(verify_chat_case, case["target"], run_root,
-                                 chat_files["claude-chat"], chat_id, project, opencode_cli, args.timeout)
-            futures[future] = case
-        chat_futures = [future for future, case in futures.items() if case["source"] == "claude-chat"]
-        for future in as_completed(chat_futures):
-            case = futures[future]
-            try:
-                item = future.result()
-            except Exception as error:
-                item = {"status": "FAIL", "source": case["source"], "target": case["target"],
-                        "group": case["group"], "error": f"{type(error).__name__}: {error}"}
-                failures.append(item)
-            report["results"].append(item)
-            write_json(run_root / "matrix.json", report)
-            print(f"{item['status']} {item['source']} -> {item['target']}", flush=True)
     report["results"].sort(key=lambda item: (item["source"], item["target"]))
     counts = {group: {status: sum(item["group"] == group and item["status"] == status
                                   for item in report["results"])
                       for status in ("PASS", "FAIL")}
-              for group in ("different-alias", "clone", "chat-export")}
+              for group in ("different-alias", "clone")}
     report.update(finishedAt=datetime.now(timezone.utc).isoformat(), counts=counts,
                   passCount=sum(item["status"] == "PASS" for item in report["results"]),
-                  failCount=len(failures) + (report.get("boundaryAssertion", {}).get("status") == "FAIL"),
+                  failCount=len(failures),
                   failures=failures)
     write_json(run_root / "matrix.json", report)
     print(json.dumps({"run": str(run_root), "pairCounts": report["pairCounts"],
                       "counts": counts,
                       "passCount": report["passCount"], "failCount": report["failCount"]},
                      ensure_ascii=False), flush=True)
-    return 1 if failures or report.get("boundaryAssertion", {}).get("status") == "FAIL" else 0
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":

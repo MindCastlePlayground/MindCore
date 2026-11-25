@@ -26,10 +26,11 @@ python mindcore.py transfer --from codex --session $threadId --to claude-code --
 
 ## 当前限制
 
-- **Claude Desktop 的个人 Chat 只能迁出。** 可将隐私导出中的 Chat 迁到 Claude Desktop 的 Code 模式或其他支持的目标。Anthropic 的个人 Chat 没有外部会话导入入口，个人隐私导出也没有重新导入入口。需要保留个人 Chat 原会话并往返迁移时，这一步无法完成。仓库因此以私有方式交付。[Claude 入门说明](https://support.claude.com/en/articles/8114491-get-started-with-claude) · [Claude 数据导出说明](https://support.claude.com/en/articles/9450526-export-your-claude-data)
 - **签名和加密思考随原会话保留。** Codex 和 Claude Code 回迁时保留源会话的原始加密或签名条目，并追加可迁移的正文和压缩信息。目标 Agent 无法复用其他提供方的签名，回迁时也无法从明文重建相应的加密内容。原生记录中已有的工具、图片引用等条目保存在原始归档内。独立附件、文件检查点、分支及目标新增非文本数据的完整往返未覆盖。每个方向的完整验收条件见[无损迁移与往返测试设计](LOSSLESS-ACCEPTANCE.md)。
 - **回迁原会话。** Claude Code、Claude Desktop Code、Codex、DSH v4、Kimi Code、Antigravity CLI、Grok Build CLI 和 Gemini CLI JSONL 支持将新增正文及压缩记录写回原 ID。OpenCode 2.x 将回迁内容放入原会话的持久输入队列。
 - **实测范围。** Antigravity CLI 和 Grok Build CLI 已从迁入的长会话分别完成真实续聊，续聊前后的历史均可再迁入 Codex。隔离环境还验证了五种运行时的 MCP 断连后续接回传，以及 Codex 加密思考、加密压缩及 Claude 签名思考的原 ID 往返。OpenCode Desktop 2.3.0 已在界面中打开迁入会话并续聊，2.4.1 的自带运行时已用旧 ID 打开、续聊并迁出。新版桌面界面的完整验收和 Kimi 的真实推理仍待完成。测试覆盖和运行方式见 [验收用例](ACCEPTANCE.md)。
+
+完整无损往返仍受各客户端原生格式限制。当前交付位于 MindCastlePlayground 的私有仓库。
 
 ## 迁移 Claude Code 会话
 
@@ -75,7 +76,6 @@ python mindcore.py transfer --from opencode --source-file $exportJson --to codex
 | --- | --- | --- |
 | Claude Code | 会话 UUID 或项目目录内的会话 JSONL | `claude-code`，用 `claude --resume <ID>` 打开 |
 | Claude Desktop · Code | 本地 `local_` ID、Code 会话 UUID、本地会话索引或 Code 会话 JSONL | `claude-desktop`，生成 Desktop 原生接入链接 |
-| Claude Desktop · Chat | `claude-chat`，从官方隐私导出的 `conversations.json` 选择一个会话 | 个人 Chat 暂无会话导入入口 |
 | Codex CLI / Desktop | 会话 ID 或 rollout JSONL | `codex` / `codex-desktop`，原生导入同一类本地线程 |
 | OpenCode CLI / Desktop | 通过 OpenCode 2.x CLI 读取会话 ID，或提供 1.x / 2.x 导出的 JSON | `opencode` / `opencode-desktop`，使用 2.x CLI 原生导入到指定数据目录 |
 | Kimi Code CLI / Desktop | 会话 ID 或 `agents/main/wire.jsonl` | `kimi-code` / `kimi-desktop`，写入共享的 `KIMI_CODE_HOME` |
@@ -86,12 +86,9 @@ python mindcore.py transfer --from opencode --source-file $exportJson --to codex
 
 ```powershell
 python mindcore.py transfer --from claude-desktop --session $localSessionId --to codex --backup-dir .mindcore\backups
-python mindcore.py transfer --from claude-chat --source-file $conversationsJson --native-session $chatId --to claude-desktop --project $project --backup-dir .mindcore\backups
 ```
 
 读取 Desktop Code 索引时，工具会找到实际 JSONL，并沿用索引里的项目和标题。使用 `local_` ID 时，`--source-home` 指向包含 `claude-code-sessions` 的 Desktop 数据目录，`--claude-home` 指向保存实际 JSONL 的 Claude Code 数据目录。使用普通 UUID 时，`--source-home` 指向 Claude Code 数据目录。迁入 Desktop Code 时，工具先写入本地 Claude Code 会话，再输出接入链接。也可以在 Desktop Code 里用 `/resume` 选择会话，或用支持该选项的 CLI 运行 `claude --desktop --resume <ID>`。客户端需要登录并能找到同一个 Claude Code 数据目录。若用 `--target-home` 创建隔离测试目录，需让目标客户端使用该目录。[Claude Code Desktop 文档](https://code.claude.com/docs/en/desktop#coming-from-the-cli)
-
-Claude Chat 的隐私导出通过设置页获取。导出有多条会话时须指定 `--native-session`。备份只保存选中的会话，保留其中的全部 JSON 字段和原始文本，其余账户数据不复制。上传附件原文件不随个人隐私导出提供。[Claude 隐私导出说明](https://support.claude.com/en/articles/9450526-export-your-claude-data)
 
 读取压缩的 DSH 日志和写入 DSH 目标都需要 PATH 上的 `zstd`。DSH Desktop 和 CLI 共享 `DSH_HOME`，默认使用 `~/.dsh`。导入后可在 Desktop 中选择对应项目和会话，也可用 DSH SDK 的 `session/resume` 恢复。试迁移时，从设置了同一个 `DSH_HOME` 的终端启动已退出的 Desktop。无文件头的 DSH JSONL 和脱离 `state.json` 的 Kimi wire 需要加 `--native-session`。[DeepSeek Harness Desktop 说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)
 

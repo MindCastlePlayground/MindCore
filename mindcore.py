@@ -888,6 +888,12 @@ class PortableMigration:
 
 class Cli:
     @staticmethod
+    def provider_alias(value):
+        if value in (*PortableMigration.TARGETS, 'claude-chat'):
+            return value
+        raise argparse.ArgumentTypeError(f'不支持的来源别名：{value}')
+
+    @staticmethod
     def main():
         parser = argparse.ArgumentParser(description='迁移本地 Agent 会话和修复 Codex 旧历史分页')
         commands = parser.add_subparsers(dest='action', required=True)
@@ -898,13 +904,14 @@ class Cli:
         repair = commands.add_parser('repair', help='转换指定 Codex 线程的旧历史并核对分页')
         repair.add_argument('--thread', type=lambda value: str(UUID(value)), required=True)
         transfer = commands.add_parser('transfer', help='读取来源会话并生成一个目标原生会话')
-        transfer.add_argument('--from', dest='provider', choices=SessionFlow.FORMATS, required=True)
+        transfer.add_argument('--from', dest='provider', type=Cli.provider_alias,
+                              metavar='{' + ','.join(PortableMigration.TARGETS) + '}', required=True)
         transfer.add_argument('--to', dest='target', choices=PortableMigration.TARGETS, required=True)
         source = transfer.add_mutually_exclusive_group(required=True)
         source.add_argument('--source-file', type=Path, help='来源 Agent 的本地会话文件或原生导出')
         source.add_argument('--thread', type=lambda value: str(UUID(value)), help='本机 Codex 会话 UUID')
         source.add_argument('--session', help='直接读取源 Agent 的本机会话 ID')
-        transfer.add_argument('--native-session', help='Claude Chat 导出或独立 DSH／Kimi／Grok 日志中的会话 ID')
+        transfer.add_argument('--native-session', help='独立 DSH／Kimi／Grok 日志中的会话 ID')
         transfer.add_argument('--source-home', type=Path, help='用会话 ID 读取时指定源 Agent 的数据目录')
         transfer.add_argument('--claude-home', type=Path, help='为 Desktop Code 指定保存实际 JSONL 的 Claude Code 数据目录')
         transfer.add_argument('--project', type=Path, help='目标项目目录，按会话 ID 读取时默认沿用来源项目')

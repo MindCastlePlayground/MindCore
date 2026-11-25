@@ -80,7 +80,6 @@ jobs:
             .mindcore/transfer-matrix/**/matrix.json
             .mindcore/transfer-matrix/**/transfer.json
             .mindcore/transfer-matrix/**/repeat-transfer.json
-            .mindcore/transfer-matrix/**/target-blocked.json
             .mindcore/transfer-matrix/**/return.json
             .mindcore/transfer-matrix/**/target.json
           include-hidden-files: true

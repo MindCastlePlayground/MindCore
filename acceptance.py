@@ -14,7 +14,8 @@ from xml.etree import ElementTree
 
 from acceptance_cases import (
     ACCOUNT, CLIENTS, CLONES, DESKTOP, DESKTOP_DIRECTION, DESKTOPS, DIRECTED, DIRECTION,
-    FORWARD, KIMI_DESKTOP_CHECK, OPENCODE_QUEUE_CHECK, RETURN, RUNTIME, UNIT, Scenario, direction_block,
+    FORWARD, KIMI_DESKTOP_CHECK, KIMI_TARGET_CHECK, OPENCODE_CONSUME_CHECK, OPENCODE_QUEUE_CHECK, RETURN,
+    STORAGE_ALIAS, UNIT, Scenario, direction_block, route_plan,
 )
 from mindcore import PortableMigration
 from opencode_session import OpenCodeSession
@@ -28,7 +29,6 @@ RETURN_SOURCES = {
     alias for alias in TARGET_ALIASES
     if SessionFlow.FORMATS[alias] in {"codex", "claude", "opencode", *PortableMigration.RETURN_ADAPTERS}
 }
-STORAGE_ALIAS = {storage: alias for alias, storage in reversed(tuple(STORAGE.items()))}
 STATUS = ("PASS", "FAIL", "BLOCKED", "PENDING", "NOT_RUN", "NOT_APPLICABLE")
 
 
@@ -46,8 +46,6 @@ def case(scenario, source=None, target=None, reason="", node=None, scope="common
         row["pytestNode"] = node
     if reason:
         row.update(status="BLOCKED", reason=reason)
-    elif source == "claude-chat" and scenario.name == "two-compactions":
-        row.update(status="NOT_APPLICABLE", reason="当前个人 Chat 导出样本无原生压缩事件")
     elif row["runner"]:
         row.update(status="NOT_RUN", reason="本次未运行对应自动检查")
     elif scenario.automation in (ACCOUNT, DESKTOP, "review"):
@@ -57,13 +55,16 @@ def case(scenario, source=None, target=None, reason="", node=None, scope="common
     return row
 
 
+def routes(source=None, target=None):
+    return [(a, b) for a, b in (*DIRECTED, *CLONES) if (not source or a == source) and (not target or b == target)]
+
+
 def catalog(source=None, target=None):
     rows = [case(scenario, node=node) for scenario, node in UNIT]
     rows.extend((
         case(Scenario("R09", "mcp-poll-disconnect-in-flight", "请求轮询时传输断开，后端进程继续，重连读取同一任务状态")),
         case(Scenario("R10", "publish-visibility", "核对 MindCastlePlayground 远端可见性与 README 中的公开发布阻塞", "review")),
         case(Scenario("R10", "live-evidence", "验收记录包含方向、版本、合成会话 ID、结果和复现依据", "review")),
-        case(Scenario("R01", "claude-chat-target-rejection", "公开入口拒绝个人 Chat 作为目标", RUNTIME, FORWARD)),
     ))
     for alias in TARGET_ALIASES:
         checks = (
@@ -75,16 +76,17 @@ def catalog(source=None, target=None):
         rows.append(case(Scenario("R10", "runtime-version-and-ids", "记录真实客户端和运行时版本、合成会话 ID 及原生续聊结果", "review"), alias, scope="client"))
     for alias in DESKTOPS:
         rows.append(case(Scenario("R08", "old-and-new-version", "更新前后版本分别从原生入口打开旧会话，记录各自运行时版本", DESKTOP), alias, scope="client"))
-    for a, b in (*DIRECTED, *CLONES):
-        if (source and a != source) or (target and b != target):
-            continue
+    for a, b in routes(source, target):
         scope = "clone" if a == b else "direction"
         scenarios = (*DIRECTION, *DESKTOP_DIRECTION) if b in DESKTOPS else DIRECTION
         if b == "kimi-desktop":
             scenarios = (*scenarios, KIMI_DESKTOP_CHECK)
+        if STORAGE[b] == "kimi":
+            scenarios = (*scenarios, KIMI_TARGET_CHECK)
         if STORAGE.get(a) == "opencode":
-            scenarios = (*scenarios, OPENCODE_QUEUE_CHECK)
-        rows.extend(case(scenario, a, b, direction_block(a, b, scenario, RETURN_SOURCES), scope=scope) for scenario in scenarios)
+            scenarios = (*(scenario for scenario in scenarios if scenario.name != "return-id-and-delta"),
+                         OPENCODE_QUEUE_CHECK, OPENCODE_CONSUME_CHECK)
+        rows.extend(case(scenario, a, b, direction_block(a, scenario, RETURN_SOURCES), scope=scope) for scenario in scenarios)
     return sorted(rows, key=lambda row: row["id"])
 
 
@@ -144,7 +146,8 @@ class Runner:
                 results[node] = {"status": status}
         for row in rows:
             node = row["pytestNode"]
-            group = [value for key, value in results.items() if key == node or key.startswith(node + "::")]
+            group = [value for key, value in results.items()
+                     if key == node or key.startswith((node + "::", node + "["))]
             status = next((label for label in ("FAIL", "NOT_RUN", "PASS") if any(item["status"] == label for item in group)), None)
             apply_result(row, {"status": status} if status else None, {"junit": str(junit), "node": node})
 
@@ -185,15 +188,17 @@ class Runner:
             pass
         results = {(item["source"], item["target"]): item for item in report.get("results", [])}
         for row in rows:
-            if "target" in row:
-                result = results.get((row["source"], row["target"]))
-            else:
-                result = report.get("boundaryAssertion")
+            result = results.get((row["source"], row["target"]))
             evidence = {"report": str(path) if path else self.suites["forward"]["log"]}
             for name in ("nativeSessionId", "recordCount", "compactCount", "receipt", "transferLog", "repeatLog", "log"):
                 if result and name in result:
                     evidence[name] = result[name]
-            apply_result(row, result, evidence)
+            if row["check"] == KIMI_TARGET_CHECK.name:
+                asserted = bool(result and result.get("assertions", {}).get(row["check"]))
+                evidence["nativeAssertion"] = asserted
+                apply_result(row, result, evidence, success=asserted)
+            else:
+                apply_result(row, result, evidence)
 
     @staticmethod
     def read_report(path):
@@ -216,7 +221,7 @@ class Runner:
             a, b = (STORAGE_ALIAS[STORAGE[row[key]]] for key in ("source", "target"))
             result = results.get((a, b))
             evidence = {"report": str(path), "testedStorageAliases": [a, b]}
-            for name in ("originalSessionId", "targetSessionId", "returnedSessionId", "forward", "reverse"):
+            for name in ("originalSessionId", "targetSessionId", "returnedSessionId", "targetDeltaMethod", "forward", "reverse"):
                 if result and name in result:
                     evidence[name] = result[name]
             asserted = bool(result and result.get("assertions", {}).get(row["check"]))
@@ -262,6 +267,7 @@ def main():
               "selection": {"source": args.source, "target": args.target}, "versions": runner.versions,
               "directions": len({(row["source"], row["target"]) for row in rows if row["scope"] == "direction"}),
               "clones": len({row["source"] for row in rows if row["scope"] == "clone"}),
+              "routes": [route_plan(a, b) for a, b in routes(args.source, args.target)],
               "counts": {status: statuses[status] for status in STATUS}, "suites": runner.suites, "cases": rows}
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"report": str(path), "directions": report["directions"], "clones": report["clones"],

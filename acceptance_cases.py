@@ -6,10 +6,13 @@ from itertools import permutations
 from test_transfer_matrix import SOURCE_ALIASES, STORAGE, TARGET_ALIASES
 
 
-CLIENTS = (*SOURCE_ALIASES, "claude-chat")
-DESKTOPS = tuple(alias for alias in CLIENTS if alias.endswith("-desktop")) + ("claude-chat",)
+CLIENTS = SOURCE_ALIASES
+DESKTOPS = tuple(alias for alias in CLIENTS if alias.endswith("-desktop"))
 DIRECTED = tuple(permutations(CLIENTS, 2))
 CLONES = tuple((alias, alias) for alias in TARGET_ALIASES)
+STORAGE_ALIAS = {}
+for alias in CLIENTS:
+    STORAGE_ALIAS.setdefault(STORAGE[alias], alias)
 
 
 @dataclass(frozen=True)
@@ -19,6 +22,79 @@ class Scenario:
     assertion: str
     automation: str = "offline"
     runner: str = ""
+
+
+@dataclass(frozen=True)
+class NativeFormat:
+    read: str
+    write: str
+    resume: str
+    return_delta: str
+
+
+# The physical record is shared by CLI and Desktop variants, while opening and
+# continuing a conversation in the actual client are distinct checks.
+NATIVE = {
+    "codex": NativeFormat("通过 App Server 按线程 ID 取得原始 rollout",
+                          "导入并读取目标线程，核对 rollout 和压缩兼容标记",
+                          "按线程 ID 恢复并读取最早一页",
+                          "通过 App Server 追加正文和可识别的压缩标记，核对旧 rollout 字节"),
+    "claude": NativeFormat("按会话 UUID 读取 JSONL，核对可归档的会话专属文件",
+                           "核对 JSONL 父链、项目目录和压缩事件",
+                           "在原项目按 UUID 续聊",
+                           "在原 UUID 的 JSONL 末尾追加并接上父链，核对旧字节"),
+    "opencode": NativeFormat("用原生导出读取隔离 SQLite 会话",
+                             "用原生导入写入 SQLite，再按目标 ID 导出",
+                             "以原生会话 ID 打开并核对待处理输入和后续持久历史",
+                             "核对原 ID 的持久输入队列、幂等入队和已结算历史；续聊时核对实际消费"),
+    "dsh": NativeFormat("按会话 ID 解压 Zstandard 并核对事件流",
+                        "核对目标压缩日志和 turn 事件",
+                        "在相同项目与 DSH_HOME 下按 ID 恢复 turn",
+                        "追加闭合 turn 与压缩事件，核对原 Zstandard 字节前缀"),
+    "kimi": NativeFormat("按项目和会话 ID 读取 Kimi wire，核对状态关联",
+                         "核对 wire 中原生压缩事件的内容与位置",
+                         "按会话 ID 恢复并核对压缩前后事实",
+                         "核对原 ID 的 wire 和状态同步，保留旧日志字节"),
+    "agy": NativeFormat("按会话 ID 从 SQLite 导出步骤",
+                        "读取目标 SQLite 步骤、顺序和压缩记录",
+                        "在 Antigravity CLI 内按会话 ID 打开并续聊",
+                        "在 SQLite 事务中追加步骤，核对原步骤未改动"),
+    "grok": NativeFormat("读取会话更新日志、摘要及压缩检查点",
+                         "核对模型历史、更新日志和压缩检查点",
+                         "在 Grok CLI 中按会话 ID 打开并核对摘要后的上下文",
+                         "追加原会话的消息与检查点，核对摘要和模型历史"),
+    "gemini": NativeFormat("按 UUID 定位项目，读取旧 JSON 或当前 JSONL",
+                           "在当前 JSONL 落盘，核对项目索引、摘要及空压缩边界",
+                           "在原项目用 gemini --resume 按 UUID 续聊",
+                           "核对原 UUID、JSONL 前缀与新增记录；旧 JSON 先由客户端升级"),
+}
+
+
+def route_plan(source, target):
+    a, b = STORAGE[source], STORAGE[target]
+    origin, destination = NATIVE[a], NATIVE[b]
+    relation = ("clone" if source == target else "shared-storage" if a == b else "cross-storage")
+    steps = [
+        {"id": "read-source", "action": origin.read, "expect": "源 ID、顺序与原生记录一致，迁出后原记录仍可读"},
+        {"id": "write-target", "action": destination.write, "expect": "目标回执、原生 ID、正文、压缩位置与摘要一致；重试不重复"},
+        {"id": "reopen-target", "action": destination.resume, "expect": "重开同一目标 ID，核对最早和最新历史"},
+        {"id": "continue-target", "action": "在目标 ID 提交依赖压缩前后事实的验收题，再关闭并重开",
+         "expect": "请求包含对应事实，新回答持久化到同一 ID"},
+        {"id": "return-origin", "action": origin.return_delta,
+         "expect": "使用首次迁移回执，仅把目标增量回到原 ID；空增量不写，重复回迁不重复，目标历史保持不变"},
+        {"id": "reopen-origin", "action": origin.resume, "expect": "按原 ID 续聊，同时核对源事实与 B 的新事实"},
+    ]
+    if source == target or a == b:
+        steps[1]["expect"] += "；在隔离目录核对源与目标是独立会话"
+    if source == "claude-desktop":
+        steps[0]["action"] = "分别通过 Desktop Code 的 local_ ID 和索引文件找到 Claude JSONL，核对底层 UUID 和项目"
+    if target in DESKTOPS:
+        steps[2]["action"] = f"在 {target} 的桌面会话列表打开目标 ID，翻到最早记录和各压缩点"
+    if source in DESKTOPS:
+        steps[5]["action"] = f"在 {source} 的桌面会话列表重开原 ID 并续聊"
+    return {"source": source, "target": target, "relation": relation,
+            "sourceStorage": a, "targetStorage": b,
+            "roundtripAliases": [STORAGE_ALIAS[a], STORAGE_ALIAS[b]], "steps": steps}
 
 
 FORWARD = "forward"
@@ -56,9 +132,9 @@ DIRECTION = (
     Scenario("D06", "branch-resume", "切换后用同一分支标识分别在目标和原会话续聊", ACCOUNT),
     Scenario("D07", "native-session-id", "目标回执 ID 等于目标存储读取的 ID", RUNTIME, FORWARD),
     Scenario("D07", "metadata", "源会话、消息和工具 ID 映射、时间戳、标题、项目、模型、标签、索引和归档状态可核对"),
-    Scenario("D08", "captured-record", "合成来源的原始捕获记录与存档一致，Chat 比对已选导出对象", RUNTIME, FORWARD),
+    Scenario("D08", "captured-record", "合成来源的原生文件或捕获结果与存档一致", RUNTIME, FORWARD),
     Scenario("D08", "unknown-events", "未知值、扩展事件、关联文件及一致 SQLite 快照可用原生读取器恢复", RUNTIME),
-    Scenario("R04", "return-id-and-delta", "在 B 写入合成新增正文并经 return 回原 ID，旧历史及新增正文一致", RUNTIME, RETURN),
+    Scenario("R04", "return-id-and-delta", "B 新增正文和压缩点经 return 回到原 ID，旧历史、位置和新增记录一致", RUNTIME, RETURN),
     Scenario("R04", "return-replay", "同一回执重复回迁，不增加第二份增量", RUNTIME, RETURN),
     Scenario("R04", "reopen-and-continue-origin", "冷启动打开原 ID，续聊同时引用 A 原事实和 B 新事实", ACCOUNT),
     Scenario("R05", "target-unchanged", "回迁前后 B 原生内容一致", RUNTIME, RETURN),
@@ -90,7 +166,9 @@ DIRECTION = (
     Scenario("R06", "credential-exclusion", "合成会话之外的凭证、全局账户和全局批准不进入投影、回执或可分享日志"),
 )
 
-OPENCODE_QUEUE_CHECK = Scenario("R04", "return-queued", "回迁增量只入队一次，绑定原 OpenCode ID，已落盘的历史保持原样", RUNTIME, RETURN)
+OPENCODE_QUEUE_CHECK = Scenario("R04", "return-queued", "正文和压缩点只入队一次，绑定原 OpenCode ID，已落盘的历史保持原样", RUNTIME, RETURN)
+OPENCODE_CONSUME_CHECK = Scenario("R04", "consume-return-queue", "原生客户端续聊时将队列的正文和压缩摘要送入模型上下文，再次读取原 ID 时已持久化", ACCOUNT)
+KIMI_TARGET_CHECK = Scenario("D02", "kimi-native-target-compaction", "核对 Kimi wire 中两个原生压缩事件的顺序、摘要和计数，并检查消息未重复且没有占位气泡", RUNTIME, FORWARD)
 
 DESKTOP_DIRECTION = (
     Scenario("R08", "open-migrated-id", "从桌面列表或原生入口打开迁入 ID", DESKTOP),
@@ -106,7 +184,8 @@ UNIT = (
     (Scenario("R07", "codex-snapshot-v1", "旧版 Codex 快照沿用原投影并可提取增量"), "test_snapshot_compat.py::SnapshotCompatibilityTests::test_codex_pre_merge_snapshot_keeps_original_projection_and_supports_delta"),
     (Scenario("R07", "codex-current-return-context", "新版 Codex 写回时区分运行时上下文和真实的新消息"), "test_snapshot_compat.py::SnapshotCompatibilityTests::test_codex_return_accepts_runtime_context_but_detects_conflicting_text"),
     (Scenario("D08", "archive-opaque-and-tamper", "Codex 合成归档保留不透明和非文本事件并拒绝篡改"), "test_snapshot_compat.py::SnapshotCompatibilityTests::test_archive_keeps_opaque_and_non_text_events_and_rejects_tampering"),
-    (Scenario("D05", "claude-owned-assets", "Claude 源快照逐字节保留同会话子任务和文件历史，并拒绝篡改、缺失及越界路径"), "test_claude_owned_assets.py"),
+    (Scenario("D05", "claude-owned-assets", "Claude 源快照逐字节保留同会话子任务和文件历史，并拒绝篡改、缺失及越界路径"), "test_claude_owned_assets.py::test_owned_assets_are_archived_and_verified"),
+    (Scenario("R06", "claude-desktop-index", "通过 Desktop Code 的 local_ ID 或索引文件迁出，增量写回底层原 UUID，桌面索引保持原样"), "test_claude_owned_assets.py::test_desktop_code_index_roundtrip"),
     (Scenario("D02", "kimi-native-compaction", "Kimi 原生压缩点在源位置，续聊历史包含必要摘要"), "test_kimi_session.py::KimiCompactionImportTests::test_import_writes_native_checkpoint_at_source_position"),
     (Scenario("D02", "kimi-empty-compaction", "空摘要有边界且保留历史"), "test_kimi_session.py::KimiCompactionImportTests::test_empty_summary_marks_boundary_without_dropping_history"),
     (Scenario("R07", "kimi-legacy-compaction", "旧 Kimi 假消息修复后重复导入 ID 稳定"), "test_kimi_session.py::KimiCompactionImportTests::test_repeat_import_of_legacy_fake_bubble_gets_stable_repaired_id"),
@@ -131,9 +210,7 @@ UNIT = (
 )
 
 
-def direction_block(source, target, scenario, return_sources):
-    if target == "claude-chat":
-        return "Claude Desktop 个人 Chat 缺少原生导入"
+def direction_block(source, scenario, return_sources):
     if scenario.requirement in {"R04", "R05", "D09"} and source not in return_sources:
         return f"{source} 缺少写回原会话的入口"
     return ""

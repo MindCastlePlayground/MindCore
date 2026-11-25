@@ -1,8 +1,12 @@
 import json
+import sys
+from pathlib import Path
 
 import pytest
 
+from claude_session import ClaudeSession
 from session_flow import SessionFlow
+from test_transfer_matrix import ROOT, canonical, run_cli, safe_env
 
 
 def test_owned_assets_are_archived_and_verified(tmp_path):
@@ -59,3 +63,51 @@ def test_owned_assets_are_archived_and_verified(tmp_path):
     plain = SessionFlow.capture_raw(raw, "claude-code", legacy)
     assert "owned_assets" not in plain
     assert SessionFlow.verify(legacy / "session.json") == plain
+
+
+@pytest.mark.parametrize("selector", ("file", "id"))
+def test_desktop_code_index_roundtrip(tmp_path, selector):
+    project = tmp_path / "project"
+    project.mkdir()
+    cli_home, desktop_home = tmp_path / "claude", tmp_path / "desktop"
+    rows = [{"id": "fixture-user", "kind": "message", "role": "user", "text": "原桌面会话"}]
+    delta = [{"id": "fixture-reply", "kind": "message", "role": "assistant", "text": "目标新增内容"}]
+    session, transcript = ClaudeSession.import_rows(cli_home, project, rows, "desktop-index", "fixture")
+    baseline = transcript.read_bytes()
+    local_id = "local_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    index = desktop_home / "claude-code-sessions" / "account" / "org" / f"{local_id}.json"
+    index.parent.mkdir(parents=True)
+    index_data = json.dumps({"sessionId": local_id, "cliSessionId": session,
+                             "cwd": str(project), "title": "Desktop fixture"}).encode()
+    index.write_bytes(index_data)
+    sources = (["--source-file", str(index)] if selector == "file" else
+               ["--session", local_id, "--source-home", str(desktop_home)])
+    env = safe_env(tmp_path / "codex")
+    cli = [sys.executable, str(ROOT / "mindcore.py")]
+    result = run_cli([*cli, "transfer", "--from", "claude-desktop", *sources,
+                      "--claude-home", str(cli_home), "--to", "claude-code",
+                      "--target-home", str(tmp_path / "target"), "--backup-dir", str(tmp_path / "operations")],
+                     project, env, tmp_path / "transfer.json")
+    assert result["returncode"] == 0, result["stderr"]
+    receipt_path, = (tmp_path / "operations").glob("transfer-*/target.json")
+    receipt = json.loads(receipt_path.read_bytes())
+    assert receipt["sessionId"] != session
+    assert receipt["returnPoint"]["originalFile"] == str(transcript.resolve())
+    assert transcript.read_bytes() == baseline
+    target = Path(receipt["path"])
+    tip = ClaudeSession.tip(target.read_bytes(), receipt["sessionId"])
+    with target.open("ab") as stream:
+        stream.write(ClaudeSession.encode(ClaudeSession.entries(delta, receipt["sessionId"], project, tip)))
+    target_after = target.read_bytes()
+
+    returned = run_cli([*cli, "return", "--migration", str(receipt_path.parent),
+                        "--backup-dir", str(tmp_path / "returns")], project, env, tmp_path / "return.json")
+    assert returned["returncode"] == 0, returned["stderr"]
+    reopened, opened_project, title = ClaudeSession.desktop_by_id(cli_home, local_id, desktop_home)
+    observed = SessionFlow.projection(reopened.read_bytes(), "claude-desktop")
+    assert observed["native_session_id"] == session
+    assert opened_project == project and title == "Desktop fixture"
+    assert canonical(observed["records"]) == canonical(rows + delta)
+    assert reopened.read_bytes().startswith(baseline)
+    assert index.read_bytes() == index_data
+    assert target.read_bytes() == target_after

@@ -1,16 +1,17 @@
+from collections import Counter
 from itertools import permutations
 from pathlib import Path
 
-from acceptance import RETURN_SOURCES, apply_result, catalog, exit_status
-from acceptance_cases import CLIENTS, CLONES, DIRECTED, SOURCE_ALIASES, TARGET_ALIASES
+from acceptance import RETURN_SOURCES, apply_result, catalog, exit_status, routes
+from acceptance_cases import CLIENTS, CLONES, DIRECTED, SOURCE_ALIASES, STORAGE, TARGET_ALIASES, route_plan
 from mindcore import PortableMigration
 
 
 def test_catalog_covers_all_routes_and_requirements():
     rows = catalog()
     assert set(TARGET_ALIASES) == set(PortableMigration.TARGETS) == set(SOURCE_ALIASES)
-    assert len(CLIENTS) == 14
-    assert len(set(DIRECTED)) == 182
+    assert len(CLIENTS) == 13
+    assert len(set(DIRECTED)) == 156
     assert set(DIRECTED) == set(permutations(CLIENTS, 2))
     assert len(set(CLONES)) == len(TARGET_ALIASES) == 13
     assert len({row["id"] for row in rows}) == len(rows)
@@ -19,15 +20,41 @@ def test_catalog_covers_all_routes_and_requirements():
         *(f"D{index:02}" for index in range(1, 10)),
     }
     forward = [row for row in rows if row["check"] == "forward-native-id"]
-    assert sum(row["status"] == "NOT_RUN" for row in forward) == 182
-    assert sum(row["status"] == "BLOCKED" for row in forward) == 13
+    assert len(forward) == 169
+    assert {(row["source"], row["target"]) for row in forward} == set(routes())
+    assert all(row["status"] == "NOT_RUN" for row in forward)
     returning = [row for row in rows if row["check"] == "return-id-and-delta"]
-    assert sum(row["status"] != "BLOCKED" for row in returning) == len(RETURN_SOURCES) * len(TARGET_ALIASES)
+    direct = {(a, b) for a, b in routes() if STORAGE[a] != "opencode"}
+    queued = {(a, b) for a, b in routes() if STORAGE[a] == "opencode"}
+    assert set(RETURN_SOURCES) == set(CLIENTS)
+    assert {(row["source"], row["target"]) for row in returning} == direct
+    for check in ("return-queued", "consume-return-queue"):
+        assert {(row["source"], row["target"]) for row in rows if row["check"] == check} == queued
+    kimi_inbound = {(a, b) for a, b in routes() if STORAGE[b] == "kimi"}
+    assert {(row["source"], row["target"]) for row in rows if row["check"] == "kimi-native-target-compaction"} == kimi_inbound
     assert all(row["status"] in ("NOT_RUN", "BLOCKED")
                for row in rows if row["automation"] in ("desktop", "authenticated"))
     mcp = [row for row in rows if row["requirement"] == "R09" and row["scope"] == "client"]
     assert len(mcp) == 2 * len(TARGET_ALIASES)
     assert {row["source"] for row in mcp} == set(TARGET_ALIASES)
+
+
+def test_route_plans_distinguish_read_write_reopen_and_return():
+    plans = [route_plan(a, b) for a, b in routes()]
+    assert Counter(plan["relation"] for plan in plans) == {"cross-storage": 146, "shared-storage": 10, "clone": 13}
+    assert len({tuple(plan["roundtripAliases"]) for plan in plans}) == 64
+    assert all([step["id"] for step in plan["steps"]] == [
+        "read-source", "write-target", "reopen-target", "continue-target", "return-origin", "reopen-origin",
+    ] for plan in plans)
+
+    to_kimi = {step["id"]: step["action"] for step in route_plan("codex", "kimi-desktop")["steps"]}
+    to_codex = {step["id"]: step["action"] for step in route_plan("kimi-desktop", "codex")["steps"]}
+    assert "App Server" in to_kimi["read-source"] and "wire" in to_codex["read-source"]
+    assert "wire" in to_kimi["write-target"] and "rollout" in to_codex["write-target"]
+    assert "桌面会话列表" in to_kimi["reopen-target"] and "桌面会话列表" in to_codex["reopen-origin"]
+    assert "local_" in route_plan("claude-desktop", "codex")["steps"][0]["action"]
+    assert "持久输入队列" in route_plan("opencode", "codex")["steps"][4]["action"]
+    assert "旧 JSON" in route_plan("gemini-cli", "codex")["steps"][4]["action"]
 
 
 def test_filters_and_pass_evidence():
