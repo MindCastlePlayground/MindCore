@@ -35,7 +35,33 @@
 
 分别记录历史比对、原生客户端打开和模型续聊，附环境版本及可复查的源和目标 ID。桌面界面单独记录打开和重启后的结果。隔离测试使用合成内容。若客户端登录、模型响应或桌面入口不可用，按项记录已经过的检查及具体卡点。
 
-### 运行迁移矩阵
+### 运行持续验收矩阵
+
+安装 Python 3.12 及 pytest。快速验收只用合成数据和隔离的任务库。原生存储验收额外需要 Codex CLI、OpenCode 2.x 和 `zstd`。
+
+```powershell
+python -m pip install pytest==8.4.2
+python acceptance.py --list
+python acceptance.py
+python acceptance.py --profile native
+python acceptance.py --profile native --source codex --target claude-code
+python acceptance.py --profile native --require-complete
+```
+
+`--list` 生成完整用例清单。`--source` 和 `--target` 筛选方向，保留共享用例。`--output` 指定机器可读的 JSON 路径。默认保存在 `.mindcore/acceptance/`，包含稳定用例 ID、断言、执行方式、状态、版本与证据位置。原生断言还记录适用的合成会话 ID 和回执。所有报告使用本次运行的证据。
+
+| 执行方式 | 当前可自动运行的检查 | 运行时机 |
+| --- | --- | --- |
+| `quick` | 旧快照兼容、原始记录与篡改检查、Kimi/Grok 压缩、MCP stdio 与任务路由、发布文件和矩阵契约 | GitHub Actions 在提交和 PR 运行，也随定时、手动任务运行 |
+| `native` | 156 条合成正向存储投影及 Chat 拒绝、可写回原 ID 的存储组合的无增量检查、已接入的新增正文与重复回迁 | GitHub Actions 每周或手动触发。也可本地运行 |
+| `authenticated`、`desktop` | 用例已定义。需要可登录的账号、本地模型环境或真实桌面，当前 Actions 无执行器 | 按实际客户端和版本执行 |
+| `review` | 版本、原生续聊与发布可见性的记录复查 | 客户端验收或发布时 |
+
+运行结果区分 `PASS`、`FAIL`、因功能缺失而 `BLOCKED`、缺样本或断言的 `PENDING`、本次未执行的 `NOT_RUN` 以及 `NOT_APPLICABLE`。普通模式在已运行的断言或套件失败时返回非零。`--require-complete` 还要求所有适用行都有通过证据，当前仍有缺口。CI 上传合成验收结果和运行证据。
+
+原生矩阵的桌面别名使用相应会话存储。回迁检查复用相同存储家族的代表入口，报告显式列出实际测试的别名。真实 GUI 打开、分页、模型续聊及重开在各自的桌面用例中记录。
+
+### 兼容入口
 
 在安装了 Codex CLI、OpenCode 2.x 运行时和 `zstd` 的环境执行：
 

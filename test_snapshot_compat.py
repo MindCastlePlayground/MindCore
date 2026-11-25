@@ -3,10 +3,45 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from mindcore import PortableMigration
 from session_flow import SessionFlow
 
 
 class SnapshotCompatibilityTests(unittest.TestCase):
+    def test_codex_return_accepts_runtime_context_but_detects_conflicting_text(self):
+        session = 'ed171930-441a-5557-93db-72c631c1e969'
+
+        def message(role, text, kinds, metadata):
+            return {'type': 'response_item', 'metadata': metadata, 'payload': {
+                'type': 'message', 'role': role,
+                'content': [{'type': 'output_text' if role == 'assistant' else 'input_text', 'text': text}],
+                'internal_chat_message_metadata_passthrough': {
+                    'turn_id': 'auto-compact-1', 'content_item_kinds': kinds,
+                },
+            }}
+
+        context = [
+            {'type': 'event_msg', 'payload': {'type': 'thread_settings_applied', 'thread_id': session}},
+            {'type': 'response_item', 'metadata': {'client_authored': False},
+             'payload': {'type': 'additional_tools', 'role': 'developer', 'tools': []}},
+            message('developer', 'Runtime context', ['model.base_instructions'], {'client_authored': False}),
+            message('developer', 'Generated tools context', ['tools.deferred_namespaces'], {'client_authored': False}),
+            message('user', 'Workspace context', ['agents_md.instructions'], {'client_authored': False}),
+            {'type': 'world_state', 'payload': {'full': True, 'state': {}}},
+            {'type': 'turn_context', 'payload': {'turn_id': 'auto-compact-1'}},
+        ]
+        delta = [message('user', 'Added question', ['unknown'], {'client_authored': False}),
+                 message('assistant', 'Added answer', ['unknown'], {'client_authored': False})]
+
+        def encode(events):
+            return b''.join(json.dumps(event).encode() + b'\n' for event in events)
+
+        self.assertEqual(PortableMigration.codex_return_suffix(encode(context + delta), session),
+                         [('user', 'Added question'), ('assistant', 'Added answer')])
+        conflict = message('user', 'Other question', ['agents_md.instructions'], {'client_authored': True})
+        self.assertEqual(PortableMigration.codex_return_suffix(encode(context + [conflict] + delta), session, 1),
+                         [('user', 'Other question')])
+
     def test_archive_keeps_opaque_and_non_text_events_and_rejects_tampering(self):
         session = 'ed171930-441a-5557-93db-72c631c1e969'
         events = [

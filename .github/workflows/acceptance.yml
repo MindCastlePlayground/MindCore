@@ -1,0 +1,77 @@
+name: Session acceptance
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 3 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  quick:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest==8.4.2
+      - run: python acceptance.py --output .mindcore/acceptance/quick/matrix.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mindcore-acceptance-quick
+          path: .mindcore/acceptance/quick/
+          include-hidden-files: true
+  native:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest==8.4.2
+      - name: Install pinned runtime releases
+        shell: pwsh
+        run: |
+          $toolsDir = Join-Path $env:RUNNER_TEMP mindcore-runtimes
+          New-Item -ItemType Directory -Path $toolsDir | Out-Null
+          $codex = 'https://github.com/openai/codex/releases/download/rust-v0.167.1/codex-x86_64-pc-windows-msvc.exe'
+          Invoke-WebRequest $codex -OutFile (Join-Path $toolsDir codex.exe)
+          $packages = @(
+            'https://github.com/anomalyco/opencode/releases/download/v2.4.1/opencode-windows-x64.zip',
+            'https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-v1.5.7-win64.zip'
+          )
+          foreach ($package in $packages) {
+            $zip = Join-Path $toolsDir ([IO.Path]::GetFileName($package))
+            Invoke-WebRequest $package -OutFile $zip
+            Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $toolsDir ([IO.Path]::GetFileNameWithoutExtension($zip)))
+          }
+          foreach ($binary in @('codex.exe', 'opencode.exe', 'zstd.exe')) {
+            $exe = Get-ChildItem -LiteralPath $toolsDir -Recurse -File -Filter $binary | Select-Object -First 1
+            if (!$exe) { throw "Missing runtime: $binary" }
+            $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+      - run: python acceptance.py --profile native --output .mindcore/acceptance/native/matrix.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mindcore-acceptance-native
+          path: |
+            .mindcore/acceptance/native/
+            .mindcore/transfer-matrix/**/matrix.json
+            .mindcore/transfer-matrix/**/transfer.json
+            .mindcore/transfer-matrix/**/target-blocked.json
+            .mindcore/transfer-matrix/**/return.json
+            .mindcore/transfer-matrix/**/target.json
+          include-hidden-files: true

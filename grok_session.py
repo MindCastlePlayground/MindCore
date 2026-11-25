@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import shutil
+import time
 import urllib.parse
 import uuid
 from datetime import datetime, timezone
@@ -264,7 +265,18 @@ class GrokSession:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(json.dumps(checkpoint, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
                 (staged / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                staged.rename(directory)
+                # A Windows file handle can briefly block the directory
+                # rename. A concurrent commit goes through the digest check.
+                for attempt in range(5):
+                    try:
+                        staged.rename(directory)
+                        break
+                    except (PermissionError, FileExistsError) as error:
+                        if directory.exists():
+                            break
+                        if getattr(error, 'winerror', None) not in {5, 32} or attempt == 4:
+                            raise
+                        time.sleep(0.05 * (attempt + 1))
             finally:
                 if staged.exists():
                     shutil.rmtree(staged)

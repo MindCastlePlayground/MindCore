@@ -2,25 +2,30 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
-from mindcore_mcp import Jobs
+import pytest
+
+from agent_runner import AgentError
+from mindcore_mcp import Jobs, Server
 
 
 ROOT = Path(__file__).resolve().parent
 
 
-def run_rpc(state, root, calls):
+def run_rpc(state, root, calls, config=None):
     requests = [
         {'jsonrpc': '2.0', 'id': index, 'method': 'tools/call',
          'params': {'name': name, 'arguments': arguments}}
         for index, (name, arguments) in enumerate(calls, start=1)
     ]
     wire = ''.join(json.dumps(request, ensure_ascii=False) + '\n' for request in requests)
-    completed = subprocess.run(
-        [sys.executable, str(ROOT / 'mindcore_mcp.py'), '--state', str(state),
-         'serve', '--root', str(root)], input=wire, capture_output=True,
-        timeout=5, encoding='utf-8', check=True,
-    )
+    command = [sys.executable, str(ROOT / 'mindcore_mcp.py'), '--state', str(state),
+               'serve', '--root', str(root)]
+    if config:
+        command.extend(('--config', str(config)))
+    completed = subprocess.run(command, input=wire, capture_output=True,
+                               timeout=15, encoding='utf-8', check=True)
     responses = [json.loads(line) for line in completed.stdout.splitlines()]
     assert [response['id'] for response in responses] == [request['id'] for request in requests]
     return [response['result'] for response in responses]
@@ -56,6 +61,49 @@ def test_stdio_restart_delivers_and_ack_is_idempotent(tmp_path):
     assert payload(remaining) == []
 
 
+def test_stdio_dispatch_outlives_client_and_resumes_native_id(tmp_path):
+    state = tmp_path / 'jobs.sqlite'
+    config = tmp_path / 'config.json'
+    cli = tmp_path / 'fixture_cli.py'
+    cli.write_text(
+        "import json, sys, time\n"
+        "from pathlib import Path\n"
+        "sys.stdin.read()\n"
+        "deadline = time.monotonic() + 12\n"
+        "while not Path('complete').exists():\n"
+        "    if time.monotonic() >= deadline:\n"
+        "        sys.exit(1)\n"
+        "    time.sleep(0.05)\n"
+        "args = sys.argv\n"
+        "resumed = '--resume' in args\n"
+        "session = args[args.index('--resume') + 1] if resumed else 'fixture-native-id'\n"
+        "print(json.dumps({'subtype': 'success', 'session_id': session, 'result': 'resumed' if resumed else 'first reply'}))\n",
+        encoding='utf-8',
+    )
+    config.write_text(json.dumps({'agents': {'claude-code': {
+        'command': sys.executable, 'args': [str(cli)],
+        'omit_env': ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
+    }}}), encoding='utf-8')
+    dispatch = {'agent': 'claude-code', 'cwd': str(tmp_path), 'caller': 'fixture-caller', 'prompt': 'first turn'}
+    first, = run_rpc(state, tmp_path, [('dispatch', dispatch)], config)
+    first_id = payload(first)['job_id']
+    assert payload(first)['status'] in {'queued', 'running'}
+    # The first serving process has exited. The detached worker can now
+    # finish, and the new connection must find its job under the same ID.
+    (tmp_path / 'complete').touch()
+    status, delivered = run_rpc(state, tmp_path, [
+        ('status', {'job_id': first_id, 'wait_seconds': 10}),
+        ('inbox', {'caller': 'fixture-caller'}),
+    ], config)
+    assert (payload(status)['status'], payload(status)['session_id']) == ('completed', 'fixture-native-id')
+    assert [(item['job_id'], item['reply']) for item in payload(delivered)] == [(first_id, 'first reply')]
+    resumed, = run_rpc(state, tmp_path, [('dispatch', {**dispatch, 'resume_job_id': first_id})], config)
+    status, = run_rpc(state, tmp_path, [('status', {'job_id': payload(resumed)['job_id'], 'wait_seconds': 10})], config)
+    assert (payload(status)['status'], payload(status)['session_id'], payload(status)['reply']) == (
+        'completed', 'fixture-native-id', 'resumed',
+    )
+
+
 def test_runner_routes_include_all_native_aliases(tmp_path):
     result, = run_rpc(tmp_path / 'jobs.sqlite', tmp_path, [('agents', {})])
     routes = payload(result)
@@ -64,3 +112,98 @@ def test_runner_routes_include_all_native_aliases(tmp_path):
         'agy', 'grok', 'dsh', 'dsh-desktop', 'kimi-code', 'kimi-desktop',
         'opencode', 'opencode-desktop', 'codex', 'codex-desktop', 'claude-code', 'claude-desktop',
     }
+
+
+def test_resume_dispatch_keeps_executor_and_native_session_id(tmp_path):
+    state = tmp_path / 'jobs.sqlite'
+    jobs = Jobs(state)
+    original, _ = jobs.create({
+        'agent': 'agy', 'cwd': str(tmp_path), 'prompt': 'first',
+        'caller': 'caller-a', 'profile': {}, 'resume_session': None, 'model': 'fixture',
+    })
+    jobs.session(original, 'native-executor-42')
+    jobs.finish(original, 'completed', 'done', 'complete')
+    server = Server(jobs, None, [tmp_path.resolve()])
+    captured = {}
+
+    def fake_enqueue(store, spec, wake_parent=None, retry_wake=False):
+        captured.update(spec)
+        return {'job_id': 'resumed-job', 'status': 'queued'}
+
+    with patch.object(Server, 'enqueue', side_effect=fake_enqueue):
+        result = server.invoke('dispatch', {
+            'agent': 'agy', 'cwd': str(tmp_path), 'prompt': 'continue',
+            'caller': 'caller-a', 'resume_job_id': original,
+        })
+
+    assert result['job_id'] == 'resumed-job'
+    assert captured['resume_session'] == 'native-executor-42'
+    assert captured['caller'] == 'caller-a'
+    assert captured['agent'] == 'agy'
+
+
+def test_wake_uses_configured_caller_native_id_and_isolated_route(tmp_path):
+    state = tmp_path / 'jobs.sqlite'
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps({'callers': {
+        'caller-a': {'agent': 'agy', 'cwd': str(tmp_path), 'session_id': 'caller-native-7'},
+    }}), encoding='utf-8')
+    jobs = Jobs(state)
+    parent, _ = jobs.create({
+        'agent': 'agy', 'cwd': str(tmp_path), 'prompt': 'background',
+        'caller': 'caller-a', 'profile': {}, 'resume_session': 'executor-native',
+        'model': None, 'wake_route': {
+            'agent': 'agy', 'cwd': str(tmp_path), 'resume_session': 'caller-native-7',
+            'profile': {}, 'model': None,
+        },
+    })
+    jobs.finish(parent, 'completed', 'result text', 'complete')
+    server = Server(jobs, config, [tmp_path.resolve()])
+    captured = {}
+
+    def fake_enqueue(store, spec, wake_parent=None, retry_wake=False):
+        captured.update(spec)
+        captured['wake_parent'] = wake_parent
+        captured['retry_wake'] = retry_wake
+        return {'job_id': 'wake-job', 'status': 'queued'}
+
+    with patch.object(Server, 'enqueue', side_effect=fake_enqueue):
+        result = server.invoke('wake', {'caller': 'caller-a', 'job_id': parent})
+
+    assert result['job_id'] == 'wake-job'
+    assert captured['resume_session'] == 'caller-native-7'
+    assert captured['wake_parent'] == parent
+    assert 'result text' in captured['prompt']
+    with pytest.raises(AgentError, match='没有此任务'):
+        server.invoke('wake', {'caller': 'caller-b', 'job_id': parent})
+
+
+def test_cancel_and_failed_wake_retry_are_bounded_and_idempotent(tmp_path):
+    jobs = Jobs(tmp_path / 'jobs.sqlite')
+    parent, _ = jobs.create({
+        'agent': 'agy', 'cwd': str(tmp_path), 'prompt': 'background',
+        'caller': 'caller-a', 'profile': {}, 'resume_session': 'native', 'model': None,
+        'wake_route': {'agent': 'agy', 'cwd': str(tmp_path), 'resume_session': 'caller-native',
+                       'profile': {}, 'model': None},
+    })
+    cancelled = jobs.cancel(parent)
+    assert cancelled['cancel'] == 1
+    state, _ = jobs.claim(parent)
+    assert state == 'cancelled'
+    assert jobs.snapshot(parent)['status'] == 'cancelled'
+
+    wake_one, created = jobs.create({'agent': 'agy', 'cwd': str(tmp_path), 'prompt': 'wake',
+                                     'caller': 'caller-a', 'profile': {}, 'resume_session': 'caller-native'},
+                                    wake_parent=parent)
+    assert created
+    jobs.finish(wake_one, 'failed', '', 'fixture failure')
+    same, created = jobs.create({'agent': 'agy', 'cwd': str(tmp_path), 'prompt': 'wake',
+                                 'caller': 'caller-a', 'profile': {}, 'resume_session': 'caller-native'},
+                                wake_parent=parent)
+    assert same == wake_one and not created
+    retry, created = jobs.create({'agent': 'agy', 'cwd': str(tmp_path), 'prompt': 'wake',
+                                  'caller': 'caller-a', 'profile': {}, 'resume_session': 'caller-native'},
+                                 wake_parent=parent, retry_wake=True)
+    assert created and retry != wake_one
+    with pytest.raises(AgentError, match='没有这个已结束的任务'):
+        jobs.ack('caller-b', parent)

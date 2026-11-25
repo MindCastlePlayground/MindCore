@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from grok_session import GrokSession
@@ -9,6 +10,27 @@ from session_flow import SessionFlow
 
 
 class GrokSessionTests(unittest.TestCase):
+    def test_import_retries_transient_windows_rename_denial(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            rows = [SessionFlow.row('1', 'user', 'retry me')]
+            real_rename = Path.rename
+            attempts = 0
+
+            def flaky_rename(path, target):
+                nonlocal attempts
+                if '.tmp-' in path.name and attempts < 2:
+                    attempts += 1
+                    error = PermissionError('access denied')
+                    error.winerror = 5
+                    raise error
+                return real_rename(path, target)
+
+            with patch.object(Path, 'rename', new=flaky_rename):
+                sid, source = GrokSession.import_rows(home, home, rows, 'rename-retry', 'Grok history')
+            self.assertEqual(attempts, 2)
+            self.assertEqual(GrokSession.parse(*SessionFlow.read(source, 'grok'))[:2], (sid, rows))
+
     def test_native_checkpoint_is_portable_without_mindcore_metadata(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)

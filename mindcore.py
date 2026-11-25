@@ -816,7 +816,34 @@ class PortableMigration:
         return 0
 
     @staticmethod
-    def codex_return_suffix(raw, session, limit=None):
+    def codex_injection_context(event, payload):
+        kind = event.get('type')
+        if kind == 'world_state':
+            return isinstance(payload.get('state'), dict)
+        if kind == 'turn_context':
+            return str(payload.get('turn_id', '')).startswith('auto-compact-')
+        metadata = event.get('metadata') or {}
+        if kind != 'response_item' or metadata.get('client_authored') is not False or 'retained_source' in metadata:
+            return False
+        if payload.get('type') == 'additional_tools':
+            return payload.get('role') == 'developer'
+        if payload.get('type') != 'message':
+            return False
+        internal = payload.get('internal_chat_message_metadata_passthrough') or {}
+        if not str(internal.get('turn_id', '')).startswith('auto-compact-'):
+            return False
+        content, kinds = payload.get('content'), internal.get('content_item_kinds')
+        if not isinstance(content, list) or not isinstance(kinds, list) or not kinds or len(content) != len(kinds):
+            return False
+        if payload.get('role') == 'developer':
+            return all(item in ('model.base_instructions', 'host_skills.instructions',
+                                'permissions.instructions', 'collaboration_mode.instructions',
+                                'tools.deferred_namespaces') for item in kinds)
+        return payload.get('role') == 'user' and all(
+            item in ('agents_md.instructions', 'environments.environment_context') for item in kinds)
+
+    @classmethod
+    def codex_return_suffix(cls, raw, session, limit=None):
         rows = []
         for line in raw.split(b'\n'):
             if not line.strip():
@@ -825,6 +852,10 @@ class PortableMigration:
             payload = event.get('payload', {})
             if (event.get('type'), payload.get('type'), payload.get('thread_id')) == (
                     'event_msg', 'thread_settings_applied', session):
+                continue
+            # Newer app servers may initialize the model context on injection
+            # before persisting the supplied user/assistant messages.
+            if cls.codex_injection_context(event, payload):
                 continue
             content = payload.get('content')
             role = payload.get('role')
