@@ -823,7 +823,7 @@ class PortableMigration:
         if kind == 'turn_context':
             return str(payload.get('turn_id', '')).startswith('auto-compact-')
         metadata = event.get('metadata') or {}
-        if kind != 'response_item' or metadata.get('client_authored') is not False or 'retained_source' in metadata:
+        if kind != 'response_item' or metadata.get('client_authored') is True or 'retained_source' in metadata:
             return False
         if payload.get('type') == 'additional_tools':
             return payload.get('role') == 'developer'

@@ -38,6 +38,10 @@ class SnapshotCompatibilityTests(unittest.TestCase):
 
         self.assertEqual(PortableMigration.codex_return_suffix(encode(context + delta), session),
                          [('user', 'Added question'), ('assistant', 'Added answer')])
+        for event in context:
+            event.pop('metadata', None)
+        self.assertEqual(PortableMigration.codex_return_suffix(encode(context + delta), session),
+                         [('user', 'Added question'), ('assistant', 'Added answer')])
         conflict = message('user', 'Other question', ['agents_md.instructions'], {'client_authored': True})
         self.assertEqual(PortableMigration.codex_return_suffix(encode(context + [conflict] + delta), session, 1),
                          [('user', 'Other question')])

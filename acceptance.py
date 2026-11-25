@@ -215,7 +215,7 @@ class Runner:
                 if result and name in result:
                     evidence[name] = result[name]
             asserted = bool(result and result.get("assertions", {}).get(row["check"]))
-            apply_result(row, result, evidence, success=asserted)
+            apply_result(row, {"status": "PASS"} if asserted else result, evidence, success=asserted)
 
     def run(self):
         self.unit()

@@ -33,7 +33,7 @@ class GrokSessionTests(unittest.TestCase):
 
     def test_native_checkpoint_is_portable_without_mindcore_metadata(self):
         with tempfile.TemporaryDirectory() as temp:
-            home = Path(temp)
+            home = Path(temp).resolve()
             rows = [SessionFlow.row('1', 'user', '压缩前'),
                     SessionFlow.row('2', None, '保留摘要', 'compact'),
                     SessionFlow.row('3', 'user', '压缩后')]

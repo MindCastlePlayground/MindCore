@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent_runner import AgentError
+from agent_runner import AgentError, Runner
 from mindcore_mcp import Jobs, Server
 
 
@@ -130,7 +130,9 @@ def test_resume_dispatch_keeps_executor_and_native_session_id(tmp_path):
         captured.update(spec)
         return {'job_id': 'resumed-job', 'status': 'queued'}
 
-    with patch.object(Server, 'enqueue', side_effect=fake_enqueue):
+    with patch.object(Runner, 'executable', return_value=sys.executable), patch.object(
+        Server, 'enqueue', side_effect=fake_enqueue
+    ):
         result = server.invoke('dispatch', {
             'agent': 'agy', 'cwd': str(tmp_path), 'prompt': 'continue',
             'caller': 'caller-a', 'resume_job_id': original,
