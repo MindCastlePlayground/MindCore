@@ -5,11 +5,13 @@ import re
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from uuid import UUID
 
 from agy_session import AgySession
 from claude_chat_export import ClaudeChatExport
 from claude_session import ClaudeSession
+from gemini_session import GeminiSession
 from grok_session import GrokSession
 
 
@@ -17,7 +19,7 @@ class SessionFlow:
     FORMATS = {'claude-code': 'claude', 'claude-desktop': 'claude', 'claude-chat': 'claude-chat',
                'codex': 'codex', 'codex-desktop': 'codex',
                'opencode': 'opencode', 'opencode-desktop': 'opencode', 'dsh': 'dsh', 'dsh-desktop': 'dsh',
-               'kimi-code': 'kimi', 'kimi-desktop': 'kimi', 'agy': 'agy', 'grok': 'grok'}
+               'kimi-code': 'kimi', 'kimi-desktop': 'kimi', 'agy': 'agy', 'grok': 'grok', 'gemini-cli': 'gemini'}
     FORMAT = 'mindcore-session-v1'
     HANDOFF = 'mindcore-handoff-v1'
     OPENCODE_RETURN = 'mindcore.return.v1'
@@ -218,6 +220,8 @@ class SessionFlow:
 
     @classmethod
     def parse(cls, source_format, raw, native_hint=None, *, legacy=False, codex_version=CODEX_PROJECTION):
+        if source_format == 'gemini':
+            return GeminiSession.parse(raw)
         if source_format == 'agy':
             return AgySession.parse(raw, native_hint)
         if source_format == 'grok':
@@ -232,7 +236,8 @@ class SessionFlow:
             executable = shutil.which('zstd')
             if not executable:
                 raise ValueError('读取 DSH 压缩日志需要 PATH 上的 zstd')
-            result = subprocess.run([executable, '-d', '-c'], input=raw, capture_output=True, timeout=120)
+            result = subprocess.run([executable, '-d', '-c'], input=raw, capture_output=True, timeout=120,
+                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             if result.returncode:
                 raise ValueError('DSH Zstandard 日志解压失败')
             raw = result.stdout
@@ -328,7 +333,33 @@ class SessionFlow:
         if provider == 'claude-desktop' and source.suffix.lower() == '.json':
             source, _, _ = ClaudeSession.desktop_source(source, claude_home)
         raw, native_hint = cls.read(source, provider, native_hint)
-        return cls.capture_raw(raw, provider, output, native_hint)
+        assets = cls.claude_assets(source, provider, raw) if cls.FORMATS[provider] == 'claude' else {}
+        return cls.capture_raw(raw, provider, output, native_hint, assets)
+
+    @classmethod
+    def claude_assets(cls, source, provider, raw):
+        source = source.absolute()
+        workspace = source.parent
+        if workspace.parent.name != 'projects' or source.resolve() != source:
+            return {}
+        native = cls.projection(raw, provider)['native_session_id']
+        try:
+            sid = str(UUID(native))
+        except ValueError:
+            return {}
+        if source.name != f'{sid}.jsonl':
+            return {}
+        home = workspace.parent.parent
+        result = {}
+        for root in (workspace / sid, home / 'file-history' / sid):
+            if root.resolve() != root or not root.is_dir():
+                continue
+            for item in sorted(root.rglob('*')):
+                if not item.is_file() or item.resolve() != item:
+                    continue
+                data, _ = cls.read(item, provider)
+                result[item.relative_to(home).as_posix()] = data
+        return result
 
     @classmethod
     def read(cls, source, provider, native_hint=None):
@@ -355,7 +386,7 @@ class SessionFlow:
                 'invalid_lines': invalid, 'records': cls.portable_rows(source_format, records)}
 
     @classmethod
-    def capture_raw(cls, raw, provider, output, native_hint=None):
+    def capture_raw(cls, raw, provider, output, native_hint=None, owned_assets=None):
         source_format = cls.FORMATS[provider]
         if source_format == 'claude-chat':
             selected = ClaudeChatExport.select(raw, native_hint)
@@ -372,6 +403,14 @@ class SessionFlow:
             raw_path = raw_path.with_suffix('.zip')
         raw_path.write_bytes(raw)
         manifest.update(format=cls.FORMAT, raw_file=raw_path.name, raw_sha256=hashlib.sha256(raw).hexdigest())
+        if owned_assets:
+            manifest['owned_assets'] = []
+            for name, data in owned_assets.items():
+                target = output / 'assets' / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                manifest['owned_assets'].append({'path': name, 'sha256': hashlib.sha256(data).hexdigest(),
+                                                 'bytes': len(data)})
         cls.write(output / 'session.json', manifest)
         return manifest
 
@@ -386,6 +425,16 @@ class SessionFlow:
         if hashlib.sha256(raw).hexdigest() != snapshot['raw_sha256']:
             raise ValueError('原生历史 SHA-256 与快照不符')
         source_format = cls.FORMATS[snapshot['provider']]
+        assets = path.absolute().parent / 'assets'
+        for asset in snapshot.get('owned_assets', []):
+            relative = PurePosixPath(asset['path'])
+            asset_path = assets / relative
+            if (relative.is_absolute() or '..' in relative.parts or ':' in asset['path'] or '\\' in asset['path']
+                    or asset_path.resolve() != asset_path or not asset_path.is_file()):
+                raise ValueError(f"会话关联资产路径无效或缺失：{asset['path']}")
+            data = asset_path.read_bytes()
+            if len(data) != asset['bytes'] or hashlib.sha256(data).hexdigest() != asset['sha256']:
+                raise ValueError(f"会话关联资产校验失败：{asset['path']}")
         hint = snapshot['native_session_id'] if source_format in {'dsh', 'kimi', 'grok'} else None
         identity, records, opaque, bad = cls.parse(source_format, raw, hint)
         portable = cls.portable_rows(source_format, records)

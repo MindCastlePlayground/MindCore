@@ -238,7 +238,8 @@ class DshSession:
         frames = []
         for record in records:
             payload = (json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-            result = subprocess.run([zstd, "-q", "-c"], input=payload, capture_output=True, timeout=60)
+            result = subprocess.run([zstd, "-q", "-c"], input=payload, capture_output=True, timeout=60,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             if result.returncode:
                 raise ValueError("zstd failed to encode DSH session frame")
             frames.append(result.stdout)
@@ -246,7 +247,8 @@ class DshSession:
 
     @classmethod
     def _decode(cls, raw, zstd):
-        result = subprocess.run([zstd, "-d", "-c"], input=raw, capture_output=True, timeout=60)
+        result = subprocess.run([zstd, "-d", "-c"], input=raw, capture_output=True, timeout=60,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if result.returncode:
             raise ValueError("existing DSH session has invalid Zstandard frames")
         lines = [line for line in result.stdout.splitlines() if line.strip()]

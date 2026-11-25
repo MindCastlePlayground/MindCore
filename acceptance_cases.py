@@ -6,7 +6,7 @@ from itertools import permutations
 from test_transfer_matrix import SOURCE_ALIASES, STORAGE, TARGET_ALIASES
 
 
-CLIENTS = (*SOURCE_ALIASES, "claude-chat", "gemini-cli")
+CLIENTS = (*SOURCE_ALIASES, "claude-chat")
 DESKTOPS = tuple(alias for alias in CLIENTS if alias.endswith("-desktop")) + ("claude-chat",)
 DIRECTED = tuple(permutations(CLIENTS, 2))
 CLONES = tuple((alias, alias) for alias in TARGET_ALIASES)
@@ -32,7 +32,7 @@ DESKTOP = "desktop"
 # a runner remain visible in every report, even in a run with no regressions.
 DIRECTION = (
     Scenario("R01", "forward-native-id", "公开入口写入；在目标存储中读取同一 ID", RUNTIME, FORWARD),
-    Scenario("R01", "forward-repeat", "对同一来源重复调用，目标 ID 稳定，无重复导入"),
+    Scenario("R01", "forward-repeat", "对同一来源重复调用，目标 ID 稳定，无重复导入", RUNTIME, FORWARD),
     Scenario("R01", "source-use-by-native-id", "原生客户端可打开源 ID 及读取第一页和最早页", RUNTIME),
     Scenario("R02", "full-history-equivalence", "逐条比较对话结构和压缩事件，在目标原生界面沿正确分支检查完整历史", RUNTIME),
     Scenario("R03", "associated-state-equivalence", "复查会话的非对话数据、资产和私有字段，分别记录目标可使用与原端可恢复的范围"),
@@ -90,6 +90,8 @@ DIRECTION = (
     Scenario("R06", "credential-exclusion", "合成会话之外的凭证、全局账户和全局批准不进入投影、回执或可分享日志"),
 )
 
+OPENCODE_QUEUE_CHECK = Scenario("R04", "return-queued", "回迁增量只入队一次，绑定原 OpenCode ID，已落盘的历史保持原样", RUNTIME, RETURN)
+
 DESKTOP_DIRECTION = (
     Scenario("R08", "open-migrated-id", "从桌面列表或原生入口打开迁入 ID", DESKTOP),
     Scenario("R08", "paginate-and-checkpoint", "向前分页并查看摘要、边界及更正内容", DESKTOP),
@@ -104,15 +106,23 @@ UNIT = (
     (Scenario("R07", "codex-snapshot-v1", "旧版 Codex 快照沿用原投影并可提取增量"), "test_snapshot_compat.py::SnapshotCompatibilityTests::test_codex_pre_merge_snapshot_keeps_original_projection_and_supports_delta"),
     (Scenario("R07", "codex-current-return-context", "新版 Codex 写回时区分运行时上下文和真实的新消息"), "test_snapshot_compat.py::SnapshotCompatibilityTests::test_codex_return_accepts_runtime_context_but_detects_conflicting_text"),
     (Scenario("D08", "archive-opaque-and-tamper", "Codex 合成归档保留不透明和非文本事件并拒绝篡改"), "test_snapshot_compat.py::SnapshotCompatibilityTests::test_archive_keeps_opaque_and_non_text_events_and_rejects_tampering"),
+    (Scenario("D05", "claude-owned-assets", "Claude 源快照逐字节保留同会话子任务和文件历史，并拒绝篡改、缺失及越界路径"), "test_claude_owned_assets.py"),
     (Scenario("D02", "kimi-native-compaction", "Kimi 原生压缩点在源位置，续聊历史包含必要摘要"), "test_kimi_session.py::KimiCompactionImportTests::test_import_writes_native_checkpoint_at_source_position"),
     (Scenario("D02", "kimi-empty-compaction", "空摘要有边界且保留历史"), "test_kimi_session.py::KimiCompactionImportTests::test_empty_summary_marks_boundary_without_dropping_history"),
     (Scenario("R07", "kimi-legacy-compaction", "旧 Kimi 假消息修复后重复导入 ID 稳定"), "test_kimi_session.py::KimiCompactionImportTests::test_repeat_import_of_legacy_fake_bubble_gets_stable_repaired_id"),
     (Scenario("D02", "grok-native-compaction", "从原生 checkpoint 解析摘要，无需 MindCore 元数据"), "test_grok_session.py::GrokSessionTests::test_native_checkpoint_is_portable_without_mindcore_metadata"),
     (Scenario("D02", "grok-empty-compaction", "Grok 空摘要不丢弃原模型历史"), "test_grok_session.py::GrokSessionTests::test_empty_checkpoint_keeps_previous_model_history"),
     (Scenario("R06", "grok-windows-rename", "Grok 目录短时被 Windows 占用后原子提交，持久化正文一致"), "test_grok_session.py::GrokSessionTests::test_import_retries_transient_windows_rename_denial"),
+    (Scenario("R04", "grok-original-id-return", "Grok 保留原生事件和检查点，写回正文，重复回迁保持原 ID"), "test_grok_session.py::GrokSessionTests::test_return_rows_preserves_unknown_updates_and_checkpoints"),
+    (Scenario("R04", "grok-return-checkpoint", "Grok 将回迁压缩点写入原生检查点及模型历史"), "test_grok_session.py::GrokSessionTests::test_return_compaction_creates_native_checkpoint_and_resets_model_history"),
+    (Scenario("R04", "agy-original-id-return", "Antigravity 保留旧 SQLite 行、未知步骤和同一原 ID；已编辑的原会话拒绝写回"), "test_agy_session.py"),
+    (Scenario("R07", "gemini-json-and-jsonl", "Gemini 旧 JSON、新 JSONL、重排、改写、保存点和稳定导入 ID"), "test_gemini_session.py"),
+    (Scenario("R04", "gemini-original-id-return", "Gemini JSONL 原 ID 写回，保留旧字节和未知记录，重复回迁幂等"), "test_gemini_session.py::GeminiSessionTests::test_return_preserves_original_bytes_id_and_unknown_metadata"),
+    (Scenario("D02", "gemini-native-resume", "Gemini CLI 回环续聊在模型请求中保留一次压缩摘要，并按原 ID 保存新回答"), "test_gemini_native.py"),
+    (Scenario("R09", "gemini-native-mcp-reconnect", "Gemini ACP 任务经独立 MCP 进程收件、确认、按原执行方 ID 续接并唤起原调用方"), "test_gemini_native.py"),
     (Scenario("R09", "mcp-stdio-restart", "重启 stdio，查询已派发任务与断开后完成的回传，重复确认及错调用方拒绝"), "test_mcp_reconnect.py::test_stdio_restart_delivers_and_ack_is_idempotent"),
     (Scenario("R09", "mcp-stdio-dispatch-and-resume", "通过 stdio 派发，服务进程退出后 worker 完成并交付，再次派发复用同一 ID（替身 CLI）"), "test_mcp_reconnect.py::test_stdio_dispatch_outlives_client_and_resumes_native_id"),
-    (Scenario("R09", "mcp-routes", "stdio agents 列出 12 个注册路由"), "test_mcp_reconnect.py::test_runner_routes_include_all_native_aliases"),
+    (Scenario("R09", "mcp-routes", "stdio agents 列出全部 13 个注册路由"), "test_mcp_reconnect.py::test_runner_routes_include_all_native_aliases"),
     (Scenario("R09", "mcp-resume-dispatch", "断线后续接分派复用原执行方及会话 ID（替身运行时）"), "test_mcp_reconnect.py::test_resume_dispatch_keeps_executor_and_native_session_id"),
     (Scenario("R09", "mcp-wake-caller", "专属调用方路由与同一调用方 ID 唤起（替身运行时）"), "test_mcp_reconnect.py::test_wake_uses_configured_caller_native_id_and_isolated_route"),
     (Scenario("R09", "mcp-cancel-failure-retry", "取消、唤起失败、重试和重复执行终态保持（替身运行时）"), "test_mcp_reconnect.py::test_cancel_and_failed_wake_retry_are_bounded_and_idempotent"),
@@ -122,8 +132,6 @@ UNIT = (
 
 
 def direction_block(source, target, scenario, return_sources):
-    if "gemini-cli" in (source, target):
-        return "Gemini CLI 的源读取与目标写入适配尚未注册"
     if target == "claude-chat":
         return "Claude Desktop 个人 Chat 缺少原生导入"
     if scenario.requirement in {"R04", "R05", "D09"} and source not in return_sources:

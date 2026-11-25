@@ -12,19 +12,22 @@ def test_catalog_covers_all_routes_and_requirements():
     assert len(CLIENTS) == 14
     assert len(set(DIRECTED)) == 182
     assert set(DIRECTED) == set(permutations(CLIENTS, 2))
-    assert len(set(CLONES)) == 12
+    assert len(set(CLONES)) == len(TARGET_ALIASES) == 13
     assert len({row["id"] for row in rows}) == len(rows)
     assert {row["requirement"] for row in rows} == {
         *(f"R{index:02}" for index in range(1, 11)),
         *(f"D{index:02}" for index in range(1, 10)),
     }
     forward = [row for row in rows if row["check"] == "forward-native-id"]
-    assert sum(row["status"] == "NOT_RUN" for row in forward) == 156
-    assert sum(row["status"] == "BLOCKED" for row in forward) == 38
+    assert sum(row["status"] == "NOT_RUN" for row in forward) == 182
+    assert sum(row["status"] == "BLOCKED" for row in forward) == 13
     returning = [row for row in rows if row["check"] == "return-id-and-delta"]
-    assert sum(row["status"] != "BLOCKED" for row in returning) == len(RETURN_SOURCES) * 12
+    assert sum(row["status"] != "BLOCKED" for row in returning) == len(RETURN_SOURCES) * len(TARGET_ALIASES)
     assert all(row["status"] in ("NOT_RUN", "BLOCKED")
                for row in rows if row["automation"] in ("desktop", "authenticated"))
+    mcp = [row for row in rows if row["requirement"] == "R09" and row["scope"] == "client"]
+    assert len(mcp) == 2 * len(TARGET_ALIASES)
+    assert {row["source"] for row in mcp} == set(TARGET_ALIASES)
 
 
 def test_filters_and_pass_evidence():

@@ -40,6 +40,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - run: python -m pip install pytest==8.4.2
       - name: Install pinned runtime releases
         shell: pwsh
@@ -62,6 +65,11 @@ jobs:
             if (!$exe) { throw "Missing runtime: $binary" }
             $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           }
+          $gemini = Join-Path $toolsDir 'gemini'
+          npm install --ignore-scripts --no-audit --no-fund --prefix $gemini '@google/gemini-cli@0.71.1'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $entry = Join-Path $gemini 'node_modules/@google/gemini-cli/bundle/gemini.js'
+          "MINDCORE_GEMINI_ENTRYPOINT=$entry" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - run: python acceptance.py --profile native --output .mindcore/acceptance/native/matrix.json
       - uses: actions/upload-artifact@v4
         if: always()
@@ -71,6 +79,7 @@ jobs:
             .mindcore/acceptance/native/
             .mindcore/transfer-matrix/**/matrix.json
             .mindcore/transfer-matrix/**/transfer.json
+            .mindcore/transfer-matrix/**/repeat-transfer.json
             .mindcore/transfer-matrix/**/target-blocked.json
             .mindcore/transfer-matrix/**/return.json
             .mindcore/transfer-matrix/**/target.json

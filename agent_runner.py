@@ -20,6 +20,11 @@ class Runner:
         'agy': {'transport': 'acp', 'command': 'agy', 'args': ['acp', '--sandbox']},
         'grok': {'transport': 'acp', 'command': 'grok', 'args': ['--no-auto-update', 'agent', '--no-leader', 'stdio'],
                  'inherit_env': ['GROK_HOME', 'XAI_API_KEY']},
+        'gemini-cli': {'transport': 'acp', 'command': 'gemini', 'args': ['--acp'],
+                       'inherit_env': ['GEMINI_CLI_HOME', 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
+                                       'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GENAI_USE_GCA',
+                                       'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT',
+                                       'GOOGLE_CLOUD_LOCATION']},
         'dsh': {'transport': 'acp', 'command': 'dsh', 'args': ['--profile', 'acp'],
                 'inherit_env': ['DSH_HOME'], 'resume_method': 'session/resume'},
         'dsh-desktop': {'transport': 'acp', 'command': 'dsh', 'args': ['--profile', 'acp'],
@@ -94,6 +99,7 @@ class Runner:
             env.pop(name, None)
         return subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                                 encoding='utf-8', errors='strict', bufsize=1)
 
     @classmethod

@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 
 from acceptance_cases import (
     ACCOUNT, CLIENTS, CLONES, DESKTOP, DESKTOP_DIRECTION, DESKTOPS, DIRECTED, DIRECTION,
-    FORWARD, KIMI_DESKTOP_CHECK, RETURN, RUNTIME, UNIT, Scenario, direction_block,
+    FORWARD, KIMI_DESKTOP_CHECK, OPENCODE_QUEUE_CHECK, RETURN, RUNTIME, UNIT, Scenario, direction_block,
 )
 from mindcore import PortableMigration
 from opencode_session import OpenCodeSession
@@ -82,6 +82,8 @@ def catalog(source=None, target=None):
         scenarios = (*DIRECTION, *DESKTOP_DIRECTION) if b in DESKTOPS else DIRECTION
         if b == "kimi-desktop":
             scenarios = (*scenarios, KIMI_DESKTOP_CHECK)
+        if STORAGE.get(a) == "opencode":
+            scenarios = (*scenarios, OPENCODE_QUEUE_CHECK)
         rows.extend(case(scenario, a, b, direction_block(a, b, scenario, RETURN_SOURCES), scope=scope) for scenario in scenarios)
     return sorted(rows, key=lambda row: row["id"])
 
@@ -117,6 +119,7 @@ class Runner:
         try:
             completed = subprocess.run(command, cwd=ROOT, encoding="utf-8", errors="replace",
                                        capture_output=True, timeout=timeout,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                        env={**os.environ, "PYTHONIOENCODING": "utf-8"})
             log.write_text(completed.stdout + "\n" + completed.stderr, encoding="utf-8")
             self.suites[name] = {"status": "PASS" if completed.returncode == 0 else "FAIL",
@@ -158,6 +161,7 @@ class Runner:
                     self.versions[key] = "not found"
                     continue
                 probe = subprocess.run([str(executable), "--version"], cwd=ROOT, capture_output=True,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                        text=True, encoding="utf-8", errors="replace", timeout=15, check=True)
                 self.versions[key] = probe.stdout.strip()
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -186,7 +190,7 @@ class Runner:
             else:
                 result = report.get("boundaryAssertion")
             evidence = {"report": str(path) if path else self.suites["forward"]["log"]}
-            for name in ("nativeSessionId", "recordCount", "compactCount", "receipt", "transferLog", "log"):
+            for name in ("nativeSessionId", "recordCount", "compactCount", "receipt", "transferLog", "repeatLog", "log"):
                 if result and name in result:
                     evidence[name] = result[name]
             apply_result(row, result, evidence)
@@ -200,7 +204,8 @@ class Runner:
         if not rows:
             return
         path = self.output / "roundtrip.json"
-        command = [sys.executable, "test_roundtrip_matrix.py", "--output", str(path)]
+        command = [sys.executable, "test_roundtrip_matrix.py", "--output", str(path),
+                   "--workers", str(self.args.workers)]
         command.append("--all")
         for option in ("source", "target"):
             if value := getattr(self.args, option):

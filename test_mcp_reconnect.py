@@ -25,6 +25,7 @@ def run_rpc(state, root, calls, config=None):
     if config:
         command.extend(('--config', str(config)))
     completed = subprocess.run(command, input=wire, capture_output=True,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                timeout=15, encoding='utf-8', check=True)
     responses = [json.loads(line) for line in completed.stdout.splitlines()]
     assert [response['id'] for response in responses] == [request['id'] for request in requests]
@@ -107,9 +108,9 @@ def test_stdio_dispatch_outlives_client_and_resumes_native_id(tmp_path):
 def test_runner_routes_include_all_native_aliases(tmp_path):
     result, = run_rpc(tmp_path / 'jobs.sqlite', tmp_path, [('agents', {})])
     routes = payload(result)
-    assert len(routes) == 12
+    assert len(routes) == 13
     assert {route['agent'] for route in routes} == {
-        'agy', 'grok', 'dsh', 'dsh-desktop', 'kimi-code', 'kimi-desktop',
+        'agy', 'grok', 'gemini-cli', 'dsh', 'dsh-desktop', 'kimi-code', 'kimi-desktop',
         'opencode', 'opencode-desktop', 'codex', 'codex-desktop', 'claude-code', 'claude-desktop',
     }
 

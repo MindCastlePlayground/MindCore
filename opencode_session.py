@@ -80,6 +80,7 @@ class OpenCodeSession:
     def _run(cls, cli, env, args, cwd, missing=None):
         result = subprocess.run([cli, *map(str, args)], cwd=str(cwd), env=env,
                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                 timeout=120, check=False)
         if result.returncode:
             if missing and (result.stderr or result.stdout).strip() == f"Session not found: {missing}":
@@ -200,6 +201,7 @@ class OpenCodeSession:
         cmd = [cli, "serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"]
         with subprocess.Popen(cmd, env=env, cwd=project, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                               text=True, encoding="utf-8", errors="replace") as proc:
             try:
                 startup = Queue()

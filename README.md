@@ -28,7 +28,7 @@ python mindcore.py transfer --from codex --session $threadId --to claude-code --
 
 - **Claude Desktop 的个人 Chat 只能迁出。** 可将隐私导出中的 Chat 迁到 Claude Desktop 的 Code 模式或其他支持的目标。Anthropic 的个人 Chat 没有外部会话导入入口，个人隐私导出也没有重新导入入口。需要保留个人 Chat 原会话并往返迁移时，这一步无法完成。仓库因此以私有方式交付。[Claude 入门说明](https://support.claude.com/en/articles/8114491-get-started-with-claude) · [Claude 数据导出说明](https://support.claude.com/en/articles/9450526-export-your-claude-data)
 - **签名和加密思考随原会话保留。** Codex 和 Claude Code 回迁时保留源会话的原始加密或签名条目，并追加可迁移的正文和压缩信息。目标 Agent 无法复用其他提供方的签名，回迁时也无法从明文重建相应的加密内容。原生记录中已有的工具、图片引用等条目保存在原始归档内。独立附件、文件检查点、分支及目标新增非文本数据的完整往返未覆盖。每个方向的完整验收条件见[无损迁移与往返测试设计](LOSSLESS-ACCEPTANCE.md)。
-- **回迁原会话。** Claude Code、Claude Desktop Code、Codex、OpenCode 2.x、DSH v4 和 Kimi Code 可将增量写回原 ID。Antigravity CLI 和 Grok Build CLI 可双向迁移，目标端创建迁入会话。独立的 Gemini CLI 尚无会话适配器。
+- **回迁原会话。** Claude Code、Claude Desktop Code、Codex、DSH v4、Kimi Code、Antigravity CLI、Grok Build CLI 和 Gemini CLI JSONL 支持将新增正文及压缩记录写回原 ID。OpenCode 2.x 将回迁内容放入原会话的持久输入队列。
 - **实测范围。** Antigravity CLI 和 Grok Build CLI 已从迁入的长会话分别完成真实续聊，续聊前后的历史均可再迁入 Codex。隔离环境还验证了五种运行时的 MCP 断连后续接回传，以及 Codex 加密思考、加密压缩及 Claude 签名思考的原 ID 往返。OpenCode Desktop 2.3.0 已在界面中打开迁入会话并续聊，2.4.1 的自带运行时已用旧 ID 打开、续聊并迁出。新版桌面界面的完整验收和 Kimi 的真实推理仍待完成。测试覆盖和运行方式见 [验收用例](ACCEPTANCE.md)。
 
 ## 迁移 Claude Code 会话
@@ -82,6 +82,7 @@ python mindcore.py transfer --from opencode --source-file $exportJson --to codex
 | DSH CLI / Desktop | v4 会话 ID、JSONL 或 `session.v4.jsonl.zstd` | `dsh` / `dsh-desktop`，写入 `DSH_HOME` 的 v4 会话目录 |
 | Antigravity CLI (`agy`) | 会话 UUID 或 `conversations/<ID>.db` | `agy`，用 `agy --resume <ID>` 打开 |
 | Grok Build CLI | 会话 UUID、`updates.jsonl` 或 MindCore 备份的 `native.zip` | `grok`，用 `grok --resume <ID>` 打开 |
+| Gemini CLI | 会话 UUID、旧版 JSON 或新版 JSONL | `gemini-cli`，使用支持 JSONL 的版本，在项目目录用 `gemini --resume <ID>` 打开 |
 
 ```powershell
 python mindcore.py transfer --from claude-desktop --session $localSessionId --to codex --backup-dir .mindcore\backups
@@ -108,6 +109,8 @@ python mindcore.py transfer --from claude-code --session $claudeId --to opencode
 
 Antigravity CLI 默认使用 `~/.gemini/antigravity-cli`。使用 `agy --app-data-dir <名称>` 的命名配置时，把对应的 `~/.gemini/<名称>` 作为迁移的源或目标目录。Grok Build 默认使用 `~/.grok`，也接受 `GROK_HOME`。Grok 的原生压缩摘要可能存于会话目录下的 `compaction_checkpoints`。提供原目录中的 `updates.jsonl` 可以一起读取和备份这些检查点。[Antigravity CLI 恢复会话](https://antigravity.google/docs/cli/commands/resume) · [Grok Build 会话文档](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/17-sessions.md)
 
+Gemini CLI 的源目录和目标目录默认为 `~/.gemini`。设置 `GEMINI_CLI_HOME` 时，使用该目录下的 `.gemini`。从独立日志或缺少项目索引的旧目录读取时，传入 `--project` 指定工作区。压缩摘要和空压缩点保存为 Gemini 历史记录，以便重开后仍可读且可进入模型上下文。旧版完整 JSON 可迁出。需要回迁时，先用新版 Gemini CLI 打开旧会话，生成 JSONL 后再启动迁移。[Gemini CLI 会话管理](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/session-management.md)
+
 ```powershell
 python mindcore.py transfer --from agy --session $agyId --to grok --backup-dir .mindcore\backups
 python mindcore.py transfer --from grok --session $grokId --to codex --backup-dir .mindcore\backups
@@ -117,13 +120,15 @@ python mindcore.py transfer --from grok --session $grokId --to codex --backup-di
 
 ## 把续聊内容迁回原会话
 
-从 Claude Code、Claude Desktop 的 Code 会话、Codex、OpenCode 2.x、DSH v4 或 Kimi Code 迁出后，记下 `transfer` 输出的“本次操作记录”目录。关闭原会话和目标会话后，用该目录把新增正文和压缩段回迁到原会话。
+从 Claude Code、Claude Desktop 的 Code 会话、Codex、OpenCode 2.x、DSH v4、Kimi Code、Antigravity CLI、Grok Build CLI 或 Gemini CLI JSONL 迁出后，记下 `transfer` 输出的“本次操作记录”目录。关闭原会话和目标会话后，用该目录把新增正文和压缩段回迁到原会话。
 
 ```powershell
 python mindcore.py return --migration $transferDir --backup-dir .mindcore\backups
 ```
 
 程序会读取目标会话，核对迁出时的历史前缀，然后把新增部分写回原会话。按会话 ID 迁出时，程序会记住原日志位置或数据目录。从独立 Claude、DSH 或 Kimi Code 日志副本迁出时，用 `--original-file <原会话日志>` 后回迁。DSH 使用原生 `session.v4.jsonl.zstd`，Kimi Code 使用原会话的 `agents/main/wire.jsonl`。Codex 数据目录变更后可用 `--codex-home` 指定。
+
+Antigravity 按原 ID 写回 `conversations/<ID>.db`。Grok 需使用新版 MindCore 生成的源快照，以同时核对 `updates.jsonl`、会话摘要、模型历史及压缩检查点。一般的 Claude Code 会话快照也会保留本地的同会话子任务和文件历史；`session_flow.py verify` 会校验关联文件的原字节。
 
 Codex 回迁按原有顺序写入用户、助手和 compact 摘要，保留原线程日志中的加密记录。原线程尚未继续写入时，可用同一份迁移记录再次回迁，只追加目标端新增的内容。使用原模型提供方和模型配置运行 `codex resume <原线程ID>`，Codex 会把可加载的原加密条目和回迁内容带入下一次请求。当前 Codex 界面不会为这些回迁内容生成独立历史气泡。
 
@@ -180,6 +185,6 @@ args = ["C:/work/MindCore/mindcore_mcp.py", "--state", "C:/work/MindCore/.mindco
 
 `callers` 的每条唤起路由可加 `model`，指定调用方继续时使用的模型。省略时使用该 Agent 的默认模型选择。该设置独立于后台任务的模型。CLI 和 Desktop 共享本地会话存储时，唤起会通过对应运行时续接原生 ID。Claude Desktop 使用 Code 会话。
 
-`agents` 列出启动方式。DSH 使用自带的 ACP profile，在 Windows 标准安装下可以直接调用 Desktop 附带的运行时。启动和续接使用同一个 `DSH_HOME`。
+`agents` 列出启动方式。DSH 使用自带的 ACP profile，在 Windows 标准安装下可以直接调用 Desktop 附带的运行时。启动和续接使用同一个 `DSH_HOME`。Gemini CLI 使用 `gemini --acp`，启动和续接使用同一个 `GEMINI_CLI_HOME` 与项目目录。
 
 配置文件的 `agents` 可指定某个 Agent 的 `command`、`args`、`transport`、`env` 或 `inherit_env`。ACP 配置还接受 `mcp_servers`，可在新建或恢复的会话中挂载所需的 MCP 服务。状态库保存在本机，其中包含后台任务提示词和回复。

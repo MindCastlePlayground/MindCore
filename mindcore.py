@@ -18,6 +18,7 @@ from agy_session import AgySession
 from claude_session import ClaudeSession
 from dsh_session import DshSession
 from grok_session import GrokSession
+from gemini_session import GeminiSession
 from kimi_session import KimiSession
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
@@ -53,6 +54,7 @@ class Codex:
         self.process = subprocess.Popen(
             [self.cli, 'app-server', '--listen', 'stdio://'], env=self.env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             text=True, encoding='utf-8', errors='strict', bufsize=1,
         )
         self.reader = threading.Thread(target=self.read_stdout, daemon=True)
@@ -413,7 +415,7 @@ class Migration:
             command = [codex.cli, 'migrate-rollouts', '--thread', thread, '--json']
             for name, flags, expected in (('inspect', [], 'eligible'), ('apply', ['--apply'], 'migrated')):
                 process = subprocess.run(command + flags, env=codex.env, capture_output=True,
-                                         timeout=args.timeout)
+                                         timeout=args.timeout, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 report = json.loads(process.stdout.decode('utf-8'))
                 Archive.json(backup / f'{name}.json', report)
                 outcomes = {row['thread_id']: row['status'] for row in report['outcomes']}
@@ -450,14 +452,17 @@ class Migration:
 
 class PortableMigration:
     TARGETS = ('claude-code', 'claude-desktop', 'codex', 'codex-desktop', 'opencode', 'opencode-desktop',
-               'kimi-code', 'kimi-desktop', 'dsh', 'dsh-desktop', 'agy', 'grok')
-    RETURN_ADAPTERS = {'dsh': DshSession, 'kimi': KimiSession}
-    FILE_ADAPTERS = {**RETURN_ADAPTERS, 'agy': AgySession, 'grok': GrokSession}
+               'kimi-code', 'kimi-desktop', 'dsh', 'dsh-desktop', 'agy', 'grok', 'gemini-cli')
+    RETURN_ADAPTERS = {'dsh': DshSession, 'kimi': KimiSession, 'agy': AgySession, 'grok': GrokSession,
+                       'gemini': GeminiSession}
+    FILE_ADAPTERS = RETURN_ADAPTERS
     SESSION_HOMES = {'dsh': ('DSH_HOME', '.dsh'), 'kimi': ('KIMI_CODE_HOME', '.kimi-code'),
                      'agy': ('AGY_HOME', '.gemini/antigravity-cli'), 'grok': ('GROK_HOME', '.grok')}
 
     @classmethod
     def session_home(cls, kind, override):
+        if kind == 'gemini':
+            return (override or Path(os.environ.get('GEMINI_CLI_HOME') or Path.home()) / '.gemini').resolve()
         variable, folder = cls.SESSION_HOMES[kind]
         return (override or Path(os.environ.get(variable, Path.home() / folder))).resolve()
 
@@ -615,6 +620,8 @@ class PortableMigration:
         else:
             if kind == 'codex':
                 path, _, _ = cls.codex_source(home, session, timeout)
+            elif kind == 'gemini' and not initial:
+                path, _, _ = GeminiSession.source(home, session)
             else:
                 path = Path(receipt['export' if kind == 'opencode' else 'path'])
             raw, hint = SessionFlow.read(path, provider)
@@ -651,9 +658,13 @@ class PortableMigration:
                     or source.resolve().parent.parent == claude_home / 'projects'):
                 locator['originalFile'] = str(source.resolve())
         if kind in cls.RETURN_ADAPTERS:
-            root = cls.session_home(kind, args.source_home) / 'sessions'
+            folder = {'agy': 'conversations', 'gemini': 'tmp'}.get(kind, 'sessions')
+            source_home = cls.session_home(kind, args.source_home)
+            root = source_home / folder
             if not args.source_file or source.resolve().is_relative_to(root):
                 locator['originalFile'] = str(source.resolve())
+            if kind == 'gemini' and not args.source_file:
+                locator['originalGeminiHome'] = str(source_home)
         try:
             prefix = cls.target_history(receipt, locator, args.timeout, initial=True)[:locator['rowCount']]
             keys = ('kind', 'role', 'text')
@@ -679,6 +690,8 @@ class PortableMigration:
         if cls.history_digest(records[:length]) != locator['prefixSha256']:
             raise ValueError('目标会话的起始历史与迁出时不一致，回迁已停止')
         original_file = locator.get('originalFile') or locator.get('originalClaudeFile')
+        if not args.original_file and locator.get('originalGeminiHome'):
+            original_file, _, _ = GeminiSession.source(Path(locator['originalGeminiHome']), source['native_session_id'])
         if not args.original_file and original_file:
             args.original_file = Path(original_file)
         if not args.codex_home and locator.get('originalCodexHome'):
@@ -698,7 +711,7 @@ class PortableMigration:
         source = SessionFlow.verify(args.original)
         provider = SessionFlow.FORMATS[source['provider']]
         if provider not in ('codex', 'claude', 'opencode') and provider not in cls.RETURN_ADAPTERS:
-            raise ValueError('回迁原会话支持 Codex、Claude Code、OpenCode 2.x、DSH v4 和 Kimi Code')
+            raise ValueError('回迁原会话支持 Codex、Claude Code、OpenCode 2.x、DSH v4、Kimi Code、Antigravity、Grok 和 Gemini CLI JSONL')
         if source['invalid_lines']:
             raise ValueError('来源存在无法解析的记录，请检查快照')
         if args.migration:

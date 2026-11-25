@@ -2,6 +2,7 @@ import json
 import os
 import sqlite3
 import tempfile
+from collections import Counter
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -169,6 +170,129 @@ class AgySession:
             raise ValueError('未解析出 Antigravity 会话正文')
         # Step payloads and generation metadata may carry provider-private data.
         return native, records, 0, invalid
+
+    @classmethod
+    def return_rows(cls, path: Path, original: bytes, session: str, rows: list, backup: Path) -> Path:
+        """Append portable steps to an existing Antigravity trajectory transactionally."""
+        path, backup = Path(path), Path(backup)
+        session = str(UUID(session))
+        if path.name != f"{session}.db" or path.parent.name != "conversations" or path.is_symlink():
+            raise ValueError("Antigravity conversation path and ID do not match")
+        path = path.resolve(strict=True)
+        if not backup.is_dir():
+            raise ValueError("backup must be an existing operation directory")
+        if not isinstance(original, bytes) or not isinstance(rows, list) or not rows:
+            raise TypeError("original must be bytes and rows must be a non-empty list")
+        native, prior, _, invalid = cls.parse(original, session)
+        if native != session or invalid:
+            raise ValueError("Antigravity original snapshot is invalid or has a different conversation ID")
+        normalized = []
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict) or row.get("kind") not in {"message", "compact"}:
+                raise ValueError(f"invalid portable row at index {index}")
+            role, text = row.get("role"), row.get("text")
+            if not isinstance(text, str):
+                raise ValueError(f"portable row text at index {index} must be a string")
+            if row["kind"] == "message" and role not in {"user", "assistant"}:
+                raise ValueError(f"invalid portable role at index {index}")
+            if row["kind"] == "compact" and role is not None:
+                raise ValueError(f"compact row at index {index} must have null role")
+            normalized.append({"id": str(row.get("id", index)), "kind": row["kind"], "role": role, "text": text})
+
+        backup_path = backup / "original-antigravity.db"
+        if backup_path.exists():
+            if backup_path.read_bytes() != original:
+                raise ValueError("backup contains different original Antigravity database bytes")
+        else:
+            with backup_path.open("xb") as stream:
+                stream.write(original)
+                stream.flush()
+                os.fsync(stream.fileno())
+
+        current_snapshot = cls.snapshot(path)
+        if current_snapshot != original:
+            if not cls._same_database_prefix(original, current_snapshot):
+                raise ValueError("Antigravity original history or metadata changed since snapshot")
+            current_native, current_rows, _, current_invalid = cls.parse(current_snapshot, session)
+            suffix = current_rows[len(prior):] if current_native == session else []
+            simplify = lambda sequence: [(r["kind"], r["role"], r["text"]) for r in sequence]
+            with closing(sqlite3.connect(":memory:")) as original_db:
+                original_db.deserialize(original)
+                max_old = original_db.execute("SELECT COALESCE(MAX(idx), -1) FROM steps").fetchone()[0]
+            with closing(cls.connect_read(path)) as current_db:
+                added_steps = current_db.execute("SELECT idx FROM steps WHERE idx > ? ORDER BY idx", (max_old,)).fetchall()
+            if (not current_invalid and len(added_steps) == len(normalized)
+                    and simplify(suffix) == simplify(normalized)):
+                return path
+            raise ValueError("Antigravity conversation changed since snapshot; refusing to append")
+
+        now = datetime.now(timezone.utc)
+        stamp = cls.timestamp(now)
+        with closing(sqlite3.connect(path, timeout=10)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            # Recheck after taking SQLite's writer lock to avoid appending to a concurrent edit.
+            if cls.snapshot(path) != original:
+                raise ValueError("Antigravity conversation changed before append")
+            trajectory, current_session = db.execute(
+                "SELECT trajectory_id, cascade_id FROM trajectory_meta"
+            ).fetchone()
+            if current_session != session:
+                raise ValueError("Antigravity trajectory ID changed after snapshot")
+            start = db.execute("SELECT COALESCE(MAX(idx), -1) + 1 FROM steps").fetchone()[0]
+            db.executemany(
+                "INSERT INTO steps(idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)",
+                (cls.step(start + i, row, session, trajectory, stamp) for i, row in enumerate(normalized)),
+            )
+        returned = cls.parse(cls.snapshot(path), session)
+        simplify = lambda sequence: [(r["kind"], r["role"], r["text"]) for r in sequence]
+        if simplify(returned[1][-len(normalized):]) != simplify(normalized):
+            raise ValueError("Antigravity returned history did not match requested rows")
+        return path
+
+    @classmethod
+    def _same_database_prefix(cls, original, current):
+        """Allow only appended steps; reject edits to prior steps, metadata, or schema."""
+        try:
+            with closing(sqlite3.connect(":memory:")) as old_db, closing(sqlite3.connect(":memory:")) as new_db:
+                old_db.deserialize(original)
+                new_db.deserialize(current)
+                old_schema = old_db.execute(
+                    "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' "
+                    "ORDER BY type, name"
+                ).fetchall()
+                new_schema = new_db.execute(
+                    "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' "
+                    "ORDER BY type, name"
+                ).fetchall()
+                if old_schema != new_schema:
+                    return False
+                old_tables = [row[0] for row in old_db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                )]
+                new_tables = [row[0] for row in new_db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                )]
+                if set(old_tables) != set(new_tables) or "steps" not in old_tables:
+                    return False
+                for table in old_tables:
+                    escaped = table.replace('"', '""')
+                    old_columns = [row[1] for row in old_db.execute(f'PRAGMA table_info("{escaped}")')]
+                    new_columns = [row[1] for row in new_db.execute(f'PRAGMA table_info("{escaped}")')]
+                    if old_columns != new_columns:
+                        return False
+                    if table == "steps":
+                        old_rows = old_db.execute('SELECT * FROM "steps" ORDER BY idx').fetchall()
+                        new_rows = new_db.execute('SELECT * FROM "steps" ORDER BY idx').fetchall()
+                        if new_rows[:len(old_rows)] != old_rows:
+                            return False
+                    else:
+                        old_rows = old_db.execute(f'SELECT * FROM "{escaped}"').fetchall()
+                        new_rows = new_db.execute(f'SELECT * FROM "{escaped}"').fetchall()
+                        if Counter(old_rows) != Counter(new_rows):
+                            return False
+                return True
+        except sqlite3.Error:
+            return False
 
     @classmethod
     def text(cls, payload, outer, inner):

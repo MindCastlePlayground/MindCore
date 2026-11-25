@@ -3,25 +3,26 @@
 import argparse
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from itertools import product
 from pathlib import Path
 from shutil import copytree
 
 from claude_session import ClaudeSession
-from dsh_session import DshSession
-from kimi_session import KimiSession
-from mindcore import PortableMigration
+from mindcore import Codex, PortableMigration
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
 from test_transfer_matrix import (
     ARTIFACT_ROOT, OPEN_CODE_MODEL, ROOT, STORAGE, canonical, fixture_rows, safe_env,
-    run_cli, seed_sources, source_options, target_raw,
+    run_cli, seed_codex, seed_sources, source_options, target_raw,
 )
 
 
-CANONICAL = ("claude-code", "codex", "opencode", "dsh", "kimi-code", "agy", "grok")
-RETURNABLE = CANONICAL[:5]
+CANONICAL = ("claude-code", "codex", "opencode", "dsh", "kimi-code", "agy", "grok", "gemini-cli")
+RETURNABLE = tuple(alias for alias in CANONICAL if SessionFlow.FORMATS[alias] in {
+    "claude", "codex", "opencode", *PortableMigration.RETURN_ADAPTERS,
+})
 DELTA = [
     {"id": "b-user", "kind": "message", "role": "user", "text": "合成目标续聊：更新交接号 R-8001。"},
     {"id": "b-assistant", "kind": "message", "role": "assistant", "text": "已记录交接号 R-8001。"},
@@ -44,7 +45,7 @@ def original(alias, home, session, project, cli, timeout):
         return path.read_bytes(), None
     if alias == "opencode":
         return OpenCodeSession.export_session(home, project, session, cli).encode("utf-8"), None
-    adapter = {"claude-code": ClaudeSession, "dsh": DshSession, "kimi-code": KimiSession}[alias]
+    adapter = ClaudeSession if alias == "claude-code" else PortableMigration.FILE_ADAPTERS[SessionFlow.FORMATS[alias]]
     path, _, _ = adapter.source(home, session)
     return SessionFlow.read(path, alias)
 
@@ -65,6 +66,43 @@ def run_return(migration, root, project, timeout):
     if result["returncode"]:
         raise RuntimeError(f"return failed; {log}\n{result['stderr'][-700:]}")
     return result, log
+
+
+def append_target(alias, target_home, target_receipt, target_id, project, target_before, backup, timeout):
+    if alias == "codex":
+        items = [{"type": "message", "role": row["role"], "content": [{
+            "type": "input_text" if row["role"] == "user" else "output_text", "text": row["text"],
+        }]} for row in DELTA]
+        with Codex(target_home, timeout) as codex:
+            codex.read(target_id)
+            codex.call("thread/resume", {"threadId": target_id, "excludeTurns": True})
+            codex.call("thread/inject_items", {"threadId": target_id, "items": items})
+        return
+    target_file = Path(target_receipt["path"])
+    if alias == "claude-code":
+        tip = ClaudeSession.tip(target_before, target_id)
+        with target_file.open("ab") as stream:
+            stream.write(ClaudeSession.encode(ClaudeSession.entries(DELTA, target_id, project, tip)))
+        return
+    backup.mkdir(parents=True)
+    adapter = PortableMigration.RETURN_ADAPTERS[SessionFlow.FORMATS[alias]]
+    adapter.return_rows(target_file, target_before, target_id, DELTA, backup)
+
+
+def verify_opencode_queue(home, session, before, cli, project, timeout):
+    env = OpenCodeSession._environment(home)
+    with OpenCodeSession._server(str(cli), env, project, timeout) as server:
+        inbox = OpenCodeSession._request(server, timeout, f"/api/session/{session}/inbox")
+        current = OpenCodeSession._request(server, timeout, f"/api/experimental/session/{session}/export?sanitize=false")
+    if current["info"]["id"] != session or current["messages"] != json.loads(before)["messages"]:
+        raise ValueError("OpenCode original ID or settled history changed on enqueue")
+    if len(inbox) != 1 or inbox[0]["type"] != "synthetic":
+        raise ValueError("OpenCode did not persist exactly one synthetic input")
+    payload = inbox[0].get("payload", inbox[0])
+    if (payload["metadata"].get("source") != SessionFlow.OPENCODE_RETURN or
+            [tuple(row) for row in payload["metadata"]["rows"]] != canonical(DELTA)):
+        raise ValueError("OpenCode persisted unexpected queued history")
+    return inbox[0]["id"]
 
 
 def run_case(a, b, item, root, home, session, project, cli, rows, timeout):
@@ -103,15 +141,9 @@ def run_case(a, b, item, root, home, session, project, cli, rows, timeout):
         raise ValueError("no-delta return did not report the no-op or changed session history")
     item["assertions"]["no-target-delta"] = True
 
-    # Claude's appendable JSONL stores genuine native-shaped user/assistant
-    # rows. OpenCode's original queue is deferred until a subsequent turn.
-    # Keep these fixture gaps visible instead of substituting a handoff prompt.
-    if b != "claude-code" or a == "opencode":
+    if b == "opencode" or b not in RETURNABLE:
         return
-    target_file = Path(target_receipt["path"])
-    tip = ClaudeSession.tip(target_file.read_bytes(), target_id)
-    with target_file.open("ab") as stream:
-        stream.write(ClaudeSession.encode(ClaudeSession.entries(DELTA, target_id, project, tip)))
+    append_target(b, target_home, target_receipt, target_id, project, target_before[0], root / "target-before", timeout)
     target_with_delta = read_target()
     if read_rows(b, *target_with_delta, target_id) != canonical(rows + DELTA):
         raise ValueError("B native append did not produce the expected delta")
@@ -120,16 +152,24 @@ def run_case(a, b, item, root, home, session, project, cli, rows, timeout):
     back_path, back = receipt(root / "return" / "operations", "return")
     item["reverse"]["receipt"] = str(back_path)
     item["returnedSessionId"] = back.get("sessionId") or back.get("threadId")
+    if item["returnedSessionId"] != session:
+        raise ValueError("return receipt did not identify the original session")
     after = read_origin()
-    if item["returnedSessionId"] != session or read_rows(a, *after, session) != canonical(rows + DELTA):
-        raise ValueError("original ID or history differs after appending target delta")
-    if a in {"codex", "claude-code"} and not after[0].startswith(baseline[0]):
-        raise ValueError("original native prefix was rewritten")
-    item["assertions"]["return-id-and-delta"] = True
+    if a == "opencode":
+        queue_id = verify_opencode_queue(home, session, baseline[0], cli, project, timeout)
+        item["assertions"]["return-queued"] = True
+    else:
+        if read_rows(a, *after, session) != canonical(rows + DELTA):
+            raise ValueError("original history differs after appending target delta")
+        if a in {"codex", "claude-code", "dsh", "kimi-code", "gemini-cli"} and not after[0].startswith(baseline[0]):
+            raise ValueError("original native prefix was rewritten")
+        item["assertions"]["return-id-and-delta"] = True
     _, log = run_return(receipt_path.parent, root / "repeat", project, timeout)
     item["reverse"]["repeat"] = str(log)
     if read_origin() != after:
         raise ValueError("repeated return changed original history")
+    if a == "opencode" and verify_opencode_queue(home, session, baseline[0], cli, project, timeout) != queue_id:
+        raise ValueError("repeated return replaced the original queued input")
     item["assertions"]["return-replay"] = True
     if read_target() != target_with_delta:
         raise ValueError("return changed target history")
@@ -142,10 +182,11 @@ def main():
     parser.add_argument("--source", choices=CANONICAL)
     parser.add_argument("--target", choices=CANONICAL)
     parser.add_argument("--timeout", type=int, default=60)
+    parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    if args.timeout < 1:
-        parser.error("timeout must be positive")
+    if args.timeout < 1 or args.workers < 1:
+        parser.error("timeout and workers must be positive")
     if args.all or args.source or args.target:
         pairs = list(product((args.source,) if args.source else CANONICAL,
                              (args.target,) if args.target else CANONICAL))
@@ -158,27 +199,32 @@ def main():
     rows = fixture_rows()
     cli = Path(OpenCodeSession.executable(None, desktop=True)).resolve(strict=True)
     homes, ids, _, _, _ = seed_sources(root, project, rows, cli)
-    results = []
-    # Codex indexes absolute rollout paths. Run its sole mutating pair after
-    # every read-only probe of the isolated origin rather than copying its DB.
-    pairs.sort(key=lambda pair: pair == ("codex", "claude-code"))
-    for a, b in pairs:
+    def exercise(pair):
+        a, b = pair
         item = {"source": a, "target": b, "assertions": {}, "status": "PASS"}
         if a not in RETURNABLE:
             item.update(status="BLOCKED", reason="original-ID return is unavailable for this source")
         else:
             # The append cases mutate A. Give each case an independent origin
             # and preserve the exact baseline in the shared seeded fixtures.
-            home = homes[STORAGE[a]]
-            if b == "claude-code" and a not in {"opencode", "codex"}:
-                home = root / f"{a}__{b}" / "origin"
-                copytree(homes[STORAGE[a]], home)
+            case = root / f"{a}__{b}"
             try:
-                run_case(a, b, item, root / f"{a}__{b}", home, ids[a], project, cli, rows, args.timeout)
+                home, session = homes[STORAGE[a]], ids[a]
+                if b in RETURNABLE and b != "opencode":
+                    if a == "codex":
+                        # The app server indexes absolute rollout paths, so seed a new home per pair.
+                        home, session = seed_codex(case / "origin", project, homes["claude"], ids["claude-code"])
+                    else:
+                        home = case / "origin"
+                        copytree(homes[STORAGE[a]], home)
+                run_case(a, b, item, case, home, session, project, cli, rows, args.timeout)
             except Exception as error:
                 item.update(status="FAIL", error=f"{type(error).__name__}: {error}")
-        results.append(item)
         print(f"{item['status']} {a} -> {b}: {', '.join(item['assertions'])}", flush=True)
+        return item
+
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        results = list(pool.map(exercise, pairs))
     out = args.output or (root / "roundtrip.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"schema": "mindcore.roundtrip.v1", "results": results},
