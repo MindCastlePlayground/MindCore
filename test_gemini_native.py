@@ -111,9 +111,11 @@ def check_mcp_reconnect(root, project, node, entrypoint, env, origin, reply):
         status = {"job_id": job, "wait_seconds": 10}
         for _ in range(6):
             result = rpc("status", status)
-            if result["status"] not in {"queued", "running"} or result["permission"]:
+            if result["status"] not in {"queued", "running"} or result.get("permission_request"):
                 break
-        assert result["status"] == "completed", (result["status"], result["message"], bool(result["permission"]))
+        assert result["status"] == "completed", (
+            result["status"], result["message"], bool(result.get("permission_request")),
+        )
         assert result["reply"].strip() == reply
         return result
 
