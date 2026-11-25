@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -277,7 +278,16 @@ def verify_case(case, run_root, homes, source_ids, source_archives, expected_row
     target_home.mkdir(parents=True, exist_ok=True)
     codex_home = case_root / "codex-home"
     backup = case_root / "operations"
-    args = source_options(source_alias, homes[source_key(source_alias)], source_ids[source_alias], project, opencode_cli)
+    source_home = homes[source_key(source_alias)]
+    # OpenCode export uses a mutable SQLite/native store. Parallel matrix
+    # cases must not share the seeded source DB: a per-case copy preserves the
+    # same native ID and bytes while preventing competing export readers from
+    # observing each other's transient state.
+    if source_alias in {"opencode", "opencode-desktop"}:
+        isolated_source = case_root / "source-home"
+        shutil.copytree(source_home, isolated_source)
+        source_home = isolated_source
+    args = source_options(source_alias, source_home, source_ids[source_alias], project, opencode_cli)
     command = [sys.executable, str(ROOT / "mindcore.py"), "transfer", *args,
                "--to", target_alias, "--target-home", str(target_home),
                "--codex-home", str(codex_home), "--backup-dir", str(backup), "--timeout", str(timeout)]
