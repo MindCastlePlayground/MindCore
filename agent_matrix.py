@@ -20,8 +20,9 @@ FILE_ONLY = {'trae-ide': 'vscode-chat-export.chat.json',
 READ_ONLY = {'grok-ide': 'cursor-composer-id-in-state.vscdb',
              'grok-app': 'grok-app-sidebar-id', 'grok-agents': 'agent-host-session-id',
              **dict.fromkeys(FILE_ONLY)}
-PROFILE_TARGETS = ('agy-desktop', 'void', 'zcode')
-ID_CONDITIONS = {**READ_ONLY, 'void': 'void-thread-id-in-state.vscdb',
+OFFLINE_TARGETS = ('void', 'zcode', 'workbuddy')
+PROFILE_TARGETS = ('agy-desktop', *OFFLINE_TARGETS)
+ID_CONDITIONS = {**READ_ONLY, 'void': 'void-thread-id-in-state.vscdb', 'workbuddy': 'project-jsonl-uuid',
                  'zcode': 'zcode-session-id-in-db.sqlite', 'aider': 'aider-file-path-handle'}
 DESKTOP_RUNTIME = {'codex-desktop': 'codex', 'claude-desktop': 'claude-code',
                    'dsh-desktop': 'dsh', 'kimi-desktop': 'kimi-code',
@@ -83,8 +84,8 @@ def matrix(source=None, target=None, *, local=False):
                 'source_by_file': bool(source_storage),
                 'source_file_condition': FILE_ONLY.get(src),
                 'source_id_condition': ID_CONDITIONS.get(src),
-                'return_condition': 'explicit-offline-source-home' if src in ('void', 'zcode') and returning else None,
-                'target_condition': 'explicit-offline-target-home' if dst in ('void', 'zcode') else None,
+                'return_condition': 'explicit-offline-source-home' if src in OFFLINE_TARGETS and returning else None,
+                'target_condition': 'explicit-offline-target-home' if dst in OFFLINE_TARGETS else None,
                 'source_read_only': src in READ_ONLY,
                 'compact_before': compact_options(src) if relation != 'unverified' else [],
                 'compact_after': compact_options(dst) if relation != 'unverified' else [],
@@ -94,11 +95,15 @@ def matrix(source=None, target=None, *, local=False):
                                         if dst == 'workbuddy' else None),
                 'native_resume_by_id': bool(runnable and not aider_target),
                 'resume_model_condition': ('opencode-go-only' if aider_target else
+                                           'explicit-enabled-model-id' if dst == 'workbuddy' else
                                            'explicit-matching-provider-model' if dst == 'zcode' else None),
                 'source_installation': clients[src], 'target_installation': clients[dst],
                 'desktop_visible': 'unverified',
+                'desktop_registration': ('workbuddy-index:same-project-owned-session'
+                                         if dst == 'workbuddy' else None),
                 'caller_integration': 'requires-plugin-or-mcp',
                 'resume_condition': ('history-file-only' if dst == 'aider' else
+                    'isolated-workbuddy-bundled-runtime-no-tools' if dst == 'workbuddy' else
                     'isolated-zcode-profile-plan-mode' if dst == 'zcode' else
                     'running-app-trusted-project-sidebar-id' if dst == 'grok-app' else
                     Runner.DEFAULTS.get(dst, {}).get('resume_method', 'session/load')
@@ -126,6 +131,7 @@ def render(rows):
                      '需绑定' if row['live'] else '否', '是' if row['dialogue'] else '否',
                      (row['transport'] + '（仅 OpenCode Go）'
                       if row.get('resume_model_condition') == 'opencode-go-only' else
+                      'workbuddy（独立配置，无工具）' if row['target'] == 'workbuddy' else
                       'zcode（独立配置，指定模型）' if row['target'] == 'zcode' else row['transport'])))
 
     def width(value):

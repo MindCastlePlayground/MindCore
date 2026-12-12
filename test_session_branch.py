@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -6,6 +7,7 @@ from types import SimpleNamespace
 
 from claude_session import ClaudeSession
 from session_branch import branch
+from workbuddy_history import WorkBuddyHistory
 
 
 class SessionBranchTests(unittest.TestCase):
@@ -76,6 +78,45 @@ class SessionBranchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "allow-projection"):
                 branch(args, source, [{"kind": "message", "role": "user", "text": "x"}], run, project)
             self.assertFalse((root / "branch-home").exists())
+
+    def test_workbuddy_branch_writes_an_independent_uuid_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            project = root / "project"
+            project.mkdir()
+            original_home = root / ".workbuddy"
+            original_id, original_path = WorkBuddyHistory.import_rows(
+                original_home, project, [
+                    {"id": "u1", "kind": "message", "role": "user", "text": "source question"},
+                    {"id": "a1", "kind": "message", "role": "assistant", "text": "source answer"},
+                ], "workbuddy-source", "Synthetic source")
+            raw, _, _ = WorkBuddyHistory.source(original_home, original_id)
+            snapshot_path = root / "source.json"
+            snapshot_path.write_text("{}", encoding="utf-8")
+            raw_path = snapshot_path.with_name("native.jsonl")
+            raw_path.write_bytes(raw)
+            source = {"provider": "workbuddy", "native_session_id": original_id,
+                      "raw_file": raw_path.name,
+                      "raw_sha256": hashlib.sha256(raw).hexdigest(),
+                      "invalid_lines": 0,
+                      "records": WorkBuddyHistory.parse(raw, original_id)[1]}
+            branch_home = root / "branch-home"
+            run = root / "run"
+            run.mkdir()
+            args = SimpleNamespace(original=snapshot_path, original_file=None, migration=None,
+                                   branch_home=branch_home, branch_model=None, allow_projection=True)
+            added = [{"id": "u2", "kind": "message", "role": "user", "text": "branch question"},
+                     {"id": "a2", "kind": "message", "role": "assistant", "text": "branch answer"}]
+            receipt = branch(args, source, added, run, project)
+            branch_id = receipt["sessionId"]
+            branch_path = Path(receipt["path"])
+            self.assertNotEqual(branch_id, original_id)
+            self.assertEqual(branch_path, WorkBuddyHistory.path(branch_home, branch_id))
+            branch_rows = WorkBuddyHistory.parse(branch_path.read_bytes(), branch_id)[1]
+            self.assertEqual([(row["kind"], row["role"], row["text"]) for row in branch_rows],
+                             [(row["kind"], row["role"], row["text"])
+                              for row in source["records"] + added])
+            self.assertEqual(original_path.read_bytes(), raw)
 
 
 if __name__ == "__main__":

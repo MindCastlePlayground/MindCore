@@ -54,6 +54,10 @@ def source_bytes(alias, home, session, project, cli, timeout):
         from zcode_history import ZCodeHistory
         raw, _, _ = ZCodeHistory.source(home, session)
         return raw, None
+    if alias == "workbuddy":
+        from workbuddy_history import WorkBuddyHistory
+        raw, _, _ = WorkBuddyHistory.source(home, session)
+        return raw, None
     if alias == "codex":
         path, _, _ = PortableMigration.codex_source(home, session, timeout)
         return path.read_bytes(), None

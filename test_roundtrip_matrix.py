@@ -50,6 +50,10 @@ def original(alias, home, session, project, cli, timeout):
         from zcode_history import ZCodeHistory
         raw, _, _ = ZCodeHistory.source(home, session)
         return raw, None
+    if alias == "workbuddy":
+        from workbuddy_history import WorkBuddyHistory
+        raw, _, _ = WorkBuddyHistory.source(home, session)
+        return raw, None
     if alias == "codex":
         path, _, _ = PortableMigration.codex_source(home, session, timeout)
         return path.read_bytes(), None
@@ -213,7 +217,7 @@ def run_case(a, b, item, root, home, session, project, cli, rows, timeout):
     else:
         if read_rows(a, *after, session) != canonical(rows + DELTA):
             raise ValueError("original history differs after appending target delta")
-        if a in {"codex", "claude-code", "dsh", "kimi-code", "gemini-cli", "aider"} and not after[0].startswith(baseline[0]):
+        if a in {"codex", "claude-code", "dsh", "kimi-code", "gemini-cli", "aider", "workbuddy"} and not after[0].startswith(baseline[0]):
             raise ValueError("original native prefix was rewritten")
         item["assertions"]["return-id-and-delta"] = True
     _, log = run_return(receipt_path.parent, root / "repeat", project, timeout)

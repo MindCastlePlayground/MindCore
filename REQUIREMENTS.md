@@ -302,15 +302,16 @@ Codex 主控会话
 | ZCode 3.14.5 | 按原生 ID 读取单会话。独立配置支持迁入、回原 ID 和投影到新分支。内置 0.16.9 用完整历史和仅摘要两种输入完成真实续聊与重复回迁 | 默认库及旧版精简结构只读。桌面要求至少 3.15.1，主窗口未能打开。其他托管 Agent 另验 |
 | TRAE IDE 3.5.28 | 本机国际版仅核实了继承的 VS Code Chat 导出结构。手动选择 `*.chat.json` 迁出，按原字节摘要识别 | 无原生会话 ID。不可推定[国内版 Markdown 导出](https://developer.volcengine.com/articles/7622875956130414634)、国际版 Agent 和 SOLO 互通 |
 | Gemini App | 从 [Takeout 的 Gemini Apps 活动](https://support.google.com/gemini/answer/16920332)中按聊天链接末段 ID 筛选，限定受支持的 JSON 格式 | 只读迁出。会话标识仅用于本地筛选，不能在 Gemini CLI 续接同一原生 ID |
-| TRAE SOLO、WorkBuddy、Grok Bot | 本机已登记，尚未验证可定位、导出并恢复单个会话的接口 | 以下按各自的产品能力保留缺口 |
+| WorkBuddy 5.4.4 | 按 UUID 或单会话 JSONL 读出。独立配置支持写入、回原 ID、另存新会话和随包运行时续聊 | 日常配置只读。独立配置冷启动未自动收录 JSONL，`workbuddy-index` 可显式沿用同项目参考会话的账号登记。已验索引写入，登录后的侧栏显示待验 |
+| TRAE SOLO、Grok Bot | 本机可识别，缺少已验证的单会话读取与恢复路径 | SOLO 以 TRAE 内的模式计入，不代表安装了另一个程序 |
 
-**本机 24 个入口共有 576 个有向组合，含同端复制。** 16 个入口在满足配置条件时可双向读写，对应 256 个方向。其中 224 个可直接追加，32 个进入 OpenCode 原会话队列。另有 3 个按 ID 读取的来源和 2 个文件来源，只读迁出至这 16 个目标，共 80 个方向。其余 240 个组合至少缺少一端的适配器。后台支持 15 个入口，其中 14 个按原生 ID 续接，Aider 按文件续接。实际模型、桌面可见性和回调的证据分别记录。
+**本机 24 个入口共有 576 个有向组合，含同端复制。** 17 个入口在满足配置条件时可双向读写，对应 289 个方向。其中 255 个可直接追加，34 个进入 OpenCode 原会话队列。另有 3 个按 ID 读取的来源和 2 个文件来源，只读迁出至这 17 个目标，共 85 个方向。其余 202 个组合至少缺少一端的适配器。后台支持 16 个入口，其中 15 个按原生 ID 续接，Aider 按文件续接。实际模型、桌面可见性和回调的证据分别记录。
 
 **剩余接口的判定依据**
 
-- TRAE SOLO 要求能证明会话归属与顺序的本机导出样本。现有 `*.chat.json` 文件缺少 SOLO 私有字段。
+- [TRAE 国内版变更记录](https://docs.trae.cn/ide_changelog)列出 SOLO 多任务面板的导出入口。要接入本机国际版，仍需能证明会话归属与顺序的本机导出样本。现有 `*.chat.json` 文件缺少 SOLO 私有字段。
 - [WorkBuddy 开放接口](https://open.workbuddy.cn/docs/openapi)需单独的 OAuth 授权，按消息标识分页。要验证指定会话完整性和投递对象，须有授权的测试会话。
-- [Grok Bot](https://docs.grok.com/grok-bot/overview) 有独立云端环境。[MCP](https://docs.grok.com/grok-bot/mcp) 可接工具，尚未验证指定会话的迁入和恢复。
+- [Grok Bot](https://docs.grok.com/grok-bot/overview) 有独立云端环境。[MCP](https://docs.grok.com/grok-bot/mcp) 可接工具。[推理钩子](https://docs.grok.com/grok-bot/inference-hooks)中的 `session_id` 由同一 Bot 下多个聊天和成员共用，不能作为续聊或投递某条聊天的地址。
 - Gemini App 有 [Takeout 导出](https://support.google.com/gemini/answer/16920332)和[聊天归档导入](https://support.google.com/gemini/answer/16868299)。支持[两种活动记录格式](README.md#gemini-takeout)。保存选中会话的活动原文后按时间重排可读内容。合成活动迁出与接手端续聊已验，真实导出完整性、回原 ID 和桌面导入均待验。
 
 **市场清单的规划口径如下。**
@@ -371,7 +372,7 @@ Codex 主控会话
 | Devin、Kiro、Junie、TraeCode、WorkBuddy Code、Qoder、Qwen Code、Kilo、Vibe | 第 6.3 节所列 ACP、服务或命令候选 | CLI 可恢复与 ACP 可恢复分别查，未声明时不启用该模式 | 待验 | 按各自协议取事件或进程结果，保留宿主、项目和版本 |
 | ZCode | 隔离配置中以 `plan` 模式新建，按指定的 `provider/model` 核对默认选择 | 核对原项目、已绑定的模型和返回 ID | 未接入 | 以同 ID 的完成事件和最终回答为准。主窗口显示待验 |
 | Hermes、OpenClaw | 分别核对原生命令、ACP、网关 | 以各自原生标识和运行位置定位 | 待验 | 绑定对应服务与会话，外部消息渠道保持独立 |
-| WorkBuddy 办公 | [官方助手消息接口](https://open.workbuddy.cn/en/docs/openapi)可触发任务，未证明会新建独立会话 | 消息 ID 仅供增量查询 | 未证明可选定窗口 | 需区分发送权限和读取权限，未启用 OAuth |
+| WorkBuddy 办公 | 随包运行时在独立目录按指定模型新建纯文本任务 | `--resume` 绑定原生 UUID，核对项目、模型和本次增量 | 未接入 | 测过收件和确认。[助手消息接口](https://open.workbuddy.cn/en/docs/openapi)的消息 ID 仅供增量查询，未启用 OAuth |
 | Grok Bot | 未确认接收接口 | 未确认 | 未确认 | 能作为主控调用工具时，仅开放已证实的发起能力 |
 
 例如 Kimi CLI 请 Codex 桌面审查代码，若选“后台新建并在桌面可见”，要核对新线程和桌面项目。若选“直接发给已开的对话”，则须由指定线程接收并回答。Codex 主动反过来请 Kimi 工作是另一条方向。任一方向都要再验主控是否收到结果，以及是异步继续还是本轮等待返回。
@@ -437,7 +438,7 @@ Codex 主控会话
 
 | 事项 | 现有依据 | 还缺什么 |
 | --- | --- | --- |
-| 历史迁移 | [本机验收记录](ACCEPTANCE.md#local-20261213)覆盖 289 个兼容读写组合、85 个只读方向及 144 个原会话回迁存储组合，包含未安装的 Gemini CLI 格式。OpenCode 2.4.2 已验证同 ID 下一轮消费队列 | 三个缺少单会话接口的桌面、五种只读来源的写回以及各客户端的独立验证 |
+| 历史迁移 | [本机验收记录](ACCEPTANCE.md#local-20261213)覆盖 324 个兼容读写组合、90 个只读方向及 169 个原会话回迁存储组合，包含未安装的 Gemini CLI 格式。OpenCode 2.4.2 已验证同 ID 下一轮消费队列 | 两个缺少已验证单会话接口的桌面入口、五种只读来源的写回以及各客户端的独立验证 |
 | 压缩与私有字段 | 已实现源端、接收端压缩及显式 Go 计费。验证了超窗分块、原始前缀保留和重复回迁 | 加密字段换 ID 后能否继续使用，逐客户端核验 |
 | 后台委派 | [CLI 与 MCP](mindcore_mcp.py)共用任务、父子关系、收件与授权。可生成 Codex、Claude 插件包和 DSH 技能 | 宿主安装、反向发起、即时桌面回调须分别验证 |
 | 直接对话 | 已合入 [Bridge](bridge/cli.py)，可绑定单端或双端。本机 Codex 官方应用工具已验证同一迁入线程收发 | 原 Bridge 的 Codex 管道探测失败。旧版验收记录只说明当时版本的表现 |

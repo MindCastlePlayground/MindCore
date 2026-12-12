@@ -34,6 +34,10 @@ class ReadonlyMatrixTests(unittest.TestCase):
         from zcode_history import ZCodeHistory
         self.verify_all("zcode", ZCodeHistory)
 
+    def test_workbuddy_source_to_every_target(self):
+        from workbuddy_history import WorkBuddyHistory
+        self.verify_all("workbuddy", WorkBuddyHistory)
+
     def test_grok_app_source_to_every_target(self):
         from grok_app import GrokAppHistory
         self.verify_all("grok-app", GrokAppHistory)
@@ -82,6 +86,10 @@ class ReadonlyMatrixTests(unittest.TestCase):
                 from test_zcode_history import build_fixture
                 home, session = root / ".zcode", "synthetic-session"
                 database = build_fixture(home)
+            elif provider == "workbuddy":
+                from test_workbuddy_history import build_workbuddy_fixture
+                home = root / ".workbuddy"
+                session, database = build_workbuddy_fixture(home, project)
             elif provider == "void":
                 from test_void_history import build_void_fixture
                 database = root / "Void" / "User" / "globalStorage" / "state.vscdb"
@@ -116,6 +124,13 @@ class ReadonlyMatrixTests(unittest.TestCase):
                 self.assertEqual(source_title, "Fixture title" if provider == "zcode" else "Fixture app")
                 if provider == "zcode":
                     self.assertEqual(source_project.as_posix(), "C:/synthetic/project")
+                self.assertEqual(canonical(expected), [
+                    ("message", "user", "Synthetic question"),
+                    ("message", "assistant", "Synthetic answer"),
+                ])
+            elif provider == "workbuddy":
+                self.assertEqual(source_project, project)
+                self.assertIsNone(source_title)
                 self.assertEqual(canonical(expected), [
                     ("message", "user", "Synthetic question"),
                     ("message", "assistant", "Synthetic answer"),
@@ -162,7 +177,7 @@ class ReadonlyMatrixTests(unittest.TestCase):
                     receipt_path = receipts[0]
                     receipt = json.loads(receipt_path.read_bytes())
                     self.assertEqual(receipt.get("provider"), target)
-                    if provider == "void":
+                    if provider in {"void", "workbuddy"}:
                         self.assertEqual(Path(receipt["returnPoint"]["originalFile"]), database.resolve())
                     else:
                         self.assertNotIn("returnPoint", receipt)

@@ -26,20 +26,21 @@ def test_fixed_cycle():
         forecast({**sample, 'total': float('inf')}, now)
 
 
-def test_void_console_uses_only_configured_profile(tmp_path):
+@pytest.mark.parametrize('target', ['void', 'workbuddy'])
+def test_offline_console_uses_only_configured_profile(tmp_path, target):
     jobs = Jobs(tmp_path / 'jobs.db')
     profile = tmp_path / 'isolated-profile'
-    data = dict(source='dsh', target='void', compact='none', session='demo', **{'target-home': 'untrusted'})
-    with patch('agent_matrix.inventory', return_value={'dsh': {}, 'void': {}}):
+    data = dict(source='dsh', target=target, compact='none', session='demo', **{'target-home': 'untrusted'})
+    with patch('agent_matrix.inventory', return_value={'dsh': {}, target: {}}):
         view = Console(jobs, tmp_path, tmp_path / 'backup')
         with pytest.raises(ValueError):
             view.command('transfer', data)
-        assert not next(r for r in view.routes if r['source']=='void' and r['target']=='dsh')['return_mode']
-        view = Console(jobs, tmp_path, tmp_path / 'backup', profile)
+        assert not next(r for r in view.routes if r['source']==target and r['target']=='dsh')['return_mode']
+        view = Console(jobs, tmp_path, tmp_path / 'backup', **{target + '_home': profile})
         cmd = view.command('transfer', data)[0]
         assert cmd[cmd.index('--target-home')+1] == str(profile.resolve())
         assert 'untrusted' not in cmd
-        cmd = view.command('transfer', dict(data, source='void', target='dsh'))[0]
+        cmd = view.command('transfer', dict(data, source=target, target='dsh'))[0]
         assert cmd[cmd.index('--source-home')+1] == str(profile.resolve())
 
 

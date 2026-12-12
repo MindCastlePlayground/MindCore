@@ -38,7 +38,7 @@ def cli(action, *args):
 def turn(args, project, home, text, session=None):
     profile = Runner.profile(args.agent, Runner.DEFAULTS[args.agent])
     kind = SessionFlow.FORMATS[args.agent]
-    if home is not None and kind != 'zcode':
+    if home is not None and kind not in ('zcode', 'workbuddy'):
         if kind == 'opencode':
             env = {k: v for k, v in OpenCodeSession._environment(home).items()
                    if k.startswith('XDG_') or k in {'OPENCODE_CONFIG_DIR', 'OPENCODE_DB', 'OPENCODE_DATA_DIR'}}
@@ -107,7 +107,11 @@ def test(args, folder):
     subprocess.run(['git', 'init', '-q', str(project)], check=True)
     home = folder / 'target' if (args.isolate or args.transfer and not args.registered_target
                                  or (args.model or '').startswith('opencode-go/')) else None
-    if args.agent == 'zcode':
+    if args.agent == 'workbuddy':
+        if not args.model or not args.registered_target or args.isolate or args.model.startswith('opencode-go/'):
+            raise ValueError('WorkBuddy needs --registered-target, MINDCORE_WORKBUDDY_HOME and a configured --model. For Go use test_workbuddy_replay.py.')
+        home = Path(Runner.profile('workbuddy', Runner.DEFAULTS['workbuddy'])['home'])
+    elif args.agent == 'zcode':
         if not args.model or not args.registered_target or args.isolate or args.model.startswith('opencode-go/'):
             raise ValueError('ZCode needs --registered-target, MINDCORE_ZCODE_HOME and a configured --model provider/model. For Go use test_zcode_replay.py.')
         home = Path(Runner.profile('zcode', Runner.DEFAULTS['zcode'])['home'])

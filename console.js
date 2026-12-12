@@ -54,10 +54,14 @@ function preview() {
     $('ability').textContent='写入 Void 需要独立配置。启动中控台时用 --void-home 指定该目录。'
   else if(b==='zcode'&&!state.zcodeProfile)
     $('ability').textContent='写入 ZCode 需要独立配置。启动中控台时用 --zcode-home 指定该目录。'
+  else if(b==='workbuddy'&&!state.workbuddyProfile)
+    $('ability').textContent='写入 WorkBuddy 需要独立配置。启动中控台时用 --workbuddy-home 指定该目录。'
   else if(allowed){
     const offline=[state.voidProfile&&[a,b].includes('void')&&'Void',
+      state.workbuddyProfile&&[a,b].includes('workbuddy')&&'WorkBuddy',
       state.zcodeProfile&&[a,b].includes('zcode')&&'ZCode'].filter(Boolean)
     if(offline.length)$('ability').textContent+='。请先关闭使用独立配置的 '+offline.join(' 和 ')+' 窗口。'
+    if(b==='workbuddy')$('ability').textContent+='随包运行时可按 ID 续聊，桌面列表显示待验证。'
     if(b==='zcode')$('ability').textContent+='指定模型后使用 high 推理级别，留空可稍后在客户端选模型。'
     if(takeout)$('ability').textContent+=(offline.length?'':'。')+'只保存指定聊天的活动。导出记录可能遗漏或截短回复。'
     else if(fileOnly)$('ability').textContent+= (offline.length?'':'。')+'仅支持 VS Code Chat 格式，TRAE Agent 和 SOLO 的历史尚未验证。'
@@ -71,10 +75,10 @@ function preview() {
   $('billing').hidden=m==='none'
   tf['compact-provider'].disabled=tf['compact-model'].disabled=m==='none'
   const payer=m==='before'?a:b
-  tf['compact-model'].required=m!=='none'&&(go||payer==='zcode')
-  tf['compact-model'].placeholder=go?'填写 Go 模型 ID':payer==='zcode'?'配置中的 provider/model':'沿用原生默认'
+  tf['compact-model'].required=m!=='none'&&(go||payer==='zcode'||payer==='workbuddy')
+  tf['compact-model'].placeholder=go?'填写 Go 模型 ID':payer==='zcode'?'配置中的 provider/model':payer==='workbuddy'?'独立配置中的模型 ID':'沿用原生默认'
   const missing=m!=='none'&&allowed&&(!route['compact_'+m].includes(tf['compact-provider'].value)
-    ||(!go&&payer==='zcode'&&!state.zcodeProfile))
+    ||(!go&&payer==='zcode'&&!state.zcodeProfile)||(!go&&payer==='workbuddy'&&!state.workbuddyProfile))
   $('budgetHint').textContent=m==='none'?'不调用摘要模型。超过下方窗口预算时停止写入。':
     (m==='before'?'先在来源端生成摘要。':'接收后先暂存，再分块摘要。完整历史不会塞进新会话。')+
     (missing?'此端暂无原生压缩接口，请另选推理渠道。':go?'正文将发给 OpenCode Go，消耗 Go 额度。':'使用 '+payer+' 的原生账号计费。')
@@ -87,7 +91,7 @@ function renderMatrix() {
     r.target,r.source_file_condition&&r.relation!=='unverified'?(r.source==='gemini-app'?'Takeout 及聊天 ID':'仅导出文件'):relation[r.relation],r.return_mode==='append'?'追加':r.return_mode?'排队':'—',r.new?'支持':'—',
     r.native_resume_by_id?'按 ID':r.resume?'按文件':'—',r.live?'需绑定':'—',
     r.resume_model_condition==='opencode-go-only'?'Aider · 仅 Go':
-    r.target==='zcode'?'ZCode · 独立配置与指定模型':r.transport]))
+    r.target==='zcode'?'ZCode · 独立配置与指定模型':r.target==='workbuddy'?'WorkBuddy · 随包运行时与独立配置':r.transport]))
 }
 function renderJobs() {
   const tasks=state.jobs, filter=$('filter').value.trim().toLowerCase()

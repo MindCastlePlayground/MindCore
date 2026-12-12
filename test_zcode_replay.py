@@ -89,8 +89,9 @@ class Gateway(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
+            completion_id = "chatcmpl-" + secrets.token_hex(12)
             for delta, finish in [({"role": "assistant", "content": reply}, None), ({}, "stop")]:
-                event = {"id": "chatcmpl-zcode-test", "object": "chat.completion.chunk",
+                event = {"id": completion_id, "object": "chat.completion.chunk",
                          "created": int(time.time()), "model": state.model,
                          "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
                 self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
@@ -110,22 +111,22 @@ def _event_values(line):
     return value.get("sessionId"), value.get("response")
 
 
-def dispatch_pair(root, project, home, gateway, marker):
+def dispatch_pair(root, project, home, gateway, marker, *, agent="zcode"):
     from mindcore_mcp import Jobs, Server
 
     config = root / "settings.json"
-    config.write_text(json.dumps({"agents": {"zcode": {"home": str(home)}}}), encoding="utf-8")
+    config.write_text(json.dumps({"agents": {agent: {"home": str(home)}}}), encoding="utf-8")
     jobs = Jobs(root / "jobs.sqlite")
     server = Server(jobs, config, [project])
-    caller = "zcode-test"
+    caller = agent + "-test"
 
     def send(history, prompt, **params):
         gateway.expected = [*history, ("user", prompt)]
         gateway.called = gateway.failed = gateway.rejected = False
         gateway.reply = None
-        job_id = server.dispatch(dict(agent="zcode", prompt=prompt, cwd=str(project),
+        job_id = server.dispatch(dict(agent=agent, prompt=prompt, cwd=str(project),
                                       caller=caller, **params))["job_id"]
-        print("Waiting for ZCode", params["mode"], job_id, flush=True)
+        print("Waiting for", agent, params["mode"], job_id, flush=True)
         until = time.monotonic() + 240
         while time.monotonic() < until:
             item = jobs.snapshot(job_id)
@@ -141,12 +142,12 @@ def dispatch_pair(root, project, home, gateway, marker):
         return item
 
     prompt = PROMPT.format(marker=marker) + " Reply only OK."
-    first = send([], prompt, mode="new", model="mindcore/" + gateway.model)
+    first = send([], prompt, mode="new", model=("mindcore/" if agent == "zcode" else "") + gateway.model)
     assert first["reply"].strip().rstrip(".").lower() == "ok"
     second = send([("user", prompt), ("assistant", first["reply"])], QUESTION,
                   mode="resume", resume_job_id=first["job_id"])
     assert second["session_id"] == first["session_id"] and second["reply"] == marker
-    print("PASS ZCode background new, resume, inbox and ack", flush=True)
+    print("PASS", agent, "background new, resume, inbox and ack", flush=True)
 
 
 def run(*, model="kimi-k3", summary_only=False, dispatch=False):

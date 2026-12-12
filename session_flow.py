@@ -23,7 +23,7 @@ class SessionFlow:
                'opencode': 'opencode', 'opencode-desktop': 'opencode', 'dsh': 'dsh', 'dsh-desktop': 'dsh',
                'kimi-code': 'kimi', 'kimi-desktop': 'kimi', 'agy': 'agy', 'grok': 'grok', 'gemini-cli': 'gemini',
                'agy-desktop': 'agy', 'grok-ide': 'cursor', 'void': 'void', 'aider': 'aider',
-               'zcode': 'zcode', 'grok-app': 'grok-app', 'trae-ide': 'trae-export',
+               'zcode': 'zcode', 'grok-app': 'grok-app', 'trae-ide': 'trae-export', 'workbuddy': 'workbuddy',
                'grok-agents': 'grok-agents', 'gemini-app': 'gemini-takeout'}
     FORMAT = 'mindcore-session-v1'
     HANDOFF = 'mindcore-handoff-v1'
@@ -233,6 +233,9 @@ class SessionFlow:
         if source_format == 'void':
             from void_history import VoidHistory
             return VoidHistory.parse(raw, native_hint)
+        if source_format == 'workbuddy':
+            from workbuddy_history import WorkBuddyHistory
+            return WorkBuddyHistory.parse(raw, native_hint)
         if source_format == 'zcode':
             from zcode_history import ZCodeHistory
             return ZCodeHistory.parse(raw, native_hint)

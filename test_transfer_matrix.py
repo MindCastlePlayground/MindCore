@@ -42,13 +42,13 @@ ARTIFACT_ROOT = ROOT / ".mindcore" / "transfer-matrix"
 SOURCE_ALIASES = (
     "claude-code", "claude-desktop", "codex", "codex-desktop",
     "opencode", "opencode-desktop", "dsh", "dsh-desktop",
-    "kimi-code", "kimi-desktop", "agy", "agy-desktop", "grok", "gemini-cli", "aider", "void", "zcode",
+    "kimi-code", "kimi-desktop", "agy", "agy-desktop", "grok", "gemini-cli", "aider", "void", "zcode", "workbuddy",
 )
 TARGET_ALIASES = (
     "claude-code", "claude-desktop", "codex", "codex-desktop",
     "opencode", "opencode-desktop", "kimi-code", "kimi-desktop",
     "dsh", "dsh-desktop", "agy", "grok", "gemini-cli",
-    "agy-desktop", "aider", "void", "zcode",
+    "agy-desktop", "aider", "void", "zcode", "workbuddy",
 )
 STORAGE = {
     "claude-code": "claude", "claude-desktop": "claude",
@@ -57,7 +57,7 @@ STORAGE = {
     "dsh": "dsh", "dsh-desktop": "dsh",
     "kimi-code": "kimi", "kimi-desktop": "kimi",
     "agy": "agy", "agy-desktop": "agy-desktop", "grok": "grok", "gemini-cli": "gemini",
-    "aider": "aider", "void": "void", "zcode": "zcode",
+    "aider": "aider", "void": "void", "zcode": "zcode", "workbuddy": "workbuddy",
 }
 OPEN_CODE_MODEL = "local/fixture"
 TITLE = "MindCore offline transfer matrix"
@@ -175,6 +175,11 @@ def seed_sources(run_root, project, rows, opencode_cli):
     from zcode_history import ZCodeHistory
     zcode_id, _ = ZCodeHistory.import_rows(zcode_home, project, rows, "matrix-zcode-source", TITLE)
     homes["zcode"] = zcode_home
+    from workbuddy_history import WorkBuddyHistory
+    workbuddy_home = run_root / "source-homes" / "workbuddy"
+    workbuddy_id, _ = WorkBuddyHistory.import_rows(
+        workbuddy_home, project, rows, "matrix-workbuddy-source", TITLE)
+    homes["workbuddy"] = workbuddy_home
 
     ids = {"claude-code": claude_id, "claude-desktop": claude_id,
            "codex": codex_id, "codex-desktop": codex_id,
@@ -182,7 +187,8 @@ def seed_sources(run_root, project, rows, opencode_cli):
            "dsh": dsh_id, "dsh-desktop": dsh_id,
            "kimi-code": kimi_id, "kimi-desktop": kimi_id,
            "agy": agy_id, "agy-desktop": agy_desktop_id, "grok": grok_id,
-           "gemini-cli": gemini_id, "aider": aider_id, "void": void_id, "zcode": zcode_id}
+           "gemini-cli": gemini_id, "aider": aider_id, "void": void_id, "zcode": zcode_id,
+           "workbuddy": workbuddy_id}
     source_archives = {}
     # Ensure each seeded physical source really projects to the expected rows.
     for alias in SOURCE_ALIASES:
@@ -220,6 +226,9 @@ def seed_sources(run_root, project, rows, opencode_cli):
         elif source_format == "zcode":
             raw, _, _ = ZCodeHistory.source(homes["zcode"], zcode_id)
             native_hint = None
+        elif source_format == "workbuddy":
+            raw, _, _ = WorkBuddyHistory.source(homes["workbuddy"], workbuddy_id)
+            native_hint = None
         else:
             path, _, _ = GrokSession.source(homes["grok"], grok_id)
             raw, native_hint = path.read_bytes(), None
@@ -239,7 +248,11 @@ def seed_sources(run_root, project, rows, opencode_cli):
     return homes, ids, source_archives
 
 
-def source_options(alias, home, session_id, project, opencode_cli):
+def source_options(alias, home, session_id, project, opencode_cli, *, use_file=False):
+    if alias == "workbuddy" and use_file:
+        from workbuddy_history import WorkBuddyHistory
+        return ["--from", alias, "--source-file", str(WorkBuddyHistory.path(home, session_id)),
+                "--project", str(project)]
     args = ["--from", alias, "--session", session_id, "--source-home", str(home),
             "--project", str(project)]
     if alias in {"opencode", "opencode-desktop"}:
@@ -260,6 +273,10 @@ def target_raw(target, receipt, target_home, project, opencode_cli, timeout):
     if source_format == "zcode":
         from zcode_history import ZCodeHistory
         raw, _, _ = ZCodeHistory.source(target_home, session)
+        return raw, None
+    if source_format == "workbuddy":
+        from workbuddy_history import WorkBuddyHistory
+        raw, _, _ = WorkBuddyHistory.source(target_home, session)
         return raw, None
     if source_format == "codex":
         path, _, _ = PortableMigration.codex_source(target_home, session, timeout)
@@ -335,7 +352,8 @@ def verify_case(case, run_root, homes, source_ids, source_archives, expected_row
         isolated_source = case_root / "source-home"
         shutil.copytree(source_home, isolated_source)
         source_home = isolated_source
-    args = source_options(source_alias, source_home, source_ids[source_alias], project, opencode_cli)
+    args = source_options(source_alias, source_home, source_ids[source_alias], project, opencode_cli,
+                          use_file=(source_alias == "workbuddy"))
     command = [sys.executable, str(ROOT / "mindcore.py"), "transfer", *args,
                "--to", target_alias, "--target-home", str(target_home),
                "--codex-home", str(codex_home), "--backup-dir", str(backup), "--timeout", str(timeout)]

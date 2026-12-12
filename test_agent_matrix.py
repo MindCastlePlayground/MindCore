@@ -24,7 +24,10 @@ def test_matrix_counts_and_directed_relationships():
     assert len(rows) == sources ** 2
     counts = {kind: sum(row['relation'] == kind for row in rows)
               for kind in ('cross-storage', 'shared-storage', 'clone')}
-    assert counts == {'cross-storage': sources * 17 - 29, 'shared-storage': 10, 'clone': 17}
+    assert counts['clone'] == len(PortableMigration.TARGETS)
+    assert counts['shared-storage'] == 10
+    assert counts['cross-storage'] == 384
+    assert sum(counts.values()) + 2 == sources * len(PortableMigration.TARGETS)
     zcode = matrix('zcode', 'dsh')[0]
     assert not zcode['source_read_only'] and zcode['source_by_id']
     assert zcode['source_id_condition'] == 'zcode-session-id-in-db.sqlite'
@@ -57,6 +60,17 @@ def test_matrix_counts_and_directed_relationships():
     assert route['new'] and route['native_resume_by_id'] and not route['live']
     assert route['resume_condition'] == 'isolated-zcode-profile-plan-mode'
     assert route['resume_model_condition'] == 'explicit-matching-provider-model'
+    assert 'workbuddy' in PortableMigration.SOURCES
+    workbuddy_target = matrix('claude-code', 'workbuddy')[0]
+    assert workbuddy_target['new'] and workbuddy_target['resume'] and not workbuddy_target['live']
+    assert workbuddy_target['source_by_id'] and workbuddy_target['source_by_file']
+    assert workbuddy_target['compact_after'] == ['native', 'opencode-go']
+    workbuddy_source = matrix('workbuddy', 'codex')[0]
+    assert workbuddy_source['source_by_id'] and workbuddy_source['source_by_file']
+    assert not workbuddy_source['source_read_only']
+    assert workbuddy_source['return_condition'] == 'explicit-offline-source-home'
+    assert workbuddy_source['return_mode'] == 'append'
+    assert workbuddy_source['compact_before'] == ['native', 'opencode-go']
     assert sum(row['live'] for row in rows) == 2 * len(PortableMigration.SOURCES)
     assert matrix('grok-ide','agy-desktop')[0]['return_mode'] is None
     assert matrix('agy','agy-desktop')[0]['relation'] == 'separate-homes'
@@ -119,6 +133,9 @@ def test_local_matrix_uses_mock_inventory_only():
     assert len(rows) == 4 ** 2
     workbuddy = next(r for r in rows if r['source'] == r['target'] == 'workbuddy')
     assert workbuddy['documented_history_api'] and workbuddy['documented_send_api']
-    assert not any(workbuddy[k] for k in ('new', 'resume', 'live', 'source_by_id', 'source_by_file'))
+    assert workbuddy['new'] and workbuddy['resume'] and not workbuddy['live']
+    assert workbuddy['source_by_id'] and workbuddy['source_by_file']
+    assert workbuddy['compact_before'] == ['native', 'opencode-go']
+    assert workbuddy['compact_after'] == ['native', 'opencode-go']
     assert {row['source'] for row in rows} == set(mock_inventory)
     assert {row['target'] for row in rows} == set(mock_inventory)

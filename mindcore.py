@@ -26,6 +26,7 @@ from kimi_session import KimiSession
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
 from void_history import VoidHistory
+from workbuddy_history import WorkBuddyHistory
 from zcode_history import ZCodeHistory
 
 
@@ -462,7 +463,8 @@ class PortableMigration:
     TARGETS = (*CLIENTS, *PROFILE_TARGETS)
     SOURCES = (*TARGETS, *READ_ONLY)
     RETURN_ADAPTERS = {'dsh': DshSession, 'kimi': KimiSession, 'agy': AgySession, 'grok': GrokSession,
-                       'gemini': GeminiSession, 'aider': AiderSession, 'void': VoidHistory, 'zcode': ZCodeHistory}
+                       'gemini': GeminiSession, 'aider': AiderSession, 'void': VoidHistory, 'zcode': ZCodeHistory,
+                       'workbuddy': WorkBuddyHistory}
     FILE_ADAPTERS = RETURN_ADAPTERS
     SESSION_HOMES = {'aider': ('MINDCORE_AIDER_HOME', '.mindcore/aider'),
                      'dsh': ('DSH_HOME', '.dsh'), 'kimi': ('KIMI_CODE_HOME', '.kimi-code'),
@@ -470,6 +472,8 @@ class PortableMigration:
 
     @classmethod
     def session_home(cls, kind, override):
+        if kind == 'workbuddy':
+            return WorkBuddyHistory.writable_home(override)
         if kind == 'zcode':
             return ZCodeHistory.writable_home(override)
         if kind == 'void':
@@ -520,6 +524,8 @@ class PortableMigration:
             return VoidHistory.source(home or Path(os.environ['APPDATA']) / 'Void', session)
         if provider == 'zcode':
             return ZCodeHistory.source(home or Path.home() / '.zcode', session)
+        if provider == 'workbuddy':
+            return WorkBuddyHistory.source(home or Path.home() / '.workbuddy', session)
         if provider == 'grok-app':
             from grok_app import GrokAppHistory
             return GrokAppHistory.source(home or GrokAppHistory.default_home(), session)
@@ -590,8 +596,8 @@ class PortableMigration:
         if args.target == 'zcode':
             cls.session_home('zcode', args.target_home)
             ZCodeHistory.selection(args.model)
-        if args.target == 'void':
-            cls.session_home('void', args.target_home)
+        if args.target in ('void', 'workbuddy'):
+            cls.session_home(args.target, args.target_home)
         opencode_modes = ('opencode', 'opencode-desktop')
         if args.target in opencode_modes or (args.provider in opencode_modes and not args.source_file):
             desktop = 'opencode-desktop' in (args.provider, args.target)
@@ -731,7 +737,7 @@ class PortableMigration:
         kind = SessionFlow.FORMATS[provider]
         session = receipt.get('sessionId') or receipt['threadId']
         home = Path(locator['targetHome']) if locator.get('targetHome') else None
-        if kind in ('void', 'zcode'):
+        if kind in ('void', 'zcode', 'workbuddy'):
             raw, _, _ = cls.RETURN_ADAPTERS[kind].source(home, session)
             hint = session
         elif kind == 'opencode' and not initial:
@@ -760,6 +766,9 @@ class PortableMigration:
         if kind == 'void' and (args.source_file or not args.source_home or VoidHistory.is_default(args.source_home)):
             return
         if kind == 'zcode' and (args.source_file or not ZCodeHistory.supports_return(args.source_home)):
+            return
+        if kind == 'workbuddy' and (args.source_file or not args.source_home or
+                args.source_home.resolve().is_relative_to((Path.home() / '.workbuddy').resolve())):
             return
         projected = data['records'] if projected is None else projected
         locator = {'project': str(project), 'rowCount': len(projected),
@@ -794,6 +803,10 @@ class PortableMigration:
             source_home = args.source_home.resolve()
             locator['originalVoidHome'] = str(source_home)
             locator['originalFile'] = str(source_home / 'User' / 'globalStorage' / 'state.vscdb')
+        elif kind == 'workbuddy':
+            source_home = WorkBuddyHistory.writable_home(args.source_home)
+            locator['originalWorkBuddyHome'] = str(source_home)
+            locator['originalFile'] = str(WorkBuddyHistory.path(source_home, data['native_session_id']))
         elif kind in cls.RETURN_ADAPTERS:
             folder = {'agy': 'conversations', 'gemini': 'tmp', 'aider': 'projects'}.get(kind, 'sessions')
             source_home = cls.session_home('agy-desktop' if args.provider == 'agy-desktop' else kind, args.source_home)
@@ -1129,6 +1142,11 @@ class Cli:
         capabilities.add_argument('--to', dest='target')
         capabilities.add_argument('--local', action='store_true', help='仅列本机发现的入口，含待核应用')
         commands.add_parser('inventory', help='查看本机 CLI 和桌面入口及登记版本')
+        wb_index = commands.add_parser('workbuddy-index', help='在已关闭的独立配置中登记一条 WorkBuddy 会话')
+        wb_index.add_argument('--home', type=Path, required=True, help='WorkBuddy 独立配置根目录')
+        wb_index.add_argument('--session', required=True, help='已迁入或委派完成的会话 UUID')
+        wb_index.add_argument('--same-project-session', required=True, help='同账号同项目已有的桌面会话 UUID')
+        wb_index.add_argument('--title')
         console = commands.add_parser('console', help='本机中控台')
         console.add_argument('--state', type=Path)
         console.add_argument('--project', type=Path, default=Path.cwd())
@@ -1136,6 +1154,7 @@ class Cli:
         console.add_argument('--port', type=int, default=8767)
         console.add_argument('--void-home', type=Path, help='启用 Void 写入，指定关闭窗口后的独立用户数据目录')
         console.add_argument('--zcode-home', type=Path, help='启用 ZCode 写入，指定关闭窗口后的独立 .zcode 目录')
+        console.add_argument('--workbuddy-home', type=Path, help='启用 WorkBuddy 写入，指定关闭窗口后的独立 .workbuddy 目录')
         console.add_argument('--gemini-takeout', type=Path, help='启用 Gemini App 只读迁出，绑定本地 MyActivity.json')
         capabilities.add_argument('--json', action='store_true')
         bridge = BridgeCLI(commands.add_parser('bridge', help='绑定桌面会话、诊断、问答和双端协作'))
@@ -1196,6 +1215,16 @@ class Cli:
             from local_agents import inventory
             for key, info in inventory().items():
                 print(key, info['kind'], info.get('version') or info.get('runtime') or info.get('evidence'))
+            return 0
+        if args.action == 'workbuddy-index':
+            from workbuddy_index import register
+            try:
+                added = register(args.home, args.session, args.same_project_session, args.title)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                print(f'MindCore：{error}', file=sys.stderr)
+                return 1
+            print('已登记 WorkBuddy 会话索引' if added else '索引已存在，未改动')
+            print('请在对应账号的桌面列表中核对会话，尚未验证窗口显示')
             return 0
         if args.action == 'matrix':
             try:
