@@ -27,6 +27,7 @@ from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
 from void_history import VoidHistory
 from workbuddy_history import WorkBuddyHistory
+from grok_app import GrokAppHistory
 from zcode_history import ZCodeHistory
 
 
@@ -464,7 +465,7 @@ class PortableMigration:
     SOURCES = (*TARGETS, *READ_ONLY)
     RETURN_ADAPTERS = {'dsh': DshSession, 'kimi': KimiSession, 'agy': AgySession, 'grok': GrokSession,
                        'gemini': GeminiSession, 'aider': AiderSession, 'void': VoidHistory, 'zcode': ZCodeHistory,
-                       'workbuddy': WorkBuddyHistory}
+                       'workbuddy': WorkBuddyHistory, 'grok-app': GrokAppHistory}
     FILE_ADAPTERS = RETURN_ADAPTERS
     SESSION_HOMES = {'aider': ('MINDCORE_AIDER_HOME', '.mindcore/aider'),
                      'dsh': ('DSH_HOME', '.dsh'), 'kimi': ('KIMI_CODE_HOME', '.kimi-code'),
@@ -472,6 +473,8 @@ class PortableMigration:
 
     @classmethod
     def session_home(cls, kind, override):
+        if kind == 'grok-app':
+            return GrokAppHistory.writable_home(override)
         if kind == 'workbuddy':
             return WorkBuddyHistory.writable_home(override)
         if kind == 'zcode':
@@ -527,8 +530,7 @@ class PortableMigration:
         if provider == 'workbuddy':
             return WorkBuddyHistory.source(home or Path.home() / '.workbuddy', session)
         if provider == 'grok-app':
-            from grok_app import GrokAppHistory
-            return GrokAppHistory.source(home or GrokAppHistory.default_home(), session)
+            return GrokAppHistory.source(home or GrokAppHistory.default_home(), session, paired=bool(home))
         if provider == 'grok-agents':
             from grok_agents_history import GrokAgentsHistory
             return GrokAgentsHistory.source(cls.session_home('grok', home), session)
@@ -596,7 +598,7 @@ class PortableMigration:
         if args.target == 'zcode':
             cls.session_home('zcode', args.target_home)
             ZCodeHistory.selection(args.model)
-        if args.target in ('void', 'workbuddy'):
+        if args.target in ('void', 'workbuddy', 'grok-app'):
             cls.session_home(args.target, args.target_home)
         opencode_modes = ('opencode', 'opencode-desktop')
         if args.target in opencode_modes or (args.provider in opencode_modes and not args.source_file):
@@ -640,6 +642,8 @@ class PortableMigration:
         if args.target == 'zcode' and getattr(args, 'compact', 'none') != 'none':
             # Check the native schema before starting a billable summary.
             ZCodeHistory.prepare(args.target_home, args.model)
+        if args.target == 'grok-app' and getattr(args, 'compact', 'none') != 'none':
+            GrokAppHistory.target_project(GrokAppHistory.writable_home(args.target_home), project)
         rows, compaction = Compaction.project(args, data, run)
         if compaction:
             identity_parts.extend([compaction['mode'], cls.history_digest(rows)])
@@ -672,6 +676,8 @@ class PortableMigration:
                 options['model'] = args.model
             session, path = cls.FILE_ADAPTERS[kind].import_rows(home, project, rows, identity, title, **options)
             result = {'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows)}
+            if kind == 'grok-app':
+                result['agentSessionId'] = GrokAppHistory.entry(home, session)['agentSessionId']
             print(f'{args.target} 会话 {session}，{len(rows)} 项正文及压缩记录')
         else:
             home = args.target_home or ClaudeSession.home()
@@ -737,8 +743,12 @@ class PortableMigration:
         kind = SessionFlow.FORMATS[provider]
         session = receipt.get('sessionId') or receipt['threadId']
         home = Path(locator['targetHome']) if locator.get('targetHome') else None
-        if kind in ('void', 'zcode', 'workbuddy'):
+        if kind in ('void', 'zcode', 'workbuddy', 'grok-app'):
             raw, _, _ = cls.RETURN_ADAPTERS[kind].source(home, session)
+            if kind == 'grok-app':
+                snap = json.loads(raw)
+                if not snap.get('cliSnapshot') or snap.get('agentSessionId') != receipt.get('agentSessionId'):
+                    raise ValueError('Grok App 目标会话已失去原 CLI 关联')
             hint = session
         elif kind == 'opencode' and not initial:
             executable = opencode_cli or (Path(locator['opencodeCli']) if locator.get('opencodeCli') else None)
@@ -766,6 +776,8 @@ class PortableMigration:
         if kind == 'void' and (args.source_file or not args.source_home or VoidHistory.is_default(args.source_home)):
             return
         if kind == 'zcode' and (args.source_file or not ZCodeHistory.supports_return(args.source_home)):
+            return
+        if kind == 'grok-app' and (args.source_file or not args.source_home or not json.loads(source).get('cliSnapshot')):
             return
         if kind == 'workbuddy' and (args.source_file or not args.source_home or
                 args.source_home.resolve().is_relative_to((Path.home() / '.workbuddy').resolve())):
@@ -803,6 +815,10 @@ class PortableMigration:
             source_home = args.source_home.resolve()
             locator['originalVoidHome'] = str(source_home)
             locator['originalFile'] = str(source_home / 'User' / 'globalStorage' / 'state.vscdb')
+        elif kind == 'grok-app':
+            source_home = GrokAppHistory.writable_home(args.source_home)
+            locator['originalGrokAppHome'] = str(source_home)
+            locator['originalFile'] = str(source_home / 'sessions' / data['native_session_id'] / 'messages.json')
         elif kind == 'workbuddy':
             source_home = WorkBuddyHistory.writable_home(args.source_home)
             locator['originalWorkBuddyHome'] = str(source_home)
@@ -864,7 +880,7 @@ class PortableMigration:
         source = SessionFlow.verify(args.original)
         provider = SessionFlow.FORMATS[source['provider']]
         if provider not in ('codex', 'claude', 'opencode') and provider not in cls.RETURN_ADAPTERS:
-            raise ValueError('回迁原会话支持 Codex、Claude Code、OpenCode 2.x、DSH v4、Kimi Code、Antigravity、Grok CLI、Aider、Void、ZCode 和 Gemini CLI JSONL')
+            raise ValueError('此来源尚未支持写回原会话，支持情况见 matrix')
         if source['invalid_lines']:
             raise ValueError('来源存在无法解析的记录，请检查快照')
         if args.migration:
@@ -1155,6 +1171,7 @@ class Cli:
         console.add_argument('--void-home', type=Path, help='启用 Void 写入，指定关闭窗口后的独立用户数据目录')
         console.add_argument('--zcode-home', type=Path, help='启用 ZCode 写入，指定关闭窗口后的独立 .zcode 目录')
         console.add_argument('--workbuddy-home', type=Path, help='启用 WorkBuddy 写入，指定关闭窗口后的独立 .workbuddy 目录')
+        console.add_argument('--grok-app-home', type=Path, help='启用 Grok App 写入，指定已关闭的 independent 配置目录')
         console.add_argument('--gemini-takeout', type=Path, help='启用 Gemini App 只读迁出，绑定本地 MyActivity.json')
         capabilities.add_argument('--json', action='store_true')
         bridge = BridgeCLI(commands.add_parser('bridge', help='绑定桌面会话、诊断、问答和双端协作'))

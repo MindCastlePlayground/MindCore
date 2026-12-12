@@ -16,7 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from opencode_session import OpenCodeSession
-from test_roundtrip_matrix import CANONICAL, DELTA, append_target, original, read_rows
+from test_roundtrip_matrix import (CANONICAL, DELTA, append_target, original, read_rows,
+                                   verify_grok_app_pair)
 from test_transfer_matrix import (
     OPEN_CODE_MODEL, ROOT, STORAGE, canonical, fixture_rows, matrix_run, run_cli,
     safe_env, seed_sources, source_options, target_raw, write_json,
@@ -80,6 +81,8 @@ def execute_case(alias, target, run_root, homes, ids, project, cli, rows, timeou
     target_after = read_target()
     if read_rows(target, *target_after, target_id) != expected:
         raise RuntimeError("intermediate history does not match synthetic delta")
+    if target == "grok-app":
+        verify_grok_app_pair(target_home, target_id, rows + delta)
 
     def return_once(label):
         op_root = case_root / label
@@ -115,6 +118,8 @@ def execute_case(alias, target, run_root, homes, ids, project, cli, rows, timeou
             raise RuntimeError("OpenCode branch history does not retain the explicitly selected model")
     if alias != "codex" and read_rows(alias, *branch_raw, branch_id) != expected:
         raise RuntimeError("new branch lacks the complete source history plus delta")
+    if alias == "grok-app":
+        verify_grok_app_pair(branch_home, branch_id, rows + delta)
 
     # Replay the identical command in its own operation directory and verify
     # deterministic ID/content idempotency.

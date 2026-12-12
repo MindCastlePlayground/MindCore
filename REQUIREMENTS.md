@@ -123,7 +123,7 @@
 | 迁移前压缩 | 本端先生成摘要，消耗本端账号额度，再交给对端 | 摘要及预算内的最近原文 |
 | 迁移后压缩 | 对端接收材料后先暂存，由对端模型生成摘要，消耗对端账号额度 | 同上。正式会话在预算检查通过后才创建 |
 
-只对可以交接的正文和可读压缩段生成摘要。原生记录、签名和密文留在原端快照。选择 OpenCode Go 时单独指定摘要模型，使用 Go 额度。摘要模型与续聊模型分别记录，任何失败都不得静默切换。`matrix --local --json` 的 `compact_before` 和 `compact_after` 列出各端可用的计费渠道。当前 Aider、Antigravity Desktop、Void 和五个仅迁出的桌面入口没有独立的原生摘要通道，选择相应端压缩须显式使用 Go。回迁按实际导入的前缀核对，只追加接手后的新增内容。
+只对可以交接的正文和可读压缩段生成摘要。原生记录、签名和密文留在原端快照。选择 OpenCode Go 时单独指定摘要模型，使用 Go 额度。摘要模型与续聊模型分别记录，任何失败都不得静默切换。`matrix --local --json` 的 `compact_before` 和 `compact_after` 列出各端可用的计费渠道。当前 Aider、Antigravity Desktop、Void、Grok App 和四个仅迁出的桌面入口没有独立的原生摘要通道，选择相应端压缩须显式使用 Go。回迁按实际导入的前缀核对，只追加接手后的新增内容。
 
 **避免对端无法自救。** 一次塞入全部原文可能使模型连“请压缩”这条指令也无法受理。接收区只接收数据，每一块交给独立的短请求处理。计算时分别考虑目标窗口与摘要模型窗口，为系统指令、工具、摘要输出和下一轮续聊留空。单条消息过长也须分块，保留字符边界。多份摘要仍过长就继续分批合并。摘要无效、合并没有缩短、服务拒绝或预算不够时，保留原件和已完成的分块，停止创建目标会话。
 
@@ -298,16 +298,18 @@ Codex 主控会话
 | Void | 按[原生线程](https://github.com/voideditor/void/blob/main/src/vs/workbench/contrib/void/browser/chatThreadService.ts) ID 选取单个会话。默认配置只读，已关闭的独立配置可接收、回原线程、回新线程 | 普通和仅摘要两种历史均通过桌面续聊、重启及回迁。自定义模型须核实窗口和预留，否则界面显示的全文可能在模型请求中被截断。未提供无人值守委派 |
 | Grok Build IDE | 3.33.23 沿用 Cursor 目录。按 composer ID 和气泡引用只读迁出 | 不借用 Grok CLI 会话 ID |
 | Grok Build Agents Window | 按 Agent Host 会话 ID 读取专属 SQLite 和 JSON。先恢复历次归档中被压缩的消息，再读取当前消息，过滤已计入的摘要。多根项目需指定接手目录，未挂载的根写入回执。缺项或顺序不明时中止 | 与 IDE、Grok CLI 分开定位 |
-| Grok App | [RongleCat 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50) 是 Grok Build 的第三方桌面前端。用侧栏 ID 只读迁出，底层 CLI ID 另存 | 通过应用[本地接口](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md)新建、按 ID 续接。要求宿主在线且项目已信任。回环验证，不承诺活跃窗口原位投递 |
+| Grok App | [RongleCat 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50) 是 Grok Build 的第三方桌面前端。按侧栏 ID 迁出。已关闭的 `independent` 配置可迁入，侧栏与 CLI 历史配对后可回原 ID 或新建分支。日常目录和未配对的记录只读 | 通过应用[本地接口](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md)新建、按 ID 续接。要求宿主在线且项目已信任。真实宿主已验证新建、按任务 ID 续接、收件和确认。已开窗口原位投递待验 |
 | ZCode 3.14.5 | 按原生 ID 读取单会话。独立配置支持迁入、回原 ID 和投影到新分支。内置 0.16.9 用完整历史和仅摘要两种输入完成真实续聊与重复回迁 | 默认库及旧版精简结构只读。桌面要求至少 3.15.1，主窗口未能打开。其他托管 Agent 另验 |
 | TRAE IDE 3.5.28 | 本机国际版仅核实了继承的 VS Code Chat 导出结构。手动选择 `*.chat.json` 迁出，按原字节摘要识别 | 无原生会话 ID。不可推定[国内版 Markdown 导出](https://developer.volcengine.com/articles/7622875956130414634)、国际版 Agent 和 SOLO 互通 |
 | Gemini App | 从 [Takeout 的 Gemini Apps 活动](https://support.google.com/gemini/answer/16920332)中按聊天链接末段 ID 筛选，限定受支持的 JSON 格式 | 只读迁出。会话标识仅用于本地筛选，不能在 Gemini CLI 续接同一原生 ID |
 | WorkBuddy 5.4.4 | 按 UUID 或单会话 JSONL 读出。独立配置支持写入、回原 ID、另存新会话和随包运行时续聊 | 日常配置只读。独立配置冷启动未自动收录 JSONL，`workbuddy-index` 可显式沿用同项目参考会话的账号登记。已验索引写入，登录后的侧栏显示待验 |
 | TRAE SOLO、Grok Bot | 本机可识别，缺少已验证的单会话读取与恢复路径 | SOLO 以 TRAE 内的模式计入，不代表安装了另一个程序 |
 
-**本机 24 个入口共有 576 个有向组合，含同端复制。** 17 个入口在满足配置条件时可双向读写，对应 289 个方向。其中 255 个可直接追加，34 个进入 OpenCode 原会话队列。另有 3 个按 ID 读取的来源和 2 个文件来源，只读迁出至这 17 个目标，共 85 个方向。其余 202 个组合至少缺少一端的适配器。后台支持 16 个入口，其中 15 个按原生 ID 续接，Aider 按文件续接。实际模型、桌面可见性和回调的证据分别记录。
+**本机 24 个入口共有 576 个有向组合，含同端复制。** 18 个入口在满足配置条件时可双向读写，对应 324 个方向。回原会话时，288 个方向可直接追加，36 个进入 OpenCode 原会话队列。另有 2 个按 ID 读取的来源和 2 个文件来源，只读迁出至这 18 个目标，共 72 个方向。其余 180 个组合至少缺少一端的适配器。后台支持 16 个入口，其中 15 个按原生 ID 续接，Aider 按文件续接。实际模型、桌面可见性和回调的证据分别记录。
 
 **剩余接口的判定依据**
+
+- Grok Build 3.33.23 的 [Agents Window](https://docs.grok.com/build/agents-window/agent/agents-window) 和 [CLI 会话](https://docs.grok.com/build/features/sessions)各自定位。随包旧聊天迁移器读取本机合成 IDE 记录时，还要求可解码的原生会话状态。只有问答正文不足以导入。保留原始记录，不自动生成或替换原生状态。
 
 - [TRAE 国内版变更记录](https://docs.trae.cn/ide_changelog)列出 SOLO 多任务面板的导出入口。要接入本机国际版，仍需能证明会话归属与顺序的本机导出样本。现有 `*.chat.json` 文件缺少 SOLO 私有字段。
 - [WorkBuddy 开放接口](https://open.workbuddy.cn/docs/openapi)需单独的 OAuth 授权，按消息标识分页。要验证指定会话完整性和投递对象，须有授权的测试会话。
@@ -438,11 +440,11 @@ Codex 主控会话
 
 | 事项 | 现有依据 | 还缺什么 |
 | --- | --- | --- |
-| 历史迁移 | [本机验收记录](ACCEPTANCE.md#local-20261213)覆盖 324 个兼容读写组合、90 个只读方向及 169 个原会话回迁存储组合，包含未安装的 Gemini CLI 格式。OpenCode 2.4.2 已验证同 ID 下一轮消费队列 | 两个缺少已验证单会话接口的桌面入口、五种只读来源的写回以及各客户端的独立验证 |
-| 压缩与私有字段 | 已实现源端、接收端压缩及显式 Go 计费。验证了超窗分块、原始前缀保留和重复回迁 | 加密字段换 ID 后能否继续使用，逐客户端核验 |
+| 历史迁移 | [本机验收记录](ACCEPTANCE.md#local-20261213)覆盖 361 个兼容读写组合、76 个只读方向及 196 个原会话回迁存储组合，包含未安装的 Gemini CLI 格式。OpenCode 2.4.2 已验证同 ID 下一轮消费队列 | 两个缺少已验证单会话接口的桌面入口、四种只读来源的写回以及各客户端的独立验证 |
+| 压缩与私有字段 | 已实现源端、接收端压缩及显式 Go 计费。已验证超窗分块、原始前缀保留和重复回迁。Grok App → Aider 迁前仅摘要，回原会话后能答出增量中的新口令。DSH → Grok App 迁后仅摘要也已验证 | 加密字段换 ID 后能否继续使用，逐客户端核验 |
 | 后台委派 | [CLI 与 MCP](mindcore_mcp.py)共用任务、父子关系、收件与授权。可生成 Codex、Claude 插件包和 DSH 技能 | 宿主安装、反向发起、即时桌面回调须分别验证 |
 | 直接对话 | 已合入 [Bridge](bridge/cli.py)，可绑定单端或双端。本机 Codex 官方应用工具已验证同一迁入线程收发 | 原 Bridge 的 Codex 管道探测失败。旧版验收记录只说明当时版本的表现 |
-| 桌面显示 | DSH → Kimi Desktop、OpenCode Desktop、Void，以及 Kimi Code CLI → DSH Desktop。在独立配置下用完整历史和仅摘要两种输入通过[窗口续聊、重启与回迁](ACCEPTANCE.md#desktop-replay) | 原生窗口列表、重启后继续、跨项目定位按具体产品验收 |
+| 桌面显示 | DSH → Kimi Desktop、OpenCode Desktop、Void、Grok App，以及 Kimi Code CLI → DSH Desktop。在独立配置下用完整历史和仅摘要两种输入通过[续聊、重启后窗口显示和回迁](ACCEPTANCE.md#desktop-replay) | 原生窗口列表、重启后继续、跨项目定位按具体产品验收 |
 | 额度 | 中控台支持手动登记共享额度和周期预测。Go 的直接注入、回环测试与会话材料测试分别记录 | 目前没有各厂商统一的自动采集，不能把 Go 消耗当作原订阅用量 |
 
 **留给审阅的选择**　主清单是否调整，第 6.4 节哪些候选追加，哪些现有授权允许自动再委派或唤醒主控，以及哪些只提供第三方桌面宿主的产品可接受这种展示方式。上述选择不改变三种调用方式分别标注、手动切换主控、保留原件和禁止静默替代的要求。

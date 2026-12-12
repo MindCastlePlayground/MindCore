@@ -94,7 +94,7 @@ def _trusted_project(home, project_id):
     if len(matches) != 1 or matches[0].get('trusted') is not True:
         raise GrokAppRunError('Grok App project is not uniquely registered as trusted')
     p = matches[0]
-    if p.get('ssh') or p.get('sshHost') or p.get('remote'):
+    if p.get('ssh') or p.get('sshHost') or p.get('sshAlias') or p.get('remote'):
         raise GrokAppRunError('Remote Grok App projects are not supported')
     root = p.get('path')
     if not isinstance(root, str) or not Path(root).is_absolute() or not Path(root).is_dir():
@@ -110,7 +110,10 @@ def _text(msg):
 
 
 def _turn_reply(rows, baseline, prompt):
-    if not isinstance(rows, list) or rows[:len(baseline)] != baseline:
+    # The native store serializes a missing isError field as false on append.
+    def prefix(items):
+        return [{'isError': False, **row} for row in items]
+    if not isinstance(rows, list) or prefix(rows[:len(baseline)]) != prefix(baseline):
         return None
     delta = rows[len(baseline):]
     user_positions = [i for i, row in enumerate(delta)

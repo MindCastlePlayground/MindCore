@@ -21,17 +21,19 @@ DESKTOP_REPLAYS = {
     ('dsh', 'kimi-desktop'): '1.4.3',
     ('kimi-code', 'dsh-desktop'): '0.2.3-alpha.2',
     ('dsh', 'opencode-desktop'): '2.4.2',
+    ('dsh', 'grok-app'): '0.2.50',
 }
 
 
 FILE_ONLY = {'trae-ide': 'vscode-chat-export.chat.json',
              'gemini-app': 'takeout-myactivity.json-and-chat-id'}
 READ_ONLY = {'grok-ide': 'cursor-composer-id-in-state.vscdb',
-             'grok-app': 'grok-app-sidebar-id', 'grok-agents': 'agent-host-session-id',
+             'grok-agents': 'agent-host-session-id',
              **dict.fromkeys(FILE_ONLY)}
-OFFLINE_TARGETS = ('void', 'zcode', 'workbuddy')
+OFFLINE_TARGETS = ('void', 'zcode', 'workbuddy', 'grok-app')
 PROFILE_TARGETS = ('agy-desktop', *OFFLINE_TARGETS)
-ID_CONDITIONS = {**READ_ONLY, 'void': 'void-thread-id-in-state.vscdb', 'workbuddy': 'project-jsonl-uuid',
+ID_CONDITIONS = {**READ_ONLY, 'grok-app': 'grok-app-sidebar-id',
+                 'void': 'void-thread-id-in-state.vscdb', 'workbuddy': 'project-jsonl-uuid',
                  'zcode': 'zcode-session-id-in-db.sqlite', 'aider': 'aider-file-path-handle'}
 DESKTOP_RUNTIME = {'codex-desktop': 'codex', 'claude-desktop': 'claude-code',
                    'dsh-desktop': 'dsh', 'kimi-desktop': 'kimi-code',
@@ -94,6 +96,7 @@ def matrix(source=None, target=None, *, local=False):
                 'source_by_file': bool(source_storage),
                 'source_file_condition': FILE_ONLY.get(src),
                 'source_id_condition': ID_CONDITIONS.get(src),
+                'requires_linked_cli': src == 'grok-app' and returning,
                 'return_condition': 'explicit-offline-source-home' if src in OFFLINE_TARGETS and returning else None,
                 'target_condition': 'explicit-offline-target-home' if dst in OFFLINE_TARGETS else None,
                 'source_read_only': src in READ_ONLY,
@@ -115,7 +118,8 @@ def matrix(source=None, target=None, *, local=False):
                     'return_original': True, 'model': 'opencode-go/kimi-k3',
                     'scope': 'synthetic-local-gateway',
                 } if tested_version else None,
-                'desktop_registration': ('workbuddy-index:same-project-owned-session'
+                'desktop_registration': ('independent-sidebar-linked-cli-untrusted-new-project'
+                                         if dst == 'grok-app' else 'workbuddy-index:same-project-owned-session'
                                          if dst == 'workbuddy' else None),
                 'caller_integration': 'requires-plugin-or-mcp',
                 'resume_condition': ('history-file-only' if dst == 'aider' else

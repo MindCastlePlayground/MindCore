@@ -1,6 +1,7 @@
 """Exercise the public return command using isolated native session stores."""
 
 import argparse
+import base64
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +12,8 @@ from shutil import copytree
 from claude_session import ClaudeSession
 from mindcore import Codex, PortableMigration
 from opencode_session import OpenCodeSession
+from grok_app import GrokAppHistory
+from grok_session import GrokSession
 from session_flow import SessionFlow
 from acceptance_cases import STORAGE_ALIAS
 from test_transfer_matrix import (
@@ -45,6 +48,9 @@ def receipt(directory, topic):
 
 
 def original(alias, home, session, project, cli, timeout):
+    if alias == "grok-app":
+        raw, _, _ = GrokAppHistory.source(home, session)
+        return raw, session
     if alias == "zcode":
         from zcode_history import ZCodeHistory
         raw, _, _ = ZCodeHistory.source(home, session)
@@ -71,6 +77,21 @@ def read_rows(alias, raw, hint, native_id):
     if session != native_id or invalid:
         raise ValueError("native history has a mismatched session ID or invalid records")
     return canonical(SessionFlow.portable_rows(kind, rows))
+
+
+def verify_grok_app_pair(home, session, expected_rows):
+    raw, project, title = GrokAppHistory.source(home, session)
+    snapshot = json.loads(raw)
+    if not snapshot.get("cliSnapshot") or not snapshot.get("agentSessionId"):
+        raise ValueError("Grok App journal lost its paired Grok CLI session")
+    _, cli_rows, opaque, invalid = GrokSession.parse(
+        base64.b64decode(snapshot["cliSnapshot"], validate=True), snapshot["agentSessionId"])
+    if canonical(cli_rows) != canonical(expected_rows) or opaque or invalid:
+        raise ValueError("Grok App and paired CLI journals differ after append")
+    entry = GrokAppHistory.entry(home, session)
+    if entry.get("title") != title or entry.get("agentSessionId") != snapshot["agentSessionId"]:
+        raise ValueError("Grok App sidebar index no longer matches the paired session")
+    return raw
 
 
 def run_return(migration, root, project, timeout):
@@ -130,6 +151,11 @@ def append_target(alias, target_home, target_receipt, target_id, project, target
     if alias == "opencode":
         return append_opencode(target_home, project, target_before, backup, cli, delta)
     target_file = Path(target_receipt["path"])
+    if alias == "grok-app":
+        backup.mkdir(parents=True)
+        GrokAppHistory.return_rows(target_file, GrokAppHistory.source(target_home, target_id)[0],
+                                   target_id, delta, backup)
+        return "grok-app-native-journal-fixture"
     if alias == "claude-code":
         tip = ClaudeSession.tip(target_before, target_id)
         with target_file.open("ab") as stream:
@@ -200,6 +226,8 @@ def run_case(a, b, item, root, home, session, project, cli, rows, timeout):
     target_with_delta = read_target()
     if read_rows(b, *target_with_delta, target_id) != canonical(rows + DELTA):
         raise ValueError("B native append did not produce the expected delta")
+    if b == "grok-app":
+        verify_grok_app_pair(target_home, target_id, rows + DELTA)
     _, log = run_return(receipt_path.parent, root / "return", project, timeout)
     item["reverse"]["append"] = str(log)
     back_path, back = receipt(root / "return" / "operations", "return")
@@ -216,6 +244,8 @@ def run_case(a, b, item, root, home, session, project, cli, rows, timeout):
     else:
         if read_rows(a, *after, session) != canonical(rows + DELTA):
             raise ValueError("original history differs after appending target delta")
+        if a == "grok-app":
+            verify_grok_app_pair(home, session, rows + DELTA)
         if a in {"codex", "claude-code", "dsh", "kimi-code", "gemini-cli", "aider", "workbuddy"} and not after[0].startswith(baseline[0]):
             raise ValueError("original native prefix was rewritten")
         item["assertions"]["return-id-and-delta"] = True

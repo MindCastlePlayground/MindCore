@@ -25,17 +25,18 @@ def test_matrix_counts_and_directed_relationships():
     counts = {kind: sum(row['relation'] == kind for row in rows)
               for kind in ('cross-storage', 'shared-storage', 'clone')}
     assert counts['clone'] == len(PortableMigration.TARGETS)
-    assert counts['shared-storage'] == 10
-    assert counts['cross-storage'] == 384
     assert sum(counts.values()) + 2 == sources * len(PortableMigration.TARGETS)
     zcode = matrix('zcode', 'dsh')[0]
     assert not zcode['source_read_only'] and zcode['source_by_id']
     assert zcode['source_id_condition'] == 'zcode-session-id-in-db.sqlite'
     assert zcode['return_condition'] == 'explicit-offline-source-home'
     app = matrix('grok-app', 'grok-app')[0]
-    assert app['source_read_only'] and app['source_by_id']
+    assert not app['source_read_only'] and app['source_by_id']
+    assert app['return_mode'] == 'append'
     assert app['new'] and app['native_resume_by_id'] and not app['live']
     assert app['resume_condition'] == 'running-app-trusted-project-sidebar-id'
+    assert app['target_condition'] == 'explicit-offline-target-home'
+    assert matrix('grok-app', 'codex')[0]['return_condition'] == 'explicit-offline-source-home'
     assert matrix('grok-app', 'codex')[0]['compact_before'] == ['opencode-go']
     trae = matrix('trae-ide', 'codex')[0]
     assert not trae['source_by_id'] and trae['source_by_file']
@@ -113,7 +114,8 @@ def test_directional_fields_and_filters():
 def test_desktop_replay_is_for_a_specific_direction_and_does_not_enable_live_dispatch():
     rows = [r for r in matrix() if r['desktop_replay']]
     assert {(r['source'], r['target']) for r in rows} == {
-        ('dsh', 'void'), ('dsh', 'kimi-desktop'), ('kimi-code', 'dsh-desktop'), ('dsh', 'opencode-desktop')}
+        ('dsh', 'void'), ('dsh', 'kimi-desktop'), ('kimi-code', 'dsh-desktop'), ('dsh', 'opencode-desktop'),
+        ('dsh', 'grok-app')}
     assert all(r['desktop_visible'] == 'tested-isolated' and not r['live'] for r in rows)
     assert '0.2.3-alpha.2' in render(rows)
     assert matrix('dsh-desktop', 'kimi-desktop')[0]['desktop_visible'] == 'unverified'

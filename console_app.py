@@ -38,7 +38,7 @@ def forecast(row, now):
 
 class Console:
     def __init__(self, store, project, backups, void_home=None, zcode_home=None, gemini_takeout=None,
-                 workbuddy_home=None):
+                 workbuddy_home=None, grok_app_home=None):
         self.store = store
         from void_history import VoidHistory
         self.void_home = VoidHistory.writable_home(void_home) if void_home else None
@@ -46,7 +46,10 @@ class Console:
         self.zcode_home = ZCodeHistory.writable_home(zcode_home) if zcode_home else None
         from workbuddy_history import WorkBuddyHistory
         self.workbuddy_home = WorkBuddyHistory.writable_home(workbuddy_home) if workbuddy_home else None
-        self.offline = {'void': self.void_home, 'zcode': self.zcode_home, 'workbuddy': self.workbuddy_home}
+        from grok_app import GrokAppHistory
+        self.grok_app_home = GrokAppHistory.writable_home(grok_app_home) if grok_app_home else None
+        self.offline = {'void': self.void_home, 'zcode': self.zcode_home, 'workbuddy': self.workbuddy_home,
+                        'grok-app': self.grok_app_home}
         self.gemini_takeout = gemini_takeout.resolve(strict=True) if gemini_takeout else None
         if self.gemini_takeout and (not self.gemini_takeout.is_file() or self.gemini_takeout.suffix.lower() != '.json'):
             raise ValueError('请用 --gemini-takeout 指定解压后的 MyActivity.json 文件')
@@ -100,6 +103,7 @@ class Console:
         return {'project': str(self.project), 'clients': self.clients, 'jobs': jobs, 'ops': ops, 'pools': pools,
                 'voidProfile': bool(self.void_home), 'zcodeProfile': bool(self.zcode_home),
                 'workbuddyProfile': bool(self.workbuddy_home),
+                'grokAppProfile': bool(self.grok_app_home),
                 'geminiTakeout': bool(self.gemini_takeout),
                 'records': self.transfers(), 'routes': [
                     {k: r[k] for k in ('source','target','relation','return_mode','new','resume','live',
@@ -202,6 +206,8 @@ class Console:
                                 else '。请确认默认 reasoningLevel=high')
                 if op == 'transfer' and target == 'workbuddy':
                     outcome += '。已写入 WorkBuddy 独立配置，可用随包运行时按 ID 续聊。桌面列表显示待验证'
+                if op == 'transfer' and target == 'grok-app':
+                    outcome += '。已写入 Grok App 独立配置。新项目须在应用里确认信任后才能执行任务'
                 if op == 'return' and receipt and target in ('opencode', 'opencode-desktop') and data['destination'] == 'original':
                     delivery = json.loads((self.backups / receipt / 'target.json').read_bytes())['delivery']
                     outcome = {'queued': '已入队，原会话下次发言时载入',
@@ -275,7 +281,7 @@ def handler(console):
 
 def serve(args):
     view = Console(Jobs(args.state or DEFAULT_STATE), args.project, args.backup_dir,
-                   args.void_home, args.zcode_home, args.gemini_takeout, args.workbuddy_home)
+                   args.void_home, args.zcode_home, args.gemini_takeout, args.workbuddy_home, args.grok_app_home)
     with ThreadingHTTPServer(('127.0.0.1', args.port), handler(view)) as server:
         print(f'http://127.0.0.1:{server.server_port}/', flush=True)
         try:

@@ -16,6 +16,7 @@ from kimi_session import KimiSession
 from session_flow import SessionFlow
 from void_history import VoidHistory
 from workbuddy_history import WorkBuddyHistory
+from grok_app import GrokAppHistory
 from zcode_history import ZCodeHistory
 
 
@@ -48,6 +49,7 @@ def _branch_home(args, provider):
             "aider": ("originalAiderHome",),
             "void": ("originalVoidHome",),
             "workbuddy": ("originalWorkBuddyHome", "originalFile"),
+            "grok-app": ("originalGrokAppHome", "originalFile"),
             "zcode": ("originalZcodeHome",),
             "claude": ("originalClaudeHome", "originalClaudeFile", "originalFile"),
             "dsh": ("originalDshHome", "originalDshFile", "originalFile"),
@@ -75,7 +77,7 @@ def _home_from_file(path, provider):
     path = Path(path).resolve(strict=True)
     parts = path.parts
     anchor = {"claude": "projects", "workbuddy": "projects", "dsh": "sessions", "kimi": "sessions",
-              "agy": "conversations", "grok": "sessions", "gemini": "tmp"}.get(provider)
+              "agy": "conversations", "grok": "sessions", "grok-app": "sessions", "gemini": "tmp"}.get(provider)
     if anchor not in parts:
         raise ValueError(f"cannot infer {provider} data root from source file")
     index = len(parts) - 1 - tuple(reversed(parts)).index(anchor)
@@ -179,7 +181,7 @@ def branch(args, source, rows, run, project) -> dict:
     native import writers to create an explicitly gated portable projection.
     """
     provider = SessionFlow.FORMATS.get(source.get("provider"))
-    if provider not in {"claude", "dsh", "kimi", "agy", "grok", "gemini", "aider", "void", "zcode", "workbuddy"}:
+    if provider not in {"claude", "dsh", "kimi", "agy", "grok", "grok-app", "gemini", "aider", "void", "zcode", "workbuddy"}:
         raise ValueError("branch provider is not supported by this adapter")
     if not isinstance(rows, list) or not rows:
         raise ValueError("branch requires at least one added row")
@@ -204,7 +206,7 @@ def branch(args, source, rows, run, project) -> dict:
         title = f"MindCore branch {source['native_session_id']}"
         adapters = {"aider": AiderSession, "dsh": DshSession, "kimi": KimiSession, "agy": AgySession,
                     "grok": GrokSession, "gemini": GeminiSession, "void": VoidHistory, "zcode": ZCodeHistory,
-                    "workbuddy": WorkBuddyHistory}
+                    "workbuddy": WorkBuddyHistory, "grok-app": GrokAppHistory}
         options = {"desktop": True} if source["provider"] == "agy-desktop" else {}
         if provider == "zcode":
             options["model"] = model

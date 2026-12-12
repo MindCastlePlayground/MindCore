@@ -155,8 +155,10 @@ class ReadonlyMatrixTests(unittest.TestCase):
                         init_zcode_home(target_home)
                     codex_home = case_root / "codex-home"
                     operations = case_root / "operations"
-                    for directory in (target_home, codex_home, operations):
+                    for directory in (codex_home, operations):
                         directory.mkdir(parents=True, exist_ok=True)
+                    if target != "grok-app":
+                        target_home.mkdir(parents=True, exist_ok=True)
                     address = (["--source-file", str(database)] if provider == "trae-ide"
                                else ["--source-file", str(database), "--takeout-chat", chat]
                                if provider == "gemini-app"

@@ -56,12 +56,17 @@ function preview() {
     $('ability').textContent='写入 ZCode 需要独立配置。启动中控台时用 --zcode-home 指定该目录。'
   else if(b==='workbuddy'&&!state.workbuddyProfile)
     $('ability').textContent='写入 WorkBuddy 需要独立配置。启动中控台时用 --workbuddy-home 指定该目录。'
+  else if(b==='grok-app'&&!state.grokAppProfile)
+    $('ability').textContent='写入 Grok App 需要独立配置。启动中控台时用 --grok-app-home 指定该目录。'
   else if(allowed){
     const offline=[state.voidProfile&&[a,b].includes('void')&&'Void',
+      state.grokAppProfile&&[a,b].includes('grok-app')&&'Grok App',
       state.workbuddyProfile&&[a,b].includes('workbuddy')&&'WorkBuddy',
       state.zcodeProfile&&[a,b].includes('zcode')&&'ZCode'].filter(Boolean)
     if(offline.length)$('ability').textContent+='。请先关闭使用独立配置的 '+offline.join(' 和 ')+' 窗口。'
     if(b==='workbuddy')$('ability').textContent+='随包运行时可按 ID 续聊，桌面列表显示待验证。'
+    if(b==='grok-app')$('ability').textContent+='新项目须在应用里确认信任后才能执行任务。'
+    if(a==='grok-app'&&state.grokAppProfile)$('ability').textContent+='仅与 CLI 历史一致的配对会话支持写回。'
     if(b==='zcode')$('ability').textContent+='指定模型后使用 high 推理级别，留空可稍后在客户端选模型。'
     if(takeout)$('ability').textContent+=(offline.length?'':'。')+'只保存指定聊天的活动。导出记录可能遗漏或截短回复。'
     else if(fileOnly)$('ability').textContent+= (offline.length?'':'。')+'仅支持 VS Code Chat 格式，TRAE Agent 和 SOLO 的历史尚未验证。'

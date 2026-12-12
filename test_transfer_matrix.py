@@ -29,6 +29,7 @@ from claude_session import ClaudeSession
 from dsh_session import DshSession
 from gemini_session import GeminiSession
 from grok_session import GrokSession
+from grok_app import GrokAppHistory
 from kimi_session import KimiSession
 from mindcore import Codex, PortableMigration
 from opencode_session import OpenCodeSession
@@ -42,13 +43,13 @@ ARTIFACT_ROOT = ROOT / ".mindcore" / "transfer-matrix"
 SOURCE_ALIASES = (
     "claude-code", "claude-desktop", "codex", "codex-desktop",
     "opencode", "opencode-desktop", "dsh", "dsh-desktop",
-    "kimi-code", "kimi-desktop", "agy", "agy-desktop", "grok", "gemini-cli", "aider", "void", "zcode", "workbuddy",
+    "kimi-code", "kimi-desktop", "agy", "agy-desktop", "grok", "grok-app", "gemini-cli", "aider", "void", "zcode", "workbuddy",
 )
 TARGET_ALIASES = (
     "claude-code", "claude-desktop", "codex", "codex-desktop",
     "opencode", "opencode-desktop", "kimi-code", "kimi-desktop",
     "dsh", "dsh-desktop", "agy", "grok", "gemini-cli",
-    "agy-desktop", "aider", "void", "zcode", "workbuddy",
+    "agy-desktop", "aider", "void", "zcode", "workbuddy", "grok-app",
 )
 STORAGE = {
     "claude-code": "claude", "claude-desktop": "claude",
@@ -56,7 +57,7 @@ STORAGE = {
     "opencode": "opencode", "opencode-desktop": "opencode",
     "dsh": "dsh", "dsh-desktop": "dsh",
     "kimi-code": "kimi", "kimi-desktop": "kimi",
-    "agy": "agy", "agy-desktop": "agy-desktop", "grok": "grok", "gemini-cli": "gemini",
+    "agy": "agy", "agy-desktop": "agy-desktop", "grok": "grok", "grok-app": "grok-app", "gemini-cli": "gemini",
     "aider": "aider", "void": "void", "zcode": "zcode", "workbuddy": "workbuddy",
 }
 OPEN_CODE_MODEL = "local/fixture"
@@ -162,7 +163,8 @@ def seed_sources(run_root, project, rows, opencode_cli):
     homes = {name: run_root / "source-homes" / name
              for name in set(STORAGE.values()) - {"codex"}}
     for home in homes.values():
-        home.mkdir(parents=True, exist_ok=True)
+        if home.name != "grok-app":
+            home.mkdir(parents=True, exist_ok=True)
 
     claude_id, claude_path = ClaudeSession.import_rows(
         homes["claude"], project, rows, "matrix-claude-source", TITLE)
@@ -180,6 +182,8 @@ def seed_sources(run_root, project, rows, opencode_cli):
     agy_desktop_id, _ = AgySession.import_rows(homes["agy-desktop"], project, rows,
                                                "matrix-agy-desktop-source", TITLE, desktop=True)
     grok_id, _ = GrokSession.import_rows(homes["grok"], project, rows, "matrix-grok-source", TITLE)
+    grok_app_id, _ = GrokAppHistory.import_rows(homes["grok-app"], project, rows,
+                                                "matrix-grok-app-source", TITLE)
     gemini_id, gemini_path = GeminiSession.import_rows(homes["gemini"], project, rows, "matrix-gemini-source", TITLE)
     aider_id, _ = AiderSession.import_rows(homes["aider"], project, rows, "matrix-aider-source", TITLE)
     void_id, _ = VoidHistory.import_rows(homes["void"], project, rows, "matrix-void-source", TITLE)
@@ -199,7 +203,7 @@ def seed_sources(run_root, project, rows, opencode_cli):
            "opencode": opencode_id, "opencode-desktop": opencode_id,
            "dsh": dsh_id, "dsh-desktop": dsh_id,
            "kimi-code": kimi_id, "kimi-desktop": kimi_id,
-           "agy": agy_id, "agy-desktop": agy_desktop_id, "grok": grok_id,
+           "agy": agy_id, "agy-desktop": agy_desktop_id, "grok": grok_id, "grok-app": grok_app_id,
            "gemini-cli": gemini_id, "aider": aider_id, "void": void_id, "zcode": zcode_id,
            "workbuddy": workbuddy_id}
     source_archives = {}
@@ -242,6 +246,9 @@ def seed_sources(run_root, project, rows, opencode_cli):
         elif source_format == "workbuddy":
             raw, _, _ = WorkBuddyHistory.source(homes["workbuddy"], workbuddy_id)
             native_hint = None
+        elif source_format == "grok-app":
+            raw, _, _ = GrokAppHistory.source(homes["grok-app"], grok_app_id)
+            native_hint = grok_app_id
         else:
             path, _, _ = GrokSession.source(homes["grok"], grok_id)
             raw, native_hint = path.read_bytes(), None
@@ -283,6 +290,9 @@ def target_raw(target, receipt, target_home, project, opencode_cli, timeout):
     source_format = SessionFlow.FORMATS[provider]
     if source_format == "void":
         return VoidHistory.source(target_home, session)[0], session
+    if source_format == "grok-app":
+        raw, _, _ = GrokAppHistory.source(target_home, session)
+        return raw, session
     if source_format == "zcode":
         from zcode_history import ZCodeHistory
         raw, _, _ = ZCodeHistory.source(target_home, session)
@@ -351,7 +361,8 @@ def verify_case(case, run_root, homes, source_ids, source_archives, expected_row
     case_id = case["id"]
     case_root = run_root / "cases" / case_id
     target_home = case_root / "target-home"
-    target_home.mkdir(parents=True, exist_ok=True)
+    if target_alias != "grok-app":
+        target_home.mkdir(parents=True, exist_ok=True)
     if target_alias == "zcode":
         init_zcode_home(target_home)
     codex_home = case_root / "codex-home"

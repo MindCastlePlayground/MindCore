@@ -36,7 +36,7 @@ def test_desktop_evidence_follows_the_source_and_does_not_open_an_unconfigured_r
     assert to_void['kimi-code']['desktop_replay'] is None
 
 
-@pytest.mark.parametrize('target', ['void', 'workbuddy'])
+@pytest.mark.parametrize('target', ['void', 'workbuddy', 'grok-app'])
 def test_offline_console_uses_only_configured_profile(tmp_path, target):
     jobs = Jobs(tmp_path / 'jobs.db')
     profile = tmp_path / 'isolated-profile'
@@ -46,7 +46,7 @@ def test_offline_console_uses_only_configured_profile(tmp_path, target):
         with pytest.raises(ValueError):
             view.command('transfer', data)
         assert not next(r for r in view.routes if r['source']==target and r['target']=='dsh')['return_mode']
-        view = Console(jobs, tmp_path, tmp_path / 'backup', **{target + '_home': profile})
+        view = Console(jobs, tmp_path, tmp_path / 'backup', **{target.replace('-', '_') + '_home': profile})
         cmd = view.command('transfer', data)[0]
         assert cmd[cmd.index('--target-home')+1] == str(profile.resolve())
         assert 'untrusted' not in cmd

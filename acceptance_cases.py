@@ -7,7 +7,7 @@ from test_transfer_matrix import SOURCE_ALIASES, STORAGE, TARGET_ALIASES
 
 
 CLIENTS = SOURCE_ALIASES
-DESKTOPS = tuple(alias for alias in CLIENTS if alias.endswith("-desktop") or alias in ("void", "zcode", "workbuddy"))
+DESKTOPS = tuple(alias for alias in CLIENTS if alias.endswith("-desktop") or alias in ("void", "zcode", "workbuddy", "grok-app"))
 DIRECTED = tuple(permutations(CLIENTS, 2))
 CLONES = tuple((alias, alias) for alias in TARGET_ALIASES)
 STORAGE_ALIAS = {}
@@ -79,6 +79,10 @@ NATIVE = {
                          "核对模型历史、更新日志和压缩检查点",
                          "在 Grok CLI 中按会话 ID 打开并核对摘要后的上下文",
                          "追加原会话的消息与检查点，核对摘要和模型历史"),
+    "grok-app": NativeFormat("按侧栏 UUID 读取 Grok App 会话索引和消息，核对关联 CLI 历史",
+                             "在独立配置中写入侧栏和 CLI 历史，校验两端 ID、消息与标题",
+                             "在独立 Grok App 配置的会话列表按 UUID 重开并续聊",
+                             "用回执定位原 messages.json 与 CLI 记录，追加增量并更新侧栏索引"),
     "gemini": NativeFormat("按 UUID 定位项目，读取旧 JSON 或当前 JSONL",
                            "在当前 JSONL 落盘，核对项目索引、摘要及空压缩边界",
                            "在原项目用 gemini --resume 按 UUID 续聊",

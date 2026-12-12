@@ -583,6 +583,10 @@ class GrokSession:
             stage.unlink(missing_ok=True)
 
     @classmethod
+    def import_id(cls, identity):
+        return str(uuid.uuid5(cls._NAMESPACE, str(identity)))
+
+    @classmethod
     def import_rows(cls, home: Path, project: Path, rows: list, identity: str, title: str):
         home, project = Path(home).resolve(), Path(project).resolve()
         if not project.is_dir():
@@ -601,7 +605,7 @@ class GrokSession:
                                'role': row.get('role'), 'text': row['text']})
         identity = str(identity)
         digest = hashlib.sha256(json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        sid = str(uuid.uuid5(cls._NAMESPACE, identity))
+        sid = cls.import_id(identity)
         group = cls._cwd_group(str(project))
         directory = home / "sessions" / group / sid
         summary_path, updates_path = directory / "summary.json", directory / "updates.jsonl"

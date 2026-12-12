@@ -51,7 +51,7 @@ class Chat(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(size))
         messages = request["messages"]
         order = [(m["role"], json.dumps(m.get("content"))) for m in messages if m["role"] != "system"]
-        expected = state.history + [("user", PROMPT)]
+        expected = state.history + [("user", getattr(state, "prompt", PROMPT))]
         if (request.get("model") != state.model or not request.get("stream") or
                 not matches_history(order, expected, getattr(state, "allow_context", False))):
             print("Rejected request", request.get("model") == state.model, bool(request.get("stream")),

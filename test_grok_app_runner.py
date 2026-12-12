@@ -10,6 +10,19 @@ from uuid import uuid4
 import grok_app_runner
 
 
+def test_turn_app_serializes_false_defaults_without_mutating_prefix():
+    baseline = [{"id": "a", "role": "assistant", "content": "prior"}]
+    actual = [dict(baseline[0], isError=False),
+              {"role": "user", "marker": "auto_wake", "content": "continue"},
+              {"role": "assistant", "isError": False, "content": "new answer"}]
+    assert grok_app_runner._turn_reply(actual, baseline, "continue") == "new answer"
+    assert "isError" not in baseline[0]
+    actual[0]["isError"] = True
+    assert grok_app_runner._turn_reply(actual, baseline, "continue") is None
+    actual[0].update(isError=False, content="edited")
+    assert grok_app_runner._turn_reply(actual, baseline, "continue") is None
+
+
 class Store:
     def session(self, identity, value):
         self.saved = value

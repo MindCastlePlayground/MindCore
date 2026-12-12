@@ -157,7 +157,7 @@ class Runner:
             return run(job, store)
         if transport == 'grok-app':
             from grok_app_runner import run
-            return run(job, store)
+            return run(job, store, home=profile.get('home'))
         if transport == 'aider':
             from aider_runner import run
             return run(job, store)
