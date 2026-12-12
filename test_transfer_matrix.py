@@ -24,6 +24,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from agy_session import AgySession
+from aider_session import AiderSession
 from claude_session import ClaudeSession
 from dsh_session import DshSession
 from gemini_session import GeminiSession
@@ -39,12 +40,13 @@ ARTIFACT_ROOT = ROOT / ".mindcore" / "transfer-matrix"
 SOURCE_ALIASES = (
     "claude-code", "claude-desktop", "codex", "codex-desktop",
     "opencode", "opencode-desktop", "dsh", "dsh-desktop",
-    "kimi-code", "kimi-desktop", "agy", "grok", "gemini-cli",
+    "kimi-code", "kimi-desktop", "agy", "agy-desktop", "grok", "gemini-cli", "aider",
 )
 TARGET_ALIASES = (
     "claude-code", "claude-desktop", "codex", "codex-desktop",
     "opencode", "opencode-desktop", "kimi-code", "kimi-desktop",
     "dsh", "dsh-desktop", "agy", "grok", "gemini-cli",
+    "agy-desktop", "aider",
 )
 STORAGE = {
     "claude-code": "claude", "claude-desktop": "claude",
@@ -52,7 +54,8 @@ STORAGE = {
     "opencode": "opencode", "opencode-desktop": "opencode",
     "dsh": "dsh", "dsh-desktop": "dsh",
     "kimi-code": "kimi", "kimi-desktop": "kimi",
-    "agy": "agy", "grok": "grok", "gemini-cli": "gemini",
+    "agy": "agy", "agy-desktop": "agy-desktop", "grok": "grok", "gemini-cli": "gemini",
+    "aider": "aider",
 }
 OPEN_CODE_MODEL = "local/fixture"
 TITLE = "MindCore offline transfer matrix"
@@ -142,7 +145,7 @@ def seed_codex(codex_seed_root, project, claude_home, claude_id):
 
 def seed_sources(run_root, project, rows, opencode_cli):
     homes = {name: run_root / "source-homes" / name
-             for name in ("claude", "opencode", "dsh", "kimi", "agy", "grok", "gemini")}
+             for name in ("claude", "opencode", "dsh", "kimi", "agy", "agy-desktop", "grok", "gemini", "aider")}
     for home in homes.values():
         home.mkdir(parents=True, exist_ok=True)
 
@@ -159,15 +162,19 @@ def seed_sources(run_root, project, rows, opencode_cli):
     dsh_id, _ = DshSession.import_rows(homes["dsh"], project, rows, "matrix-dsh-source", TITLE)
     kimi_id, _ = KimiSession.import_rows(homes["kimi"], project, rows, "matrix-kimi-source", TITLE)
     agy_id, _ = AgySession.import_rows(homes["agy"], project, rows, "matrix-agy-source", TITLE)
+    agy_desktop_id, _ = AgySession.import_rows(homes["agy-desktop"], project, rows,
+                                               "matrix-agy-desktop-source", TITLE, desktop=True)
     grok_id, _ = GrokSession.import_rows(homes["grok"], project, rows, "matrix-grok-source", TITLE)
     gemini_id, gemini_path = GeminiSession.import_rows(homes["gemini"], project, rows, "matrix-gemini-source", TITLE)
+    aider_id, _ = AiderSession.import_rows(homes["aider"], project, rows, "matrix-aider-source", TITLE)
 
     ids = {"claude-code": claude_id, "claude-desktop": claude_id,
            "codex": codex_id, "codex-desktop": codex_id,
            "opencode": opencode_id, "opencode-desktop": opencode_id,
            "dsh": dsh_id, "dsh-desktop": dsh_id,
            "kimi-code": kimi_id, "kimi-desktop": kimi_id,
-           "agy": agy_id, "grok": grok_id, "gemini-cli": gemini_id}
+           "agy": agy_id, "agy-desktop": agy_desktop_id, "grok": grok_id,
+           "gemini-cli": gemini_id, "aider": aider_id}
     source_archives = {}
     # Ensure each seeded physical source really projects to the expected rows.
     for alias in SOURCE_ALIASES:
@@ -191,8 +198,13 @@ def seed_sources(run_root, project, rows, opencode_cli):
             path, _, _ = KimiSession.source(homes["kimi"], kimi_id)
             raw, native_hint = SessionFlow.read(path, alias)
         elif source_format == "agy":
-            path, _, _ = AgySession.source(homes["agy"], agy_id)
+            alias_home = homes["agy-desktop"] if alias == "agy-desktop" else homes["agy"]
+            native_id = agy_desktop_id if alias == "agy-desktop" else agy_id
+            path, _, _ = AgySession.source(alias_home, native_id)
             raw, native_hint = AgySession.snapshot(path), None
+        elif source_format == "aider":
+            path, _, _ = AiderSession.source(homes["aider"], aider_id)
+            raw, native_hint = path.read_bytes(), None
         elif source_format == "gemini":
             raw, native_hint = gemini_path.read_bytes(), None
         else:
@@ -370,7 +382,8 @@ def case_matrix():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--limit", type=int, help="run only the first N cases; default runs all 169")
+    parser.add_argument("--limit", type=int,
+                        help=f"run only the first N cases; default runs all {len(SOURCE_ALIASES) * len(TARGET_ALIASES)}")
     parser.add_argument("--source", choices=SOURCE_ALIASES)
     parser.add_argument("--target", choices=TARGET_ALIASES)
     parser.add_argument("--timeout", type=int, default=60)

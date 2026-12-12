@@ -1,0 +1,232 @@
+"""Local, same-origin UI for one project and an existing MindCore job store."""
+
+import json
+import math
+import os
+import re
+import secrets
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from agent_matrix import matrix
+from mindcore_mcp import DEFAULT_STATE, Jobs
+
+HERE = Path(__file__).resolve().parent
+
+
+def forecast(row, now):
+    total, used, days, reset = (float(row[k]) for k in ('total', 'used', 'days', 'reset'))
+    if not all(math.isfinite(n) for n in (total, used, days, reset)) or not (
+            0 < total <= 1e15 and 0 <= used <= total and 0 < days <= 366 and 0 < reset < 1e11):
+        raise ValueError('请检查用量、总量、周期及重置时间')
+    left = (reset - now) / 86400
+    spent = days - left
+    expired = left <= 0 or spent < 0 or row['updated'] < reset - days * 86400
+    expected = max(0, min(1, spent / days)) * 100
+    actual = used / total * 100
+    sample = (row['updated'] - reset) / 86400 + days
+    return {**row, 'expired': expired, 'actual': actual, 'expected': expected, 'difference': actual - expected,
+            'daily': (total - used) / left if not expired else None,
+            'exhausted': row['updated'] + (total - used) / used * sample * 86400
+                         if not expired and used and sample > 0 else None}
+
+
+class Console:
+    def __init__(self, store, project, backups):
+        self.store = store
+        self.project = project.resolve(strict=True)
+        self.backups = backups.resolve()
+        self.lock = threading.Lock()
+        if not self.project.is_dir():
+            raise ValueError('项目路径须为目录')
+        self.routes = matrix(local=True)
+        self.clients = {r['source']: r['source_installation'] for r in self.routes}
+        with store.connect() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS pools(name TEXT PRIMARY KEY, data TEXT NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS operations(created REAL, project TEXT, kind TEXT, '
+                       'source TEXT, target TEXT, outcome TEXT, receipt TEXT)')
+
+    def transfers(self):
+        result = []
+        for p in self.backups.glob('transfer-*/target.json'):
+            try:
+                if p.resolve() != p:
+                    continue
+                data = json.loads(p.read_bytes())
+                point = data.get('returnPoint', {})
+                if Path(point.get('project') or data.get('projectMapping', {}).get('primary') or '/') != self.project:
+                    continue
+                result.append({'name': p.parent.name, 'when': p.stat().st_mtime,
+                               'source': data.get('sourceProvider'), 'target': data['provider'],
+                               'id': data.get('threadId') or data.get('sessionId'), 'canReturn': bool(point),
+                               'mode': data.get('compaction', {}).get('mode', 'none')})
+            except (OSError, KeyError, ValueError, TypeError):
+                continue
+        return sorted(result, key=lambda row: row['when'], reverse=True)
+
+    def state(self):
+        with self.store.connect() as db:
+            tasks = db.execute("""SELECT job_id,caller,cwd,created,updated,status,session_id,ack,cancel,
+                json_extract(spec,'$.agent') AS agent, json_extract(spec,'$.mode') AS mode,
+                json_extract(spec,'$.parent_job_id') AS parent, json_extract(spec,'$.root_caller') AS root,
+                json_extract(spec,'$.wake_notification') AS wake, json_extract(spec,'$.model') AS model
+                FROM jobs ORDER BY created DESC""")
+            jobs = [dict(t) for t in tasks]
+            ops = [dict(t) for t in db.execute('SELECT * FROM operations ORDER BY created DESC')]
+            pools = [forecast(json.loads(p[0]), time.time()) for p in db.execute('SELECT data FROM pools ORDER BY name')]
+        return {'project': str(self.project), 'clients': self.clients, 'jobs': jobs, 'ops': ops, 'pools': pools,
+                'records': self.transfers(), 'routes': [
+                    {k: r[k] for k in ('source','target','relation','return_mode','new','resume','live',
+                                        'new_branch','transport','native_resume_by_id','resume_model_condition',
+                                        'compact_before','compact_after')}
+                    for r in self.routes]}
+
+    def quota(self, data):
+        name = str(data['name']).strip()
+        agents = data['agents']
+        if not name or len(name) > 80 or not isinstance(agents, list) or not agents or not set(agents) <= self.clients.keys():
+            raise ValueError('请填写额度池名称并选择本机入口')
+        now = time.time()
+        row = dict(name=name, agents=list(dict.fromkeys(agents)), updated=now,
+                   **{k: float(data[k]) for k in ('total', 'used', 'days', 'reset')})
+        forecast(row, now)
+        with self.store.connect() as db:
+            db.execute('INSERT OR REPLACE INTO pools VALUES(?,?)', (name, json.dumps(row)))
+        return {'message': '额度已更新'}
+
+    def command(self, op, data):
+        common = ['--backup-dir', str(self.backups)]
+        if op == 'transfer':
+            source, target = data['source'], data['target']
+            route = next((r for r in self.routes if r['source'] == source and r['target'] == target), None)
+            if not route or route['relation'] == 'unverified':
+                raise ValueError('这条路径暂无可用的迁移接口')
+            args = ['transfer', '--from', source, '--to', target, '--project', str(self.project),
+                    '--session=' + data['session'], '--compact=' + data['compact']]
+            options = ('model', 'context-window', 'compact-provider', 'compact-model', 'reserve-tokens', 'keep-recent')
+        elif op == 'return':
+            item = next((r for r in self.transfers() if r['name'] == data['name'] and r['canReturn']), None)
+            if not item:
+                raise ValueError('当前项目未找到可回迁的记录')
+            source, target = item['target'], item['source']
+            args = ['return', '--migration', str(self.backups / item['name']), '--destination=' + data['destination']]
+            options = ('branch-model',)
+            if data.get('projection') is True:
+                args.append('--allow-projection')
+        else:
+            raise ValueError('未知操作')
+        for option in options:
+            if data.get(option):
+                args.append(f'--{option}={data[option]}')
+        return [sys.executable, '-B', str(HERE / 'mindcore.py'), *args, *common], source, target
+
+    def post(self, op, data):
+        if op == 'quota':
+            return self.quota(data)
+        if not self.lock.acquire(blocking=False):
+            raise ValueError('本项目正在流转，请等本次操作结束')
+        try:
+            cmd, source, target = self.command(op, data)
+            started, outcome, receipt = time.time(), '失败', ''
+            try:
+                result = subprocess.run(cmd, cwd=HERE, stdin=subprocess.DEVNULL, capture_output=True,
+                                        env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+                                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                text = result.stdout.decode('utf-8', 'replace')
+                match = re.search(r'本次操作记录 (.+)', text)
+                receipt = Path(match[1].strip()).name if match else ''
+                if result.returncode:
+                    err = result.stderr.decode('utf-8', 'replace')
+                    for key in ('模型','未识别','上下文','超过','摘要','预留','未找到','找不到','压缩','allow-projection',
+                                '历史','project','session','原会话','预算','不存在','登录','仍在写入','OpenCode Go'):
+                        if key in err:
+                            raise ValueError('操作未完成，请检查' + key + '相关配置与操作记录')
+                    raise ValueError('操作未完成，请核对 ID、项目与客户端状态')
+                outcome = '完成' if receipt else '无增量'
+                if op == 'transfer' and not any(r['name'] == receipt and r['canReturn'] for r in self.transfers()):
+                    outcome = '已迁出，自动回迁不可用'
+                if op == 'return' and receipt and target in ('opencode', 'opencode-desktop') and data['destination'] == 'original':
+                    delivery = json.loads((self.backups / receipt / 'target.json').read_bytes())['delivery']
+                    outcome = {'queued': '已入队，原会话下次发言时载入',
+                               'consumed': '已载入原会话历史'}[delivery['state']]
+                return {'message': outcome, 'receipt': receipt}
+            finally:
+                with self.store.connect() as db:
+                    db.execute('INSERT INTO operations VALUES(?,?,?,?,?,?,?)',
+                               (started, str(self.project), op, source, target, outcome, receipt))
+        finally:
+            self.lock.release()
+
+
+def handler(console):
+    key = secrets.token_urlsafe()
+    template = (HERE / 'console.html').read_text(encoding='utf-8')
+    script = (HERE / 'console.js').read_text(encoding='utf-8')
+    page = template.replace(' src="console.js">', '>' + script).replace('__NONCE__', key)
+
+    class Request(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self, value, status=200, html=False):
+            body = (value if html else json.dumps(value, ensure_ascii=False)).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', ('text/html' if html else 'application/json') + '; charset=utf-8')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Content-Security-Policy', f"default-src 'self'; script-src 'nonce-{key}'; "
+                             "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def authorized(self, write=False):
+            host = f'127.0.0.1:{self.server.server_port}'
+            if self.headers.get('Host') != host:
+                return False
+            if write and self.headers.get('Origin') != 'http://' + host:
+                return False
+            return self.headers.get('X-MindCore') == key or (not write and self.path == '/')
+
+        def do_GET(self):
+            if not self.authorized():
+                return self.respond({}, 403)
+            if self.path == '/':
+                return self.respond(page, html=True)
+            if self.path == '/state':
+                return self.respond(console.state())
+            self.respond({}, 404)
+
+        def do_POST(self):
+            if not self.authorized(True):
+                return self.respond({}, 403)
+            try:
+                size = int(self.headers.get('Content-Length', '0'))
+                if not 0 < size <= 32768:
+                    raise ValueError('请求大小无效')
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict):
+                    raise ValueError('请输入有效参数')
+                result = console.post(self.path[1:], data)
+            except (TypeError, KeyError, ValueError, OverflowError) as error:
+                return self.respond({'message': str(error) if type(error) is ValueError else '参数无效'}, 400)
+            except (OSError, sqlite3.Error, subprocess.SubprocessError):
+                return self.respond({'message': '本机存储或客户端不可用'}, 500)
+            self.respond(result)
+    return Request
+
+
+def serve(args):
+    view = Console(Jobs(args.state or DEFAULT_STATE), args.project, args.backup_dir)
+    with ThreadingHTTPServer(('127.0.0.1', args.port), handler(view)) as server:
+        print(f'http://127.0.0.1:{server.server_port}/', flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+    return 0

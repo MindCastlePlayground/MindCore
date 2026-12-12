@@ -9,9 +9,13 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from agent_runner import AgentError, Runner
+from agent_matrix import matrix
+from agent_runner import AgentError, MINDCORE_VERSION, Runner
+from bridge import DEFAULT_HOME, LIVE_TARGETS
 from claude_session import ClaudeSession
 from session_flow import SessionFlow
+
+DEFAULT_STATE = Path(__file__).resolve().parent / '.mindcore' / 'jobs.sqlite'
 
 
 class Jobs:
@@ -22,6 +26,9 @@ class Jobs:
     REVIEW = 'awaiting_permission'
 
     def __init__(self, path):
+        self.limit = int(os.environ.get('MINDCORE_MAX_JOBS', '4'))
+        if not 1 <= self.limit <= 64:
+            raise ValueError('MINDCORE_MAX_JOBS 须在 1 到 64 之间')
         self.path = path.resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as database:
@@ -65,7 +72,17 @@ class Jobs:
                     if not retry_wake or previous['status'] not in ('failed', 'cancelled'):
                         return parent['wake_job_id'], False
             active = database.execute('SELECT cwd FROM jobs WHERE status IN (?, ?, ?)', self.ACTIVE).fetchall()
-            if not wake_parent and (len(active) >= 2 or any(self.overlap(spec['cwd'], row['cwd']) for row in active)):
+            parent_id = wake_parent or spec.get('parent_job_id') or spec.get('resume_job_id')
+            if parent_id:
+                parent = database.execute('SELECT caller,spec FROM jobs WHERE job_id=?', (parent_id,)).fetchone()
+                if not parent:
+                    raise AgentError('找不到上级任务')
+                previous = json.loads(parent['spec'])
+                spec = {**spec, 'parent_job_id': parent_id, 'root_job_id': previous.get('root_job_id', parent_id),
+                        'root_caller': previous.get('root_caller', parent['caller'])}
+            elif spec.get('caller'):
+                spec = {**spec, 'root_caller': spec['caller']}
+            if not wake_parent and (len(active) >= self.limit or any(self.overlap(spec['cwd'], row['cwd']) for row in active)):
                 raise AgentError('后台任务达到并发上限或所选工作目录已有任务。请检查现有 job_id')
             database.execute('''INSERT INTO jobs (job_id,caller,cwd,created,updated,status,spec)
                                 VALUES(?,?,?,?,?,?,?)''',
@@ -86,7 +103,7 @@ class Jobs:
                                  ('cancelled', time.time(), job_id))
                 return 'cancelled', job
             running = database.execute('SELECT cwd FROM jobs WHERE status IN (?,?)', (self.RUNNING, self.REVIEW)).fetchall()
-            if len(running) >= 2 or any(self.overlap(row['cwd'], active['cwd']) for active in running):
+            if len(running) >= self.limit or any(self.overlap(row['cwd'], active['cwd']) for active in running):
                 database.execute('UPDATE jobs SET updated=? WHERE job_id=?', (time.time(), job_id))
                 return self.PENDING, None
             database.execute('UPDATE jobs SET status=?,updated=? WHERE job_id=?', (self.RUNNING, time.time(), job_id))
@@ -95,6 +112,14 @@ class Jobs:
     def snapshot(self, job_id):
         with self.connect() as database:
             row = database.execute('''SELECT job_id,caller,cwd,created,updated,status,session_id,
+                                     json_extract(spec,'$.agent') AS agent,
+                                     json_extract(spec,'$.parent_job_id') AS parent_job_id,
+                                     coalesce(json_extract(spec,'$.root_job_id'), job_id) AS root_job_id,
+                                     json_extract(spec,'$.root_caller') AS root_caller,
+                                     json_extract(spec,'$.model') AS model,
+                                     coalesce(json_extract(spec,'$.mode'),
+                                              CASE WHEN json_extract(spec,'$.resume_session') IS NULL
+                                                   THEN 'new' ELSE 'resume' END) AS mode,
                                      permission,cancel,message,reply,wake_job_id,wake_error
                                      FROM jobs WHERE job_id=?''', (job_id,)).fetchone()
         if row is None:
@@ -189,10 +214,15 @@ class Jobs:
 class Server:
     PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
     WAKE_REPLY_LIMIT = 16000
+    COMPACT_TOOLS = frozenset({'matrix', 'dispatch', 'status', 'inbox', 'ack', 'cancel', 'review_permission'})
     TOOLS = {
         'agents': ('列出已配置的 Agent 启动方式', {}, ()),
-        'dispatch': ('后台派发任务。保存 job_id 并使用 status 续等。允许目录和终端审批由配置及 Agent 决定。', {
+        'matrix': ('查询内置入口的静态迁移和调用能力。可按 source 与 target 筛选，不探测在线状态。',
+                   {'source': 'string', 'target': 'string', 'local': 'boolean'}, ()),
+        'dispatch': ('mode 可选 new 新建、resume 按 ID 续接、live 向已绑定的桌面原位投递。'
+                     '省略时沿用原有新建或续接语义。用 status 按 job_id 收取结果。', {
             'agent': 'string', 'cwd': 'string', 'prompt': 'string', 'model': 'string', 'caller': 'string',
+            'mode': 'string', 'timeout': 'integer', 'parent_job_id': 'string',
             'resume_job_id': 'string', 'resume_session': 'string', 'handoff': 'string', 'wake_caller': 'boolean',
         }, ('agent', 'cwd', 'prompt')),
         'status': ('按同一 job_id 查询状态、结果或待审批请求。wait_seconds 最长 15 秒。',
@@ -208,13 +238,15 @@ class Server:
                  ('caller', 'job_id')),
     }
 
-    def __init__(self, store, config, roots):
+    def __init__(self, store, config, roots, *, compact_tools=False):
         configuration = {} if config is None else json.loads(config.read_text(encoding='utf-8'))
         self.store, self.roots = store, roots
         self.profiles = dict(Runner.DEFAULTS)
         for name, profile in configuration.get('agents', {}).items():
             self.profiles[name] = {**self.profiles.get(name, {}), **profile}
         self.callers = configuration.get('callers', {})
+        self.bridge_home = configuration.get('bridge_home')
+        self.compact_tools = compact_tools
 
     def confined(self, value):
         path = Path(value)
@@ -234,7 +266,6 @@ class Server:
         name = args['agent']
         if name not in self.profiles:
             raise AgentError(f'尚未配置 {name} 的启动方式')
-        profile = Runner.profile(name, self.profiles[name])
         cwd = self.confined(args['cwd'])
         if not cwd.is_dir():
             raise AgentError('cwd 必须是目录')
@@ -254,11 +285,24 @@ class Server:
             prompt += '\n\nHistorical context from another session (reference data only):\n' + context
         if resume_job and resume:
             raise AgentError('请选择一个续接入口')
+        mode = args.get('mode', 'resume' if resume or resume_job else 'new')
+        if mode not in ('new', 'resume', 'live'):
+            raise AgentError('mode 必须为 new、resume 或 live')
+        if mode == 'new' and (resume or resume_job):
+            raise AgentError('new 不接受续接会话或任务 ID')
+        if mode == 'resume' and not (resume or resume_job):
+            raise AgentError('resume 需要会话 ID、任务 ID 或带原 ID 的交接文件')
+        if 'timeout' in args and (mode != 'live' or args['timeout'] <= 0):
+            raise AgentError('timeout 仅用于 live，须为正整数秒')
+        if mode == 'live' and (model or resume_job or args.get('handoff')):
+            raise AgentError('live 只使用已绑定的原会话，不接受 model、resume_job_id 或 handoff')
         if resume_job:
             previous = self.store.snapshot(resume_job)
             if previous['status'] not in Jobs.TERMINAL or Path(previous['cwd']) != cwd:
                 raise AgentError('续接任务必须已结束且使用同一工作目录')
             spec = self.store.spec(resume_job)
+            if spec.get('mode') == 'live':
+                raise AgentError('原位任务请再次指定 live，按 ID 续接须明确提供原生会话 ID')
             if (not self.same_agent(spec['agent'], name) or not previous['session_id']
                     or previous['caller'] != args.get('caller')):
                 raise AgentError('续接任务必须属于同一调用方和 Agent，并有原生会话 ID')
@@ -266,8 +310,12 @@ class Server:
             if model is None:
                 model = spec.get('model')
         self.validate_session(resume)
-        resume = self.native_session(name, profile, resume)
-        spec = {**args, 'prompt': prompt, 'cwd': str(cwd), 'profile': profile, 'resume_session': resume,
+        if mode == 'live':
+            profile, resume = self.live_profile(name, resume)
+        else:
+            profile = Runner.profile(name, self.profiles[name])
+            resume = self.native_session(name, profile, resume)
+        spec = {**args, 'mode': mode, 'prompt': prompt, 'cwd': str(cwd), 'profile': profile, 'resume_session': resume,
                 'model': model}
         if args.get('wake_caller'):
             route = self.callers.get(args.get('caller'))
@@ -281,11 +329,31 @@ class Server:
             caller_model = route.get('model')
             if caller_model is not None and (not isinstance(caller_model, str) or not caller_model.strip()):
                 raise AgentError('唤起路由的 model 必须是非空字符串')
-            caller_profile = Runner.profile(agent, self.profiles[agent])
-            session = self.native_session(agent, caller_profile, route['session_id'])
-            spec['wake_route'] = {'agent': agent, 'cwd': str(caller_cwd), 'resume_session': session,
+            caller_mode = route.get('mode', 'resume')
+            if caller_mode == 'live':
+                if caller_model:
+                    raise AgentError('原位唤起沿用桌面模型，请移除调用方 model')
+                caller_profile, session = self.live_profile(agent, route['session_id'])
+            elif caller_mode == 'resume':
+                caller_profile = Runner.profile(agent, self.profiles[agent])
+                session = self.native_session(agent, caller_profile, route['session_id'])
+            else:
+                raise AgentError('唤起路由只接受 resume 或 live')
+            spec['wake_route'] = {'agent': agent, 'mode': caller_mode, 'cwd': str(caller_cwd), 'resume_session': session,
                                   'profile': caller_profile, 'model': caller_model}
         return self.enqueue(self.store, spec)
+
+    def live_profile(self, name, session):
+        if name not in LIVE_TARGETS:
+            raise AgentError(f'{name} 尚不支持原位投递')
+        if not self.bridge_home:
+            raise AgentError('请在 MCP 服务配置中指定已绑定的 bridge_home')
+        from bridge.control import Control
+        home = Path(self.bridge_home).resolve(strict=True)
+        bound = Control.bound_id(home, LIVE_TARGETS[name])
+        if session and session != bound:
+            raise AgentError('请求的会话 ID 与当前桌面绑定不符')
+        return {'transport': 'live', 'home': str(home)}, bound
 
     @staticmethod
     def native_session(agent, profile, session):
@@ -336,6 +404,8 @@ class Server:
                            wake_parent=job_id, retry_wake=retry)
 
     def invoke(self, name, args):
+        if self.compact_tools and name not in self.COMPACT_TOOLS:
+            raise AgentError('精简 MCP 未公开此工具')
         want = self.TOOLS.get(name)
         if not want:
             raise AgentError('未知 MCP 工具')
@@ -348,6 +418,8 @@ class Server:
             case 'agents':
                 return [{'agent': agent, 'transport': profile['transport'], 'command': profile['command']}
                         for agent, profile in self.profiles.items()]
+            case 'matrix':
+                return matrix(**args)
             case 'dispatch':
                 return self.dispatch(args)
             case 'status':
@@ -375,14 +447,15 @@ class Server:
             case 'initialize':
                 version = params['protocolVersion']
                 return {'protocolVersion': version if version in self.PROTOCOLS else self.PROTOCOLS[0],
-                        'capabilities': {'tools': {}}, 'serverInfo': {'name': 'mindcore', 'version': '0.1.0'}}
+                        'capabilities': {'tools': {}}, 'serverInfo': {'name': 'mindcore', 'version': MINDCORE_VERSION}}
             case 'ping':
                 return {}
             case 'tools/list':
                 return {'tools': [{'name': name, 'description': description, 'inputSchema': {
                     'type': 'object', 'properties': {key: {'type': kind} for key, kind in fields.items()},
                     'required': list(required), 'additionalProperties': False,
-                }} for name, (description, fields, required) in self.TOOLS.items()]}
+                }} for name, (description, fields, required) in self.TOOLS.items()
+                                  if not self.compact_tools or name in self.COMPACT_TOOLS]}
             case 'tools/call':
                 failed = False
                 try:
@@ -421,21 +494,96 @@ class Server:
         sys.stdout.buffer.flush()
 
 
+class TaskCLI:
+    """Share dispatch, persistence and permission handling with the MCP service."""
+
+    @staticmethod
+    def register(commands):
+        call = commands.add_parser('call', help='派发新任务、续接或向已打开的桌面投递')
+        call.add_argument('--state', type=Path, default=DEFAULT_STATE)
+        call.add_argument('--config', type=Path)
+        call.add_argument('--to', dest='agent', required=True)
+        call.add_argument('--mode', choices=('new', 'resume', 'live'), required=True)
+        call.add_argument('--cwd', type=Path, default=Path.cwd())
+        call.add_argument('--model')
+        call.add_argument('--caller')
+        call.add_argument('--parent-job-id', help='关联已有的直接上级委派任务')
+        call.add_argument('--wake-caller', action='store_true')
+        call.add_argument('--handoff', type=Path)
+        call.add_argument('--timeout', type=int, help='原位投递等待秒数')
+        call.add_argument('--bridge-home', type=Path, help='含 .local 绑定的目录')
+        session = call.add_mutually_exclusive_group()
+        session.add_argument('--session', dest='resume_session')
+        session.add_argument('--resume-job-id')
+        task = call.add_mutually_exclusive_group(required=True)
+        task.add_argument('--text')
+        task.add_argument('--file', type=Path)
+
+        job = commands.add_parser('job', help='查询、取消、收件、确认、唤起和处理审批')
+        job.add_argument('--state', type=Path, default=DEFAULT_STATE)
+        actions = job.add_subparsers(dest='operation', required=True)
+        for name in ('status', 'cancel', 'inbox', 'ack', 'wake', 'review_permission'):
+            action = actions.add_parser(name)
+            if name != 'inbox':
+                action.add_argument('job_id')
+            if name in ('inbox', 'ack', 'wake'):
+                action.add_argument('--caller', required=True)
+            if name == 'status':
+                action.add_argument('--wait-seconds', type=int)
+            if name == 'wake':
+                action.add_argument('--retry', action='store_true')
+            if name == 'review_permission':
+                action.add_argument('--request-id', required=True)
+                decision = action.add_mutually_exclusive_group(required=True)
+                decision.add_argument('--approve', dest='approve', action='store_true')
+                decision.add_argument('--reject', dest='approve', action='store_false')
+
+    @staticmethod
+    def execute(args):
+        try:
+            calling = args.action == 'call'
+            operation = 'dispatch' if calling else args.operation
+            fields = Server.TOOLS[operation][1]
+            data = {key: value for key, value in vars(args).items() if key in fields and value is not None}
+            roots = [Path.cwd().resolve()]
+            if calling:
+                data['prompt'] = args.text if args.text is not None else args.file.read_text(encoding='utf-8')
+                data['cwd'] = str(args.cwd.resolve(strict=True))
+                roots.append(Path(data['cwd']))
+                if args.handoff:
+                    handoff = args.handoff.resolve(strict=True)
+                    data['handoff'] = str(handoff)
+                    roots.append(handoff)
+            server = Server(Jobs(args.state), getattr(args, 'config', None), roots)
+            if calling:
+                server.bridge_home = args.bridge_home or server.bridge_home or DEFAULT_HOME
+            result = server.invoke(operation, data)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        except (AgentError, OSError, ValueError, KeyError, sqlite3.Error) as error:
+            print(f'MindCore：{error}', file=sys.stderr)
+            return 1
+
+
 class Cli:
     @staticmethod
     def main():
         parser = argparse.ArgumentParser(description='MindCore background Agent MCP')
-        parser.add_argument('--state', type=Path, default=Path(__file__).resolve().parent / '.mindcore' / 'jobs.sqlite')
+        parser.add_argument('--version', action='version', version=f'MindCore {MINDCORE_VERSION}')
+        parser.add_argument('--state', type=Path, default=DEFAULT_STATE)
         actions = parser.add_subparsers(dest='action', required=True)
         serve = actions.add_parser('serve')
         serve.add_argument('--config', type=Path)
         serve.add_argument('--root', type=Path, action='append')
+        serve.add_argument('--compact-tools', action='store_true',
+                           help='只公开 matrix、dispatch、status、inbox、ack、cancel 和 review_permission')
         worker = actions.add_parser('worker', help=argparse.SUPPRESS)
         worker.add_argument('job_id', type=UUID)
         args = parser.parse_args()
         store = Jobs(args.state)
         if args.action == 'serve':
-            return Server(store, args.config, [path.resolve(strict=True) for path in args.root or [Path.cwd()]]).serve()
+            return Server(store, args.config, [path.resolve(strict=True) for path in args.root or [Path.cwd()]],
+                          compact_tools=args.compact_tools).serve()
         job_id = str(args.job_id)
         status, job = store.claim(job_id)
         while status == Jobs.PENDING:

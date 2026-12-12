@@ -22,6 +22,7 @@ class GrokSession:
 
     _NAMESPACE = uuid.UUID("3b7d0ef9-2eba-5c4a-a0a8-4ad0df8f6bc8")
     _UPDATES = 'updates.jsonl'
+    _EVENTS = 'events.jsonl'
     _CHECKPOINT_DIR = 'compaction_checkpoints'
     _SUMMARY_PREAMBLE = ('This session is being continued from a previous conversation that ran out of context. '
                          'The summary below covers the earlier portion of the conversation.\n\n')
@@ -45,10 +46,11 @@ class GrokSession:
             if info.get("id") != sid:
                 continue
             cwd = info.get("cwd")
-            updates = directory / "updates.jsonl"
-            if isinstance(cwd, str) and cwd and updates.is_file():
+            updates = directory / cls._UPDATES
+            events = directory / cls._EVENTS
+            if isinstance(cwd, str) and cwd and (updates.is_file() or events.is_file()):
                 title = summary.get("generated_title") or summary.get("session_summary")
-                matches.append((updates, Path(cwd), title if isinstance(title, str) else None))
+                matches.append((updates if updates.is_file() else events, Path(cwd), title if isinstance(title, str) else None))
         if not matches:
             raise FileNotFoundError(f"Grok session not found or invalid: {sid}")
         if len(matches) != 1:
@@ -57,6 +59,15 @@ class GrokSession:
 
     @classmethod
     def snapshot(cls, source, raw):
+        if Path(source).name == cls._EVENTS:
+            stream = BytesIO()
+            with ZipFile(stream, 'w') as archive:
+                archive.writestr(ZipInfo(cls._EVENTS), raw)
+                for name in ("chat_history.jsonl", "summary.json"):
+                    companion = Path(source).parent / name
+                    if companion.is_file() and not companion.is_symlink():
+                        archive.writestr(ZipInfo(name), companion.read_bytes())
+            return stream.getvalue()
         checkpoints = {}
         companions = {}
         directory = (source.parent / cls._CHECKPOINT_DIR).resolve()
@@ -118,12 +129,54 @@ class GrokSession:
             return cls.parse_updates(raw, native_hint, {})
         try:
             with ZipFile(BytesIO(raw)) as archive:
+                names = set(archive.namelist())
+                if cls._UPDATES not in names and cls._EVENTS in names:
+                    return cls.parse_chat_history(archive.read("chat_history.jsonl"), archive.read("summary.json"), native_hint)
                 updates = archive.read(cls._UPDATES)
                 checkpoints = {name: archive.read(name) for name in archive.namelist()
                                if name.startswith(cls._CHECKPOINT_DIR + '/')}
             return cls.parse_updates(updates, native_hint, checkpoints)
         except (BadZipFile, KeyError) as error:
             raise ValueError('Grok 会话快照缺少原生更新日志') from error
+
+    @classmethod
+    def parse_chat_history(cls, raw, summary_raw, native_hint=None):
+        try:
+            summary = json.loads(summary_raw)
+            native = (summary.get("info") or {}).get("id")
+            if not isinstance(native, str) or not native:
+                raise ValueError
+            if native_hint is not None and native != native_hint:
+                raise ValueError("Grok session ID mismatch")
+            items = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            raise ValueError("Grok chat history or summary is invalid") from exc
+        records, opaque, bad = [], 0, []
+        for index, item in enumerate(items, 1):
+            if not isinstance(item, dict):
+                bad.append(index)
+                continue
+            kind = item.get("type")
+            if kind == "user" and item.get("synthetic_reason") == "compaction_meta":
+                content = item.get("content")
+                text = "\n".join(part.get("text", "") for part in content
+                                  if isinstance(part, dict) and part.get("type") == "text") if isinstance(content, list) else ""
+                records.append({"id": f"chat:{index}", "kind": "compact", "role": None, "text": text})
+            elif kind in {"user", "assistant"}:
+                content = item.get("content")
+                if isinstance(content, list):
+                    text = "\n".join(part.get("text", "") for part in content
+                                      if isinstance(part, dict) and part.get("type") == "text")
+                else:
+                    text = content if isinstance(content, str) else ""
+                if text.strip():
+                    records.append({"id": str(item.get("prompt_index", f"chat:{index}")), "kind": "message",
+                                    "role": kind, "text": text})
+            elif kind in {"reasoning", "tool_result", "system"}:
+                opaque += 1
+        if not records:
+            raise ValueError("Grok chat history contains no portable messages or compact points")
+        return native, records, opaque, bad
 
     @classmethod
     def parse_updates(cls, raw, native_hint, checkpoints):
@@ -199,6 +252,8 @@ class GrokSession:
         """Append portable messages to a native Grok session without rewriting its history."""
         path, backup = Path(path), Path(backup)
         sid = cls._safe_id(session)
+        if path.name == cls._EVENTS:
+            return cls._return_chat_rows(path, original, sid, rows, backup)
         if path.name != cls._UPDATES or path.parent.name != sid or path.is_symlink():
             raise ValueError("Grok updates path and session ID do not match")
         path = path.resolve(strict=True)
@@ -410,6 +465,70 @@ class GrokSession:
         return path
 
     @classmethod
+    def _return_chat_rows(cls, path, original, sid, rows, backup):
+        if path.parent.name != sid or path.is_symlink() or not backup.is_dir():
+            raise ValueError("Grok events path and session ID do not match or backup is invalid")
+        with ZipFile(BytesIO(original)) as archive:
+            if archive.read(cls._EVENTS) != path.read_bytes():
+                raise ValueError("Grok events changed after the supplied snapshot")
+            original_chat = archive.read("chat_history.jsonl")
+            original_summary = archive.read("summary.json")
+        native, prior, _, bad = cls.parse_chat_history(original_chat, original_summary, sid)
+        if native != sid or bad:
+            raise ValueError("Grok original snapshot is invalid or has a different session ID")
+        normalized = []
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict) or row.get("kind") not in {"message", "compact"} or not isinstance(row.get("text"), str):
+                raise ValueError(f"invalid portable row at index {index}")
+            role = row.get("role")
+            if row["kind"] == "message" and role not in {"user", "assistant"}:
+                raise ValueError(f"invalid portable role at index {index}")
+            if row["kind"] == "compact" and role is not None:
+                raise ValueError(f"compact row at index {index} must have null role")
+            normalized.append({"id": str(row.get("id", index)), "kind": row["kind"], "role": role, "text": row["text"]})
+        chat_path, summary_path = path.with_name("chat_history.jsonl"), path.with_name("summary.json")
+        if chat_path.is_symlink() or summary_path.is_symlink():
+            raise ValueError("Grok companion files must be local to the session")
+        current_chat = chat_path.read_bytes()
+        original_items = [json.loads(line) for line in original_chat.splitlines() if line.strip()]
+        items = list(original_items)
+        compact = False
+        for row in normalized:
+            if row["kind"] == "compact":
+                items = ([{"type": "user", "content": [{"type": "text", "text": row["text"]}],
+                           "synthetic_reason": "compaction_meta"}] if row["text"] else items)
+                compact = compact or bool(row["text"])
+            elif row["role"] == "user":
+                items.append({"type": "user", "content": [{"type": "text", "text": row["text"]}]})
+            else:
+                items.append({"type": "assistant", "content": row["text"]})
+        appended = b"".join(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode() + b"\n" for item in items)
+        appended_items = items[len(original_items):]
+        appended_chat = b"".join(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode() + b"\n" for item in appended_items)
+        expected_chat = appended if compact else current_chat + (b"" if not appended_chat or current_chat.endswith((b"\n", b"\r")) else b"\n") + appended_chat
+        original_summary_obj = json.loads(original_summary)
+        current_summary = json.loads(summary_path.read_bytes())
+        updated = dict(original_summary_obj)
+        stamp = int(time.time())
+        updated["updated_at"] = datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        for field in ("num_messages", "num_chat_messages"):
+            if field in updated:
+                updated[field] = int(updated[field]) + len(normalized)
+        expected_summary = (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode()
+        if current_chat not in {original_chat, expected_chat} or current_summary not in (original_summary_obj, updated):
+            raise ValueError("Grok chat history changed since snapshot; refusing to append")
+        if current_chat == expected_chat and current_summary == updated:
+            return path
+        original_path = backup / "original-grok-snapshot.bin"
+        if original_path.exists() and original_path.read_bytes() != original:
+            raise ValueError("backup contains different original Grok snapshot bytes")
+        if not original_path.exists():
+            cls._write_exclusive(original_path, original)
+        cls._atomic_write(chat_path, expected_chat)
+        cls._atomic_write(summary_path, expected_summary)
+        return path
+
+    @classmethod
     def _finish_return_projection(cls, summary_path, chat_path, original_summary, original_chat,
                                   summary, rows, stamp, expected_chat):
         updated = dict(summary)
@@ -529,7 +648,7 @@ class GrokSession:
         summary = {"info": {"id": sid, "cwd": str(project)}, "session_summary": title,
                    "generated_title": title, "title_is_manual": False,
                    "created_at": stamp, "updated_at": stamp, "num_messages": len(records),
-                   "num_chat_messages": len(records), "current_model_id": "grok-build", "chat_format_version": 1,
+                   "num_chat_messages": len(records), "current_model_id": "grok-4.7", "chat_format_version": 1,
                    "mindcore_identity": identity, "mindcore_rows_sha256": digest}
         directory.parent.mkdir(parents=True, exist_ok=True)
         if not directory.exists():

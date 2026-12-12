@@ -32,8 +32,8 @@ class NativeFormat:
     return_delta: str
 
 
-# The physical record is shared by CLI and Desktop variants, while opening and
-# continuing a conversation in the actual client are distinct checks.
+# Aliases share a native store only when STORAGE maps them to the same key;
+# opening and continuing a conversation remain distinct client checks.
 NATIVE = {
     "codex": NativeFormat("通过 App Server 按线程 ID 取得原始 rollout",
                           "导入并读取目标线程，核对 rollout 和压缩兼容标记",
@@ -59,6 +59,10 @@ NATIVE = {
                         "读取目标 SQLite 步骤、顺序和压缩记录",
                         "在 Antigravity CLI 内按会话 ID 打开并续聊",
                         "在 SQLite 事务中追加步骤，核对原步骤未改动"),
+    "agy-desktop": NativeFormat("按桌面会话 ID 从独立 Antigravity SQLite 导出步骤",
+                                 "读取桌面目标 SQLite 步骤、顺序和压缩记录",
+                                 "在 Antigravity Desktop 会话列表按 ID 打开并续聊",
+                                 "在桌面 SQLite 事务中追加步骤，核对原步骤未改动"),
     "grok": NativeFormat("读取会话更新日志、摘要及压缩检查点",
                          "核对模型历史、更新日志和压缩检查点",
                          "在 Grok CLI 中按会话 ID 打开并核对摘要后的上下文",
@@ -67,6 +71,10 @@ NATIVE = {
                            "在当前 JSONL 落盘，核对项目索引、摘要及空压缩边界",
                            "在原项目用 gemini --resume 按 UUID 续聊",
                            "核对原 UUID、JSONL 前缀与新增记录；旧 JSON 先由客户端升级"),
+    "aider": NativeFormat("按会话文件 ID 读取原生 Markdown 历史",
+                           "核对目标 Markdown 文件 ID、消息顺序及压缩记录",
+                           "在 Aider 项目内按原文件 ID 重开并续聊",
+                           "向原 Markdown 会话追加目标增量，核对旧字节和重复导入幂等"),
 }
 
 
@@ -201,7 +209,7 @@ UNIT = (
     (Scenario("R09", "gemini-native-mcp-reconnect", "Gemini ACP 任务经独立 MCP 进程收件、确认、按原执行方 ID 续接并唤起原调用方"), "test_gemini_native.py"),
     (Scenario("R09", "mcp-stdio-restart", "重启 stdio，查询已派发任务与断开后完成的回传，重复确认及错调用方拒绝"), "test_mcp_reconnect.py::test_stdio_restart_delivers_and_ack_is_idempotent"),
     (Scenario("R09", "mcp-stdio-dispatch-and-resume", "通过 stdio 派发，服务进程退出后 worker 完成并交付，再次派发复用同一 ID（替身 CLI）"), "test_mcp_reconnect.py::test_stdio_dispatch_outlives_client_and_resumes_native_id"),
-    (Scenario("R09", "mcp-routes", "stdio agents 列出全部 13 个注册路由"), "test_mcp_reconnect.py::test_runner_routes_include_all_native_aliases"),
+    (Scenario("R09", "mcp-routes", "stdio agents 列出全部注册路由"), "test_mcp_reconnect.py::test_runner_routes_include_all_native_aliases"),
     (Scenario("R09", "mcp-resume-dispatch", "断线后续接分派复用原执行方及会话 ID（替身运行时）"), "test_mcp_reconnect.py::test_resume_dispatch_keeps_executor_and_native_session_id"),
     (Scenario("R09", "mcp-wake-caller", "专属调用方路由与同一调用方 ID 唤起（替身运行时）"), "test_mcp_reconnect.py::test_wake_uses_configured_caller_native_id_and_isolated_route"),
     (Scenario("R09", "mcp-cancel-failure-retry", "取消、唤起失败、重试和重复执行终态保持（替身运行时）"), "test_mcp_reconnect.py::test_cancel_and_failed_wake_retry_are_bounded_and_idempotent"),

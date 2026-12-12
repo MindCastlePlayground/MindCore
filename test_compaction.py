@@ -1,0 +1,110 @@
+import argparse
+import json
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from claude_session import ClaudeSession
+from compaction import Compaction, TextTurn, cost, measure, pieces
+from mindcore import Cli
+from session_flow import SessionFlow
+
+
+def options(root, *extra):
+    parser = argparse.ArgumentParser()
+    Compaction.arguments(parser)
+    args = parser.parse_args(extra)
+    args.source_home = args.target_home = None
+    args.provider, args.target = 'claude-code', 'dsh'
+    args.backup_dir, args.timeout = root, 10
+    return args
+
+
+def test_claude_summary_uses_transcript_profile_not_desktop_index(tmp_path):
+    args = options(tmp_path, '--compact', 'before')
+    args.provider = 'claude-desktop'
+    args.source_home, args.claude_home = tmp_path / 'source', tmp_path / 'cli'
+    data = {'records': [SessionFlow.row('u', 'user', 'remember me')], 'raw_sha256': 'sha'}
+    args.session = 'local_3015a828-7624-4fd8-b08b-cb5ed72002a3'
+    indexed = Compaction(args, data, tmp_path)
+    assert indexed.home == args.claude_home
+    args.session = args.session.removeprefix('local_')
+    direct = Compaction(args, data, tmp_path)
+    assert direct.home == args.source_home and direct.cache != indexed.cache
+    args.provider, args.source_home = 'claude-code', None
+    assert Compaction(args, data, tmp_path).home == args.claude_home
+
+
+def test_long_single_turn_and_cache(tmp_path):
+    emoji = '😃测' * 5000
+    assert ''.join(pieces(emoji, 13)) == emoji
+    rows = [SessionFlow.row('a', 'user', emoji), SessionFlow.row('b', 'user', 'tail')]
+    data = {'records': rows, 'raw_sha256': 'sha'}
+    args = options(tmp_path, '--compact', 'after', '--context-window', '4000',
+                   '--reserve-tokens', '800', '--compact-output', '512')
+    with patch.object(TextTurn, 'run', return_value={'text': 'summary'}) as model:
+        projected, report = Compaction.project(args, data, tmp_path)
+        assert model.call_count > 10
+        assert all(call.args[0] == 'dsh' and measure(call.args[2]) <= 4000-800-512
+                   for call in model.call_args_list)
+        assert report['calls'][-1]['level'] > 0
+        assert projected[1:] == rows[-1:] and projected[0]['role'] is None
+        assert cost(projected) <= 3200
+        assert json.loads((tmp_path / 'incoming.json').read_bytes())['records'] == rows
+        model.reset_mock()
+        assert Compaction.project(args, data, tmp_path)[0] == projected
+        model.assert_not_called()
+
+
+def test_no_implicit_billing_or_truncation(tmp_path):
+    data = {'records': [SessionFlow.row('a', 'user', 'a' * 5000)], 'raw_sha256': 'sha'}
+    with patch.object(TextTurn, 'run') as model:
+        assert Compaction.project(options(tmp_path), data, tmp_path) == (data['records'], None)
+        with pytest.raises(ValueError, match='超过'):
+            Compaction.project(options(tmp_path, '--context-window', '9000'), data, tmp_path)
+        with pytest.raises(ValueError, match='空间不足'):
+            Compaction.project(options(tmp_path, '--compact', 'before', '--context-window', '9000'), data, tmp_path)
+        model.assert_not_called()
+        model.return_value = {'text': 'x' * 6000}
+        with pytest.raises(ValueError, match='未缩短'):
+            Compaction.project(options(tmp_path, '--compact', 'before'), data, tmp_path)
+        assert not (tmp_path / 'target.json').exists()
+
+
+def cli(*args):
+    with patch.object(sys, 'argv', ['mindcore.py', *map(str, args)]):
+        assert Cli.main() == 0
+
+
+@pytest.mark.parametrize('mode', ['before', 'after'])
+def test_roundtrip_smaller_new_prefix_and_original_bytes(tmp_path, mode):
+    project = tmp_path / 'project'
+    project.mkdir()
+    rows = [SessionFlow.row(str(i), 'user' if i % 2 == 0 else 'assistant', f'old-{i}') for i in range(8)]
+    original, path = ClaudeSession.import_rows(tmp_path / 'a', project, rows, 'sample', 'test')
+    original_data = [json.loads(x) for x in path.read_bytes().splitlines()]
+    original_data[1]['message']['content'].append({'type': 'thinking', 'signature': 'PRIVATE', 'thinking': 'hidden'})
+    before = ClaudeSession.encode(original_data)
+    path.write_bytes(before)
+    with patch.object(TextTurn, 'run', return_value={'text': 'carry marker'}) as model:
+        cli('transfer', '--from', 'claude-code', '--session', original, '--source-home', tmp_path/'a',
+            '--to', 'claude-desktop', '--target-home', tmp_path/'b', '--compact', mode, '--keep-recent', 2,
+            '--backup-dir', tmp_path)
+        call = model.call_args.args
+        assert call[0] == ('claude-code' if mode == 'before' else 'claude-desktop')
+        assert 'PRIVATE' not in call[2] and 'hidden' not in call[2]
+    migration = next(tmp_path.glob('transfer-*'))
+    receipt = json.loads((migration / 'target.json').read_bytes())
+    assert receipt['returnPoint']['originalRowCount'] == 8 and receipt['returnPoint']['rowCount'] == 3
+    target, session = Path(receipt['path']), receipt['sessionId']
+    tip = ClaudeSession.tip(target.read_bytes(), session)
+    delta = [SessionFlow.row('new', 'user', 'returned question')]
+    with target.open('ab') as stream:
+        stream.write(ClaudeSession.encode(ClaudeSession.entries(delta, session, project, tip)))
+    for _ in range(2):
+        cli('return', '--migration', migration, '--backup-dir', tmp_path)
+        after = path.read_bytes()
+        assert after.startswith(before) and after.count(b'returned question') == 1 and b'carry marker' not in after
+    assert (migration / 'source' / 'native.jsonl').read_bytes() == before

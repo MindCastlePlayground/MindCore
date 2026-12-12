@@ -1,16 +1,68 @@
 # MindCore 会话迁移验收
 
+<a id="local-20261213"></a>
+
+## 2026-12-13 本机验收 · MindCore 0.2.0
+
+**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合中，196 个可双向迁移，28 个支持从 Grok IDE 或 Void 只读迁出，352 个至少有一端缺少已验证的迁移适配器。按 `python mindcore.py matrix --local --json` 可查具体方向。应用登记、原生存储、模型答复和窗口可见性分别验收。
+
+| 范围 | 已通过 | 边界 |
+| --- | --- | --- |
+| 本机 14 个读写入口 | 196/196 个正向存储用例，原会话回迁按 9 个独立存储验证 81/81 个组合 | 168 个入口组合直接追加，28 个由 OpenCode 原 ID 入队。Aider 按历史文件定位 |
+| Grok Build IDE | 只读迁出至本机 14 个目标，核对源库未变和重复迁入 ID 稳定 | 应用登记为 Grok Build，目录仍为 Cursor。Agents Window 的读写另计 |
+| Void | 按线程 ID 迁出至本机 14 个目标。核对单线程原字节、原库不变、正文与角色、重复迁入 ID | 实机只查到存储键，逐方向使用隔离的合成库。[Void](https://github.com/voideditor/void/blob/main/src/vs/workbench/contrib/void/browser/chatThreadService.ts) 把全部线程放在一个应用级存储值中，提取时扫描该值，只保存选定线程 |
+| 回新会话 | 10 个兼容存储各经 DSH 续写一次，得到新 ID 或文件，重试复用分支，再迁出核对完整 21 项，原件不变 | 本机占 9 个。Codex 用原生 fork，Claude 复制历史及已归档资产，其他存储要求 `--allow-projection`。未穷举每个中间接收端 |
+| 扩展兼容测试 | 加上本机未安装的 Gemini CLI 格式，正向 225/225、只读 30/30、原会话回迁 100/100 | 包含上述本机子集。合成存储能读写不代表原生应用能显示 |
+| 中控台 | Chrome 桌面宽 1400、移动宽 390。完成合成 Claude → DSH → 原 Claude 增量回迁，检查错误提示、键盘交换方向、委派树、审计、矩阵与额度 | 周期过 3/7 时预期为 42.86%，手填 55%。未获取各厂商的实时账单 |
+| 自动化 | `python -B -m pytest -q -rs --tb=short` 首轮通过 88 项和 15 个子测试。加入 Void 后，定向通过 18 项和 30 个子测试。最后核验账号选择、中控台、MCP 及能力矩阵，23 项通过。这些批次有重叠。Gemini 原生回环跳过 1 项 | 未配置 `MINDCORE_GEMINI_ENTRYPOINT`。合成格式测试独立执行 |
+
+**复测口径。** 逐个方向取最后一次执行结果。正向首轮 224/225，Antigravity Desktop → OpenCode 在并发导出时报错，单独复测通过。原会话回迁首轮 81/100，修复 Aider 历史解析后，分别以 Aider 作来源和目标复测，各通过 10/10，交集为 Aider 自身。原始报告在本机 `.mindcore/transfer-matrix/`，正向对应 `run-20261212T194634848243Z` 和 `run-20261212T195321516601Z`，回迁对应 `roundtrip-20261212T194801945131Z`、`roundtrip-20261212T195813543470Z` 和 `roundtrip-20261212T200412040170Z`。
+
+分支用例存放在 `.mindcore/branch-matrix/`。Windows 回执中的原生路径可能带 `\\?\` 前缀。测试改为比较解析后的路径，Codex 定向复测通过（`run-20261212T201838967646Z`）。其余再迁出用例分别见 `run-20261212T201221714657Z` 中的 Claude、OpenCode、DSH、Kimi 和 `run-20261212T202140696958Z` 中的五种存储。
+
+### 真实续聊和计费范围
+
+用合成会话植入随机口令，续聊问题不包含答案。目标按迁入 ID 打开并答对后，回原会话核对原始前缀及增量，重复回迁检查未重复写入。实际运行的入口如下。
+
+| 入口 | 验证结果 | 还需分开的证据 |
+| --- | --- | --- |
+| Codex 0.177.1、Antigravity CLI 1.5.10、DSH、Grok Build CLI 1.0.92 | 原生模型通过迁入、同 ID 续聊和回迁。Grok 当前会话使用 `grok-4.7`，另一次调用超时 | 不推断桌面侧边栏和重启结果 |
+| OpenCode 2.4.2 | 默认模型通过新建和续接。Go `kimi-k3` 通过迁入续聊与回迁。以 OpenCode 为来源另测 DSH 回迁，原 ID 下一轮答对只出现在回迁增量里的口令，重导出角色和顺序正确，重复回迁后队列为空 | CLI 已消费。另在中控台中分别复查“已入队”和“已载入原会话历史”。未重启当前桌面 |
+| Codex、Kimi Code 2.3.1、Aider 0.86.2 | 分别使用 Go `gpt-6-luna`、`kimi-k3`、`kimi-k3` 通过迁入、续聊和回迁。Kimi 原生请求被拒。Aider 通过原历史文件恢复 | Go 额度单列。Aider 不提供原生会话 ID |
+| Codex Desktop 26.1209.2770.0、DSH Desktop 0.2.3-alpha.2、Kimi Desktop 1.4.3、OpenCode Desktop 2.4.2 | 四个桌面对应的运行时分别通过迁入、续聊和回迁。DSH 走原生，其余三项按上行或 OpenCode 行显式选择 Go | Codex 官方应用工具另通过读取、向同一迁入线程投递和获得新轮次回复。旧 Bridge 管道报 `Codex pipe I/O failed`，两条路径分列 |
+| Claude Code 2.1.284、Claude Desktop Code 6.28899.6.0、Antigravity Desktop 2.40.0 | 三者的迁入材料均通过 Go 单独核验。Claude CLI 另以 `--model claude-opus-5-5 --effort medium` 接本地测试回环，恢复同一 ID，回环只向 Go 提交合成口令，答复写回原文件 | 原生 Claude 模型请求返回 400。回环仅作测试，参见 [Claude 网关的协议限制](https://code.claude.com/docs/en/llm-gateway-protocol)。材料验证不证明桌面接入、原生推理或生产网关可用 |
+| 后台任务 | Codex 显式 Go 新建、按任务 ID 续接同一线程、收件和确认。委派按主控和上级任务归档 | 插件包生成经过验证，未在各宿主启用。其余仅识别安装的桌面见[需求矩阵](REQUIREMENTS.md#matrix) |
+
+**长会话。** Antigravity CLI 迁出前由本端生成摘要，Codex 迁入后由目标端生成摘要，分别通过原生续聊。另以超过 38,000 字符的材料迁到 OpenCode，在 16,384 窗口预留 4,096，Go 共执行 5 次分块与合并请求。正式会话只载入预算内的投影，成功答对口令并回到原会话。原始签名、密文和工具记录随源快照保存。换账号、换 ID 后能否由原厂继续使用私有字段仍取决于各客户端。
+
+```powershell
+python -B test_transfer_matrix.py --workers 4 --timeout 120
+python -B test_roundtrip_matrix.py --all --workers 5 --timeout 120
+python -B test_readonly_matrix.py
+python -B test_branch_matrix.py
+```
+
+下列命令会调用模型并产生费用。默认迁入隔离目录。使用 `--registered-target` 会在对应原生账户目录创建新的合成会话。
+
+```powershell
+python -B live_acceptance.py opencode --transfer --model opencode-go/kimi-k3 --compact after --compact-provider opencode-go --compact-model kimi-k3 --long
+python -B live_acceptance.py opencode --consume-queue --model opencode-go/kimi-k3
+python -B test_claude_replay.py --run-go --go-model kimi-k3
+```
+
+**中控台布局依据。** [Figma Dashboard Template](https://www.pinterest.com/pin/866239309606773349/) 和 [Core Dashboard Builder](https://www.pinterest.com/pin/866239309599239847/) 用于安排主操作与记录的层级，让会话交接先于次要统计。[Financial Management Dashboard](https://www.pinterest.com/pin/866239309599504543/) 和 [Free UI Kits](https://www.pinterest.com/pin/866239309608227504/) 用于比较进度和信息密度，额度页将预期与实耗放在同一刻度，窄屏按项排列。
+
 ## 需求和用例
 
 | 编号 | 用户要求 | 测试及通过条件 |
 | --- | --- | --- |
-| M01 | 支持 Codex、Claude Code、OpenCode、DSH、Kimi Code、Antigravity CLI、Grok Build CLI 和 Gemini CLI 的迁入和迁出 | 执行 156 条不同入口的有向迁移和 13 条同入口副本。八种物理格式有 56 条跨格式有序方向及 8 条同格式方向。逐条比对消息角色、正文、顺序和压缩点。分别检查迁入、迁入后续聊和回到原来源。 |
+| M01 | 支持 Codex、Claude Code、OpenCode、DSH、Kimi Code、Antigravity CLI / Desktop、Grok Build CLI、Aider 和 Gemini CLI 的迁入和迁出 | 执行 210 条不同入口的有向迁移和 15 条同入口副本。十个独立存储有 90 条跨存储方向及 10 条同存储方向。逐条比对消息角色、正文、顺序和压缩点。分别检查迁入、迁入后续聊和回到原来源。 |
 | M02 | 同时支持相应的 CLI 和桌面，其他 Agent 都能迁入 Codex | 逐个验证 CLI 与桌面别名作为来源和目标。Codex 原生分页使用小页翻到末尾。共享存储的客户端可复用存储层证据，分别验收打开入口和显示。 |
 | M04 | 长会话、压缩前后都能恢复，Kimi 压缩点原生呈现 | 长样本含 7 轮后压缩、压缩后再聊、带摘要及只有边界两类压缩点。查位置、顺序、正文和不存在重复的压缩摘要。Kimi 额外检查原生压缩事件及历史消息，界面中不出现代表压缩点的用户气泡。 |
 | M05 | 加密思考、签名及加密压缩的 A → B → 原 A 往返 | 对 Codex 加密思考、Codex 加密压缩、Claude 签名思考分别留存原始记录。迁到 B 时核对原生私有字段没有被写到 B，向 B 追加一轮再返回原 ID，核对原字节仍在并观察 A 的原生续聊请求。变更原记录及起始前缀的负例必须失败。 |
 | M06 | 保持源会话、稳定 ID 和原项目 | 测试按 ID 和按文件两种入口、同次迁移重复执行、工作区切换和没有工作区的文件。核对源数据原样保留、原生目标 ID 与回执一致、重复执行没有新增重复会话。 |
-| M07 | GUI 里的迁入会话可继续对话 | Codex Desktop、Claude Desktop Code、OpenCode Desktop、DSH Desktop、Kimi Desktop 分别打开对应迁入 ID，检查最早和最近轮次、压缩点、追加回答后关闭重开。记录界面显示、原生读取和实际推理三项。 |
-| M08 | 通过 MCP 调用外部 Agent，重连和唤起原会话 | 对 13 个已注册路由枚举真实执行方和调用方用例。另测失败、取消、失败唤起重试及同任务重复确认。 |
+| M07 | GUI 里的迁入会话可继续对话 | Codex Desktop、Claude Desktop Code、OpenCode Desktop、DSH Desktop、Kimi Desktop 和 Antigravity Desktop 分别打开对应迁入 ID，检查最早和最近轮次、压缩点、追加回答后关闭重开。记录界面显示、原生读取和实际推理三项。 |
+| M08 | 通过 MCP 调用外部 Agent，重连和唤起原会话 | 对 14 个已注册路由枚举真实执行方和调用方用例，其中 13 个可在本机定位。另测失败、取消、失败唤起重试及同任务重复确认。 |
 | M09 | 发布 README、Logo、实际验收记录和 session ID | README 可直接上手并描述客户端限制。Logo 可读。验收记录列出运行过的用例、失败或待测及会话 ID。若有无法解决的阻塞，推送私有并在 README 中说明。 |
 | M10 | 更新桌面客户端并保持向后兼容 | 记录更新前后桌面和自带运行时版本。用新版读取旧版原生日志和旧迁移回执，确认旧 ID 仍能打开。续聊后再次读取并迁出，核对原历史只出现一次、原文件和私有记录保留、旧回执仍能用于回迁。 |
 
@@ -18,9 +70,9 @@
 
 [无损迁移与往返测试设计](LOSSLESS-ACCEPTANCE.md)定义全量有向矩阵、每个方向的原生续聊和往返数据断言，以及现有覆盖情况。
 
-验收范围包含 Codex、Claude Code、OpenCode、DSH 和 Kimi Code 各自的 CLI 和 Desktop 入口，以及 Antigravity CLI、Grok Build CLI、Gemini CLI，共 13 个入口。
+正向兼容矩阵包括 Codex、Claude Code、OpenCode、DSH、Kimi Code 和 Antigravity 各自的 CLI 和 Desktop 入口，以及 Grok Build CLI、Gemini CLI、Aider，共 15 个入口。另有 Grok Build IDE 和 Void 的只读迁出用例。
 
-13 个入口产生 13 × 12 = 156 条不同入口的有向迁移，加 13 条同入口复制，共 169 条存储方向用例。按物理格式去重后，八种格式产生 8 × 7 = 56 条跨格式有向迁移及 8 条同格式方向。10 条客户端入口组合共享存储格式，可复用格式层投影证据，但仍分别检查对应 CLI/Desktop 的打开与续聊入口。原生应用打开、追加及重新读取见 M01 和 M07。
+15 × 14 条跨入口迁移加 15 条同入口复制，共 225 条。十个独立存储形成 100 条原会话往返组合。五组 CLI 和桌面入口共享存储，复用格式层证据。Antigravity CLI 和 Desktop 的库及来源标识分开检查。客户端打开、追加及重新读取见 M01 和 M07。
 
 数据形态按实际契约枚举：
 
@@ -54,7 +106,7 @@ python acceptance.py --profile native --require-complete
 | 执行方式 | 当前可自动运行的检查 | 运行时机 |
 | --- | --- | --- |
 | `quick` | 旧快照兼容、Claude Desktop Code 索引及回迁、原始记录与篡改检查、Kimi/Grok 压缩、MCP stdio 与任务路由、发布文件和矩阵契约 | GitHub Actions 在提交和 PR 运行，也随定时、手动任务运行 |
-| `native` | 169 条正向存储投影及重复迁入。64 个原 ID 往返组合检查无增量、正文与压缩点增量、OpenCode 入队、重复回迁和 B 端原始记录保留 | GitHub Actions 每周或手动触发。也可本地运行 |
+| `native` | 225 条正向存储投影及重复迁入。100 个原会话往返组合检查无增量、正文与压缩点增量、OpenCode 入队、重复回迁和 B 端原始记录保留 | GitHub Actions 每周或手动触发。也可本地运行 |
 | `authenticated`、`desktop` | 用例已定义。需要可登录的账号、本地模型环境或真实桌面，当前 Actions 无执行器 | 按实际客户端和版本执行 |
 | `review` | 版本、原生续聊与发布可见性的记录复查 | 客户端验收或发布时 |
 
@@ -91,7 +143,7 @@ python -m pytest -q test_mcp_reconnect.py
 
 ### MCP 进程重连
 
-自动化用例启动两个独立 stdio 进程并复用 SQLite 状态库，检查任务完成后收件、错误调用方与非终态确认拒绝、重复确认以及收件箱清空。路由列表覆盖 13 个入口。另用原生 Codex CLI 接回环模型，确认首个 MCP 进程断开后后台任务能继续，结果唤起并追加到调用方原会话，新 MCP 进程仍能读取该任务结果。此次回环验收的后台会话为 `01a20ec1-299f-7182-a0be-09b23a2c298f`，调用方为 `01a209ef-f1bc-73d1-8d62-5c95b9ec9f49`。
+自动化用例启动两个独立 stdio 进程并复用 SQLite 状态库，检查任务完成后收件、错误调用方与非终态确认拒绝、重复确认以及收件箱清空。当前路由列表覆盖 14 个入口（含 Gemini CLI 兼容路由）。另用原生 Codex CLI 接回环模型，确认首个 MCP 进程断开后后台任务能继续，结果唤起并追加到调用方原会话，新 MCP 进程仍能读取该任务结果。此次回环验收的后台会话为 `01a20ec1-299f-7182-a0be-09b23a2c298f`，调用方为 `01a209ef-f1bc-73d1-8d62-5c95b9ec9f49`。
 
 原生 Gemini CLI 0.71.1 的回环用例调用 `gemini --acp`。测试通过独立 MCP 进程派发、重连、收件和确认，复用原执行方 ID 续接任务，并按原调用方 ID 收到唤起。CI 使用同一用例。
 

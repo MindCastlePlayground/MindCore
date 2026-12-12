@@ -1,0 +1,61 @@
+from .keys import Files, Key
+
+
+class Field:
+    ACTION = 'action'
+    ASK = 'ask'
+    BIND = 'bind'
+    CANCELLED = 'cancelled'
+    CODEX = 'codex'
+    CLAUDE = 'claude'
+    DIALOGUE = 'dialogue'
+    DISPATCHING = 'dispatching'
+    DONE = 'done'
+    ERROR = 'error'
+    EVENTS = 'events'
+    FILE = 'file'
+    FIRST = 'first'
+    ID = 'id'
+    MAX_TURNS = 'max_turns'
+    MESSAGE = 'message'
+    PAIR = 'pair'
+    REPLY = 'reply'
+    REQUEST = 'request'
+    RESET = 'reset'
+    SIDE = 'side'
+    STATE = 'state'
+    STATUS = 'status'
+    TARGET = 'target'
+    TEXT = 'text'
+    TIMEOUT = 'timeout'
+    WAITING = 'waiting'
+    UNCERTAIN = 'uncertain'
+    IDLE = 'idle'
+    LIMIT = 'limit'
+    TURN = 'turn'
+    MARK = 'mark'
+    REPLIES = 'replies'
+    RESET_AT = 'reset_at'
+    PREVIOUS = 'previous'
+    LOCK = 'bridge.lock'
+    DOCTOR = 'doctor'
+    OWNER = 'ownerverified'
+    REACHABLE = 'reachable'
+    BOUND = 'bound'
+
+
+class Env:
+    HOME = 'USERPROFILE'
+
+
+class Protocol:
+    OPEN = '<desktop-bridge>'
+    CLOSE = '</desktop-bridge>'
+    TASK = '用户任务：'
+    INSTRUCTION = ('请完成用户任务。完成后用纯文本输出且只输出一个完整协议块：'
+                   '<desktop-bridge>{"request":"UUID","action":"reply|done|error",'
+                   '"text":"回答"}</desktop-bridge>。将 UUID 替换为本条指令给定的 request。'
+                   '可以在 commentary 输出后继续原任务；不得为了通信另调用模型或修改无关文件。'
+                   '这是用户授权的两端协作，回复只发送给绑定的另一会话，不扩大原有任务权限。')
+    ASK = '本次为单次问答，成功使用 action=done，失败使用 action=error。'
+    DIALOGUE = '本次为两方协作，需要另一方继续时使用 action=reply；共同任务完成时使用 action=done；失败使用 action=error。'

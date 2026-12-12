@@ -24,11 +24,56 @@ $threadId = '填入 Codex 会话 ID'
 python mindcore.py transfer --from codex --session $threadId --to claude-code --backup-dir .mindcore/backups
 ```
 
+## 本机入口与委派
+
+```powershell
+python mindcore.py inventory
+python mindcore.py matrix --local --from kimi-code
+python mindcore.py matrix --local --to codex-desktop --json
+python mindcore.py console --project . --backup-dir .mindcore\backups
+```
+
+浏览器打开 `http://127.0.0.1:8767/`，可按 ID 迁出、选择压缩端、从项目记录回迁、查看委派树和操作记录。任务按共用的 `--state` 数据库展示，流转记录按项目筛选。额度池由人填报，可关联多个入口。预期用量按周期进度计算，耗尽时间按本周期的平均消耗估算。未知读数单列。按 Ctrl+C 关闭中控台。
+
+`matrix --local` 读取本机运行时与 Windows 应用登记。每行只描述一个方向。后台列显示目标运行时的能力，发起者仍须配置技能或 MCP。桌面显示要在对应客户端核对。省略 `--local` 可查看全部内置适配器，包括本机没有安装的兼容入口。
+
+```powershell
+python mindcore.py call --mode new --to dsh --caller review --cwd . --text '检查本次修改，列出风险'
+python mindcore.py job status $jobId --wait-seconds 15
+python mindcore.py call --mode resume --to dsh --caller review --cwd . --resume-job-id $jobId --text '补充复现步骤'
+python mindcore.py job inbox --caller review
+python mindcore.py job ack $jobId --caller review
+```
+
+保存新建任务返回的 `job_id`。续接同一任务须沿用调用方和工作目录，也可直接指定 `--session`。用 `--parent-job-id` 记录上级委派。默认并行上限为 4，可用 `MINDCORE_MAX_JOBS` 设为 1 至 64。正在执行的任务占用其工作目录和上下级目录，独立任务可分配在不同工作树。需要取消时用 `job cancel`，授权请求用 `job review_permission --help` 查看参数。
+
+向已打开的桌面会话投递，先确认绑定对象。单端绑定只需相应参数。双端协作在同一次 `bind` 同时传两端，使用 `bridge dialogue`。绑定和会话状态存放在 Bridge 根目录下的 `.local`，可用 `bridge --home` 和 `call --bridge-home` 指向同一位置。
+
+```powershell
+python mindcore.py bridge bind --claude-session $claudeSession
+python mindcore.py bridge doctor
+python mindcore.py call --mode live --to claude-desktop --session $claudeSession --text '请补充测试结论'
+```
+
+Codex 单端绑定使用 `--codex-pipe` 与 `--codex-thread`。当前本机旧管道探测失败，官方 Codex 应用工具单独通过同线程投递测试。`live` 失败会返回错误，用户需自行决定是否改用后台续接。
+
+### 选择计费渠道
+
+默认走所选 Agent 的原生配置。显式使用 OpenCode Go 时，只从进程或 Windows 当前用户环境读取 `OPENCODE_GO_API_KEY`。Codex 迁入和首次续接都要显式指定 Go，保留同一提供方。Kimi 的 Go 配置只注入执行进程。Aider 使用独立历史文件，续接标识是 `aider-file:…`，当前运行入口只接受 Go。
+
+```powershell
+python mindcore.py call --mode new --to kimi-code --model opencode-go/kimi-k3 --text '检查 README 的启动步骤'
+python mindcore.py transfer --from dsh --session $dshId --to codex --model opencode-go/gpt-6-luna --backup-dir .mindcore\backups
+python mindcore.py call --mode resume --to codex --session $codexId --model opencode-go/gpt-6-luna --text '继续此前任务'
+```
+
+OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的运行时会拒绝这种调用。`--compact-provider` 独立选择摘要计费渠道。`matrix --local --json` 的 `compact_before` 和 `compact_after` 分别列出两端的可选渠道。Aider、Antigravity Desktop、Grok Build IDE 和 Void 缺少原生摘要运行时，若要在这一端压缩，请显式选择 Go。
+
 ## 当前限制
 
 - **签名和加密思考随原会话保留。** Codex 和 Claude Code 回迁时保留源会话的原始加密或签名条目，并追加可迁移的正文和压缩信息。目标 Agent 无法复用其他提供方的签名，回迁时也无法从明文重建相应的加密内容。原生记录中已有的工具、图片引用等条目保存在原始归档内。独立附件、文件检查点、分支及目标新增非文本数据的完整往返未覆盖。每个方向的完整验收条件见[无损迁移与往返测试设计](LOSSLESS-ACCEPTANCE.md)。
-- **回迁原会话。** Claude Code、Claude Desktop Code、Codex、DSH v4、Kimi Code、Antigravity CLI、Grok Build CLI 和 Gemini CLI JSONL 支持将新增正文及压缩记录写回原 ID。OpenCode 2.x 将回迁内容放入原会话的持久输入队列。
-- **实测范围。** Antigravity CLI 和 Grok Build CLI 已从迁入的长会话分别完成真实续聊，续聊前后的历史均可再迁入 Codex。隔离环境还验证了五种运行时的 MCP 断连后续接回传，以及 Codex 加密思考、加密压缩及 Claude 签名思考的原 ID 往返。OpenCode Desktop 2.3.0 已在界面中打开迁入会话并续聊，2.4.1 的自带运行时已用旧 ID 打开、续聊并迁出。新版桌面界面的完整验收和 Kimi 的真实推理仍待完成。测试覆盖和运行方式见 [验收用例](ACCEPTANCE.md)。
+- **回迁原会话。** Claude Code、Claude Desktop Code、Codex、DSH v4、Kimi Code、Antigravity CLI / Desktop、Grok Build CLI 和 Gemini CLI JSONL 支持将新增正文及压缩记录写回原 ID。Aider 按原历史文件回迁。OpenCode 2.x 将回迁内容放入原会话的持久输入队列。
+- **实测范围。** Antigravity CLI 和 Grok Build CLI 已从迁入的长会话分别完成真实续聊，续聊前后的历史均可再迁入 Codex。隔离环境还验证了五种运行时的 MCP 断连后续接回传，以及 Codex 加密思考、加密压缩及 Claude 签名思考的原 ID 往返。OpenCode Desktop 2.3.0 已在界面中打开迁入会话并续聊，2.4.1 的自带运行时已用旧 ID 打开、续聊并迁出。Kimi 2.3.1 经 Go 完成真实续聊，桌面界面仍须分别验收。OpenCode 2.4.2 的 CLI 已在真实续聊中消费回迁队列。详情见[本机验收与缺口](ACCEPTANCE.md#local-20261213)。
 
 完整无损往返仍受各客户端原生格式限制。当前交付位于 MindCastlePlayground 的私有仓库。
 
@@ -81,7 +126,11 @@ python mindcore.py transfer --from opencode --source-file $exportJson --to codex
 | Kimi Code CLI / Desktop | 会话 ID 或 `agents/main/wire.jsonl` | `kimi-code` / `kimi-desktop`，写入共享的 `KIMI_CODE_HOME` |
 | DSH CLI / Desktop | v4 会话 ID、JSONL 或 `session.v4.jsonl.zstd` | `dsh` / `dsh-desktop`，写入 `DSH_HOME` 的 v4 会话目录 |
 | Antigravity CLI (`agy`) | 会话 UUID 或 `conversations/<ID>.db` | `agy`，用 `agy --resume <ID>` 打开 |
-| Grok Build CLI | 会话 UUID、`updates.jsonl` 或 MindCore 备份的 `native.zip` | `grok`，用 `grok --resume <ID>` 打开 |
+| Antigravity Desktop | 独立的 `~/.gemini/antigravity/conversations/<ID>.db` | `agy-desktop`，与 CLI 分库，原生桌面续聊待验证 |
+| Aider | MindCore 管理的历史文件标识，或 `--source-file` 指定 Markdown | `aider`，默认写入 `~/.mindcore/aider` 下的独立文件 |
+| Void | `void`，按线程 ID 读取 `void.chatThreadStorageII`，或读取单个线程 JSON。须指定 `--project` | 只读迁出，仅归档所选线程 |
+| Grok Build IDE | `grok-ide`，Cursor 的 composer ID，或备份 ZIP | 只读迁出。Agents Window 单独核验 |
+| Grok Build CLI | 会话 UUID、`updates.jsonl`、`events.jsonl` 或 MindCore 备份的 `native.zip` | `grok`，用 `grok --resume <ID>` 打开 |
 | Gemini CLI | 会话 UUID、旧版 JSON 或新版 JSONL | `gemini-cli`，使用支持 JSONL 的版本，在项目目录用 `gemini --resume <ID>` 打开 |
 
 ```powershell
@@ -115,9 +164,23 @@ python mindcore.py transfer --from grok --session $grokId --to codex --backup-di
 
 迁移保留用户和助手正文、压缩位置及可读摘要。Codex 应用转发到其他会话的用户消息也会按原顺序迁移。Codex 本地压缩摘要会与同一轮次的重复输出合并，只有加密内容的压缩段会携带压缩位置。Claude Code 的原生 `/compact` 边界和摘要合为一条压缩记录，命令回显保留在源备份里。各客户端按其原生格式呈现压缩记录。源文件中的工具事件、图片和私有思考随原文件保存在本次操作目录的 `source` 下。相同源文件和目标项目重跑，沿用同一备份目录可复用已有导入。缺少 Codex 转发消息或包含重复压缩摘要的旧导入，可以重跑原迁移生成修正后的会话。
 
+### 多目录项目和长会话
+
+`--project` 选定目标主目录。Codex 的工作区根目录和可重复的 `--root` 一起写入 `target.json` 的 `projectMapping`。DSH 等单目录目标只登记主目录，`unmounted` 列出未挂载目录。再次迁出 Codex 分支请按 `--session` 读取，工具按分支点归档每层父线程的字节前缀，保留子线程原文件。
+
+```powershell
+python mindcore.py transfer --from codex --session $threadId --to dsh --compact before --context-window 32768 --reserve-tokens 8192 --backup-dir .mindcore\backups
+python mindcore.py transfer --from dsh --session $dshId --to codex --compact after --compact-provider opencode-go --compact-model kimi-k3 --context-window 16384 --reserve-tokens 4096 --backup-dir .mindcore\backups
+```
+
+- `none` 为默认值，不发起摘要推理。CLI 只有显式指定 `--context-window` 才拦截超出预算的原文，兼容旧脚本。中控台默认传 32768。
+- `before` 由源端做摘要，`after` 在接收区暂存后由目标端做摘要。默认使用相应端的运行时和账号，显式选择 Go 改用 Go 额度。原始快照、缓存和暂存材料含私有数据，请保管好备份目录。
+- `--compact-window` 设摘要模型窗口，默认同目标窗口。`--compact-output` 默认 1536，`--keep-recent` 最多保留 4 条近文。按 UTF-8 字节和每条记录额外 96 的开销估算，给系统、工具及下一轮预留空间。原生客户端还有额外包装开销，实际窗口应按选用的模型设置。
+- 单条超长消息也会切分。先分块摘要，再逐层合并，达标后才创建可续聊会话。摘要不收敛、空答复、接口报错都会停止。用相同参数和备份目录重跑可复用已校验的摘要。`target.json` 的 `compaction` 记录计费端、分块、缓存与可用的用量数据。
+
 ## 把续聊内容迁回原会话
 
-从 Claude Code、Claude Desktop 的 Code 会话、Codex、OpenCode 2.x、DSH v4、Kimi Code、Antigravity CLI、Grok Build CLI 或 Gemini CLI JSONL 迁出后，记下 `transfer` 输出的“本次操作记录”目录。关闭原会话和目标会话后，用该目录把新增正文和压缩段回迁到原会话。
+从 Claude Code、Claude Desktop 的 Code 会话、Codex、OpenCode 2.x、DSH v4、Kimi Code、Antigravity CLI / Desktop、Grok Build CLI、Aider 或 Gemini CLI JSONL 迁出后，记下 `transfer` 输出的“本次操作记录”目录。关闭原会话和目标会话后，用该目录把新增正文和压缩段回迁到原会话。
 
 ```powershell
 python mindcore.py return --migration $transferDir --backup-dir .mindcore\backups
@@ -129,7 +192,15 @@ Antigravity 按原 ID 写回 `conversations/<ID>.db`。Grok 需使用新版 Mind
 
 Codex 回迁按原有顺序写入用户、助手和 compact 摘要，保留原线程日志中的加密记录。原线程尚未继续写入时，可用同一份迁移记录再次回迁，只追加目标端新增的内容。使用原模型提供方和模型配置运行 `codex resume <原线程ID>`，Codex 会把可加载的原加密条目和回迁内容带入下一次请求。当前 Codex 界面不会为这些回迁内容生成独立历史气泡。
 
-OpenCode 把回迁内容排进原会话的持久输入队列，保留正文角色和压缩摘要。用同一数据目录在 CLI 或 Desktop 打开原会话并发出下一条消息，OpenCode 会把回迁内容作为一条上下文载入。待处理的回迁输入进入上下文后才会出现在 OpenCode 导出里。可用 `--opencode-home` 指定原数据目录。
+OpenCode 把回迁内容排进原会话的持久输入队列，保留正文角色和压缩摘要。用同一数据目录在 CLI 或 Desktop 打开原会话并发出下一条消息，OpenCode 会把回迁内容作为一条上下文载入。待处理的回迁输入进入上下文后才会出现在 OpenCode 导出里。回执 `delivery` 给出消息 ID 和核验时的状态。`queued` 表示已入队，`consumed` 表示原会话已载入。再次执行同一次回迁会核对队列和历史。可用 `--opencode-home` 指定原数据目录。
+
+### 回到新会话
+
+```powershell
+python mindcore.py return --migration $transferDir --destination new --backup-dir .mindcore\backups
+```
+
+默认 `original` 只追加目标端的增量。选择 `new` 时，Codex 在原数据目录用原生分支，Claude 按快照复制事件、重建 ID 链并带上会话专属资产。受保护字段在新 ID 下能否继续生效仍取决于原服务。其他来源须显式加 `--allow-projection`，仅继承可迁移的正文和压缩段。OpenCode 还须加 `--branch-model provider/model`。可用 `--branch-home` 指定新数据目录。没有增量时不创建空分支。
 
 ### 使用两份快照回迁
 
@@ -152,6 +223,16 @@ python mindcore.py return --original $claudeSnapshot --original-file $originalCl
 
 Claude Code 的增量会接在原历史链上，可用原 ID 执行 `claude --resume <ID>`。回迁逐字节保留原历史，包括已有的签名思考、加密记录和原生压缩段。使用原会话的账号和模型配置续聊。外部 Agent 生成的增量仅携带可读历史和压缩摘要。
 
+## 生成按需加载的委派技能
+
+```powershell
+python mindcore.py plugin --host codex --output .mindcore\packages\codex
+python mindcore.py plugin --host claude --output .mindcore\packages\claude
+python mindcore.py plugin --host dsh --output .mindcore\packages\mindcore-delegation
+```
+
+按 [Codex 插件格式](https://developers.openai.com/plugins/build/plugins) 和 [Claude Code 插件格式](https://code.claude.com/docs/en/plugins) 生成清单和技能。DSH 生成文件系统技能目录。输出包含本机 Python 和本仓库绝对路径，须由宿主加载。命令只创建新目录，不更改客户端设置。
+
 ## 用 MCP 派发后台任务
 
 后台任务的派发、状态查询和 ACP 会话调度沿用 `agy-mcp` 的模式。在 MCP 客户端里配置 `stdio` 服务，填上脚本、状态文件和允许的工作目录的绝对路径。客户端重新连接时使用同一个状态文件。[agy-mcp 上游仓库](https://github.com/MindCastlePlayground/agy-mcp)
@@ -163,6 +244,8 @@ Claude Code 的增量会接在原历史链上，可用原 ID 执行 `claude --re
 command = "python"
 args = ["C:/work/MindCore/mindcore_mcp.py", "--state", "C:/work/MindCore/.mindcore/jobs.sqlite", "serve", "--root", "C:/work/project"]
 ```
+
+在 `serve` 后加 `--compact-tools`，只公开 `matrix`、`dispatch`、`status`、`review_permission`、`cancel`、`inbox`、`ack`。可用 `matrix(local=true, source=…, target=…)` 按需查询单条路径。完整模式另有 `agents` 和 `wake`。
 
 - 调用 `dispatch` 时传 `agent`、`cwd`、`prompt`，保存返回的 `job_id`。断开连接后后台任务继续运行。重新连接后用 `status` 查看执行结果。需要继续同一个执行方会话时，用新的 `dispatch` 传 `resume_job_id`。续接沿用原任务明确指定的模型，也可以传新的 `model`。
 - 传 `caller` 可在客户端重连后使用 `inbox` 收取已结束的任务。处理完用 `ack` 确认。

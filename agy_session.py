@@ -300,11 +300,11 @@ class AgySession:
         return dict(cls.fields(value)).get(inner, b'').decode('utf-8')
 
     @classmethod
-    def import_rows(cls, home, project, rows, identity, title):
+    def import_rows(cls, home, project, rows, identity, title, *, desktop=False):
         session = str(uuid5(cls.NAMESPACE, identity))
         trajectory = str(uuid5(UUID(session), 'trajectory'))
         workspace = project.as_uri()
-        project_id = 'default-cli-project'
+        project_id = '' if desktop else 'default-cli-project'
         directory = home / 'conversations'
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f'{session}.db'
@@ -320,7 +320,7 @@ class AgySession:
                 with closing(sqlite3.connect(staging)) as db, db:
                     db.executescript(cls.TRAJECTORY_SCHEMA)
                     db.execute('INSERT INTO trajectory_meta VALUES (?, ?, ?, ?)',
-                               (trajectory, session, cls.CASCADE, cls.CLI_SOURCE))
+                               (trajectory, session, cls.CASCADE, 1 if desktop else cls.CLI_SOURCE))
                     db.execute('INSERT INTO trajectory_metadata_blob (data) VALUES (?)', (trajectory_meta,))
                     db.executemany('INSERT INTO steps(idx, step_type, status, metadata, step_payload) '
                                    'VALUES (?, ?, ?, ?, ?)',

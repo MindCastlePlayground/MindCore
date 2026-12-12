@@ -13,13 +13,14 @@ from claude_session import ClaudeSession
 from mindcore import Codex, PortableMigration
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
+from acceptance_cases import STORAGE_ALIAS
 from test_transfer_matrix import (
     ARTIFACT_ROOT, OPEN_CODE_MODEL, ROOT, STORAGE, canonical, fixture_rows, safe_env,
     run_cli, seed_codex, seed_sources, source_options, target_raw,
 )
 
 
-CANONICAL = ("claude-code", "codex", "opencode", "dsh", "kimi-code", "agy", "grok", "gemini-cli")
+CANONICAL = tuple(STORAGE_ALIAS.values())
 RETURNABLE = tuple(alias for alias in CANONICAL if SessionFlow.FORMATS[alias] in {
     "claude", "codex", "opencode", *PortableMigration.RETURN_ADAPTERS,
 })
@@ -197,11 +198,13 @@ def run_case(a, b, item, root, home, session, project, cli, rows, timeout):
     after = read_origin()
     if a == "opencode":
         queue_id = verify_opencode_queue(home, session, baseline[0], cli, project, timeout)
+        if back.get("delivery") != {"state": "queued", "messageId": queue_id}:
+            raise ValueError("receipt must identify the pending message in the original inbox")
         item["assertions"]["return-queued"] = True
     else:
         if read_rows(a, *after, session) != canonical(rows + DELTA):
             raise ValueError("original history differs after appending target delta")
-        if a in {"codex", "claude-code", "dsh", "kimi-code", "gemini-cli"} and not after[0].startswith(baseline[0]):
+        if a in {"codex", "claude-code", "dsh", "kimi-code", "gemini-cli", "aider"} and not after[0].startswith(baseline[0]):
             raise ValueError("original native prefix was rewritten")
         item["assertions"]["return-id-and-delta"] = True
     _, log = run_return(receipt_path.parent, root / "repeat", project, timeout)

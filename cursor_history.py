@@ -1,0 +1,225 @@
+"""Read Cursor IDE composer history from its local state database."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import urllib.parse
+import zipfile
+from io import BytesIO
+from pathlib import Path
+
+
+class CursorHistory:
+    """Export and parse composerHeaders/composerData/bubble records."""
+
+    _HEADER = "composerHeaders/value.json"
+    _COMPOSER = "composerData/value.json"
+    _MANIFEST = "snapshot.json"
+
+    @classmethod
+    def source(cls, home: Path, session: str) -> tuple[bytes, Path | None, str | None]:
+        home = Path(home).expanduser()
+        if not isinstance(session, str) or not session or len(session) > 256:
+            raise ValueError("invalid Cursor composer ID")
+        database = home / "User" / "globalStorage" / "state.vscdb"
+        if not database.is_file():
+            raise FileNotFoundError("Cursor state.vscdb not found")
+        uri = "file:" + urllib.parse.quote(database.resolve().as_posix(), safe="/:") + "?mode=ro"
+        try:
+            connection = sqlite3.connect(uri, uri=True, timeout=5)
+            connection.execute("BEGIN")
+            row = connection.execute(
+                "SELECT workspaceId, CAST(value AS BLOB) FROM composerHeaders WHERE composerId = ?", (session,)
+            ).fetchone()
+            if row is None:
+                raise FileNotFoundError("Cursor composer not found")
+            workspace_id, header_raw = row
+            header = cls._json_object(header_raw, "composerHeaders.value")
+            if header.get("composerId") != session:
+                raise ValueError("Cursor composer header ID does not match its key")
+            composer_key = "composerData:" + session
+            composer_row = connection.execute(
+                "SELECT CAST(value AS BLOB) FROM cursorDiskKV WHERE key = ?", (composer_key,)
+            ).fetchone()
+            if composer_row is None:
+                raise ValueError("Cursor composerData record is missing")
+            composer_raw = composer_row[0]
+            composer = cls._json_object(composer_raw, "composerData")
+            if composer.get("composerId") != session:
+                raise ValueError("Cursor composerData ID does not match the header")
+            refs = composer.get("fullConversationHeadersOnly")
+            if not isinstance(refs, list):
+                raise ValueError("unsupported Cursor composer conversation index")
+            bubble_ids = []
+            for index, item in enumerate(refs, 1):
+                if not isinstance(item, dict) or not isinstance(item.get("bubbleId"), str):
+                    raise ValueError(f"invalid Cursor bubble reference at index {index}")
+                bubble_ids.append(item["bubbleId"])
+            bubbles = cls._read_bubbles(connection, bubble_ids)
+            entries = []
+            for index, bubble_id in enumerate(bubble_ids, 1):
+                match = bubbles.get(bubble_id)
+                if match is None:
+                    raise ValueError(f"Cursor composer references a missing bubble at index {index}")
+                key, raw = match
+                entries.append({"bubble_id": bubble_id, "key": key,
+                                "entry": f"bubbles/{index:06d}.json"})
+
+            stream = BytesIO()
+            manifest = {"version": 1, "composer_id": session, "workspace_id": workspace_id,
+                        "composer_key": composer_key, "bubbles": entries}
+            with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as archive:
+                cls._write_member(archive, cls._MANIFEST,
+                                  json.dumps(manifest, separators=(",", ":")).encode())
+                cls._write_member(archive, cls._HEADER, header_raw)
+                cls._write_member(archive, cls._COMPOSER, composer_raw)
+                for entry in entries:
+                    cls._write_member(archive, entry["entry"], bubbles[entry["bubble_id"]][1])
+            title = next((header.get(key) for key in ("name", "subtitle")
+                          if isinstance(header.get(key), str) and header[key].strip()), None)
+            project = cls._project_from_workspace(home, workspace_id)
+            return stream.getvalue(), project, title
+        except sqlite3.Error as exc:
+            raise ValueError("could not read Cursor state database") from exc
+        finally:
+            if "connection" in locals():
+                connection.close()
+
+    @staticmethod
+    def _write_member(archive, name, data):
+        """Write a ZIP entry with stable metadata so repeat imports keep one ID."""
+        info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+        info.create_system = 0
+        info.compress_type = zipfile.ZIP_STORED
+        info.extra = b""
+        info.comment = b""
+        archive.writestr(info, data)
+
+    @classmethod
+    def parse(cls, raw: bytes, native_hint=None):
+        try:
+            with zipfile.ZipFile(BytesIO(raw)) as archive:
+                manifest = cls._json_object(archive.read(cls._MANIFEST), "snapshot manifest")
+                header = cls._json_object(archive.read(cls._HEADER), "composer header")
+                composer = cls._json_object(archive.read(cls._COMPOSER), "composerData")
+                bubbles = manifest.get("bubbles")
+                session = manifest.get("composer_id")
+                if manifest.get("version") != 1 or not isinstance(session, str):
+                    raise ValueError("unsupported Cursor snapshot format")
+                if header.get("composerId") != session or composer.get("composerId") != session:
+                    raise ValueError("Cursor snapshot composer IDs do not match")
+                if native_hint is not None and native_hint != session:
+                    raise ValueError("Cursor composer ID does not match the requested session")
+                refs = composer.get("fullConversationHeadersOnly")
+                if not isinstance(refs, list) or not isinstance(bubbles, list) or len(refs) != len(bubbles):
+                    raise ValueError("Cursor snapshot conversation index is invalid")
+                records, opaque, invalid = [], 0, []
+                for index, (ref, descriptor) in enumerate(zip(refs, bubbles), 1):
+                    try:
+                        if not isinstance(ref, dict) or not isinstance(descriptor, dict):
+                            raise ValueError
+                        bubble_id, entry = ref.get("bubbleId"), descriptor.get("entry")
+                        if bubble_id != descriptor.get("bubble_id") or not isinstance(entry, str):
+                            raise ValueError
+                        bubble = cls._json_object(archive.read(entry), "bubble")
+                        if bubble.get("bubbleId") != bubble_id or descriptor.get("key", "").split(":")[-1] != bubble_id:
+                            raise ValueError
+                        bubble_type = bubble.get("type")
+                        if bubble_type != ref.get("type"):
+                            raise ValueError
+                        role = {1: "user", 2: "assistant"}.get(bubble_type)
+                        if role is None:
+                            raise ValueError("unsupported Cursor bubble type")
+                        text = bubble.get("text")
+                        if not isinstance(text, str) or not text.strip():
+                            rich_text = bubble.get("richText")
+                            if isinstance(rich_text, str):
+                                text = rich_text
+                        if not isinstance(text, str) or not text.strip():
+                            opaque += 1
+                            continue
+                        if cls._has_private_data(bubble):
+                            opaque += 1
+                        if text.strip():
+                            records.append({"id": bubble_id, "kind": "message", "role": role, "text": text})
+                    except KeyError:
+                        raise ValueError("Cursor snapshot is missing a referenced bubble")
+                    except (TypeError, AttributeError, json.JSONDecodeError, UnicodeDecodeError):
+                        invalid.append(index)
+                    except ValueError as exc:
+                        if str(exc) == "unsupported Cursor bubble type":
+                            raise
+                        invalid.append(index)
+                if not records:
+                    raise ValueError("Cursor snapshot contains no portable messages")
+                return session, records, opaque, invalid
+        except (zipfile.BadZipFile, KeyError) as exc:
+            raise ValueError("invalid or incomplete Cursor history snapshot") from exc
+
+    @classmethod
+    def _read_bubbles(cls, connection, bubble_ids):
+        found = {}
+        unique = list(dict.fromkeys(bubble_ids))
+        for start in range(0, len(unique), 400):
+            batch = unique[start:start + 400]
+            placeholders = ",".join("?" for _ in batch)
+            query = ("SELECT key, CAST(value AS BLOB) FROM cursorDiskKV WHERE substr(key, 1, 9) = 'bubbleId:' "
+                     "AND CASE WHEN json_valid(value) THEN json_extract(value, '$.bubbleId') END IN (" + placeholders + ")")
+            for key, raw in connection.execute(query, batch):
+                try:
+                    bubble = json.loads(raw)
+                    bubble_id = bubble.get("bubbleId")
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                if isinstance(bubble_id, str):
+                    if bubble_id in found:
+                        raise ValueError("duplicate Cursor bubble records")
+                    found[bubble_id] = (key, raw)
+        return found
+
+    @staticmethod
+    def _json_object(raw, label):
+        try:
+            value = json.loads(raw)
+        except (UnicodeDecodeError, json.JSONDecodeError, TypeError) as exc:
+            raise ValueError(f"invalid Cursor {label}") from exc
+        if not isinstance(value, dict):
+            raise ValueError(f"invalid Cursor {label}")
+        return value
+
+    @staticmethod
+    def _project_from_workspace(home, workspace_id):
+        workspace = Path(home) / "User" / "workspaceStorage" / str(workspace_id) / "workspace.json"
+        if not workspace.is_file():
+            return None
+        try:
+            record = CursorHistory._json_object(workspace.read_bytes(), "workspace metadata")
+            uri = record.get("folder")
+            if not isinstance(uri, str):
+                return None
+            parsed = urllib.parse.urlsplit(uri)
+            if parsed.scheme != "file":
+                return None
+            path = urllib.parse.unquote(parsed.path)
+            if parsed.netloc:
+                return Path("\\\\" + parsed.netloc + path.replace("/", "\\"))
+            if os.name == "nt" and len(path) >= 3 and path[0] == "/" and path[2] == ":":
+                return Path(path[1:].replace("/", "\\"))
+            result = Path(path)
+            return result if result.is_absolute() else None
+        except (OSError, ValueError, TypeError):
+            return None
+
+    @classmethod
+    def _has_private_data(cls, value):
+        private_keys = {"thinking", "allThinkingBlocks", "encrypted_content", "encryptedContent",
+                        "signature", "thinking_signature", "reasoningKey", "reasoning_content"}
+        private_types = {"thinking", "redacted_thinking", "reasoning", "think"}
+        if isinstance(value, dict):
+            return (any(key in value and bool(value[key]) for key in private_keys) or value.get("type") in private_types
+                    or any(cls._has_private_data(item) for item in value.values()))
+        if isinstance(value, list):
+            return any(cls._has_private_data(item) for item in value)
+        return False

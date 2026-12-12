@@ -1,0 +1,163 @@
+'use strict';
+const $ = id => document.getElementById(id)
+const esc = v => String(v ?? '—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const time = s => new Date(s*1000).toLocaleString('zh-CN',{hour12:false})
+const fixed = n => n.toFixed(2)
+const modes = {none:'原文',before:'迁出前压缩',after:'接收后压缩'}
+const statuses = {queued:'排队',running:'执行中',awaiting_permission:'等待授权',failed:'失败',completed:'完成',cancelled:'已取消'}
+const relation = {'shared-storage':'同格式','cross-storage':'跨存储','separate-homes':'独立存储',clone:'克隆',unverified:'待核实'}
+const tf=$('transfer').elements, qf=$('pool').elements, rf=$('return').elements
+const empty = s => '<p class="empty">'+esc(s)+'</p>'
+const chip = (s,c='') => '<span class="chip '+c+'">'+esc(s)+'</span>'
+const tbl=(h,rows)=>'<table><thead><tr>'+h.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+let state, active='move',busy=false
+function notify(text,error=false) {
+  $('alert').className='route-info'+(error?' notice':'')
+  $('alert').textContent=text
+  $('alert').hidden=!text
+}
+async function api(action,body) {
+  const r=await fetch('/'+action,{method:body?'POST':'GET',headers:{'X-MindCore':'__NONCE__','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})
+  const json=await r.json()
+  if(!r.ok)throw Error(json.message||'中控台连接已更新，请重新加载页面')
+  return json
+}
+function tab(id) {
+  active=id
+  document.querySelectorAll('section').forEach(s=>s.hidden=s.id!==id)
+  document.querySelectorAll('nav button').forEach(b=>{
+    b.setAttribute('aria-selected',String(b.dataset.tab===id))
+    if(b.dataset.tab===id)$('heading').textContent=b.textContent
+  })
+  notify('')
+}
+function estimate() {
+  const w=+tf['context-window'].value, reserve=+tf['reserve-tokens'].value
+  $('capacity').style.width=(w?Math.max(0,1-reserve/w)*100:0)+'%'
+  $('budget').textContent='最多留给历史 '+Math.max(0,w-reserve).toLocaleString()+' token，按 UTF-8 字节和记录开销保守估算。'
+}
+function preview() {
+  const a=tf.source.value,b=tf.target.value,m=tf.compact.value
+  const route=state.routes.find(r=>r.source===a&&r.target===b)
+  const allowed=route&&route.relation!=='unverified'
+  $('ability').className='route-info'+(allowed?'':' notice')
+  $('ability').textContent=!allowed?'此方向尚未接入。可在能力矩阵中查看已有接口。':
+    relation[route.relation]+' · '+(!route.return_mode?'只读迁出，无法自动写回原会话':route.return_mode==='append'?'可回原会话，保留原件并追加增量':'回迁增量进入原会话输入队列')
+  const open=b.startsWith('opencode')
+  $('modelLabel').hidden=!open&&!b.startsWith('codex')
+  tf.model.required=open
+  tf.model.disabled=$('modelLabel').hidden
+  tf.model.placeholder=open?'填写 provider/model':'可留空，使用默认服务'
+  const go=tf['compact-provider'].value==='opencode-go'
+  $('billing').hidden=m==='none'
+  tf['compact-provider'].disabled=tf['compact-model'].disabled=m==='none'
+  tf['compact-model'].required=m!=='none'&&go
+  tf['compact-model'].placeholder=go?'填写 Go 模型 ID':'沿用原生默认'
+  const payer=m==='before'?a:b
+  const missing=m!=='none'&&allowed&&!route['compact_'+m].includes(tf['compact-provider'].value)
+  $('budgetHint').textContent=m==='none'?'不调用摘要模型。超过下方窗口预算时停止写入。':
+    (m==='before'?'先在来源端生成摘要。':'接收后先暂存，再分块摘要。完整历史不会塞进新会话。')+
+    (missing?'此端暂无原生压缩接口，请另选推理渠道。':go?'正文将发给 OpenCode Go，消耗 Go 额度。':'使用 '+payer+' 的原生账号计费。')
+  $('start').disabled=!allowed||missing||busy
+  estimate()
+}
+function renderMatrix() {
+  const rows=state.routes.filter(r=>r.source===$('fromAgent').value)
+  $('routes').innerHTML=tbl(['接收方','流转','回原会话','新建','续接','原位投递','后台通道'],rows.map(r=>[
+    r.target,relation[r.relation],r.return_mode==='append'?'追加':r.return_mode?'排队':'—',r.new?'支持':'—',
+    r.native_resume_by_id?'按 ID':r.resume?'按文件':'—',r.live?'需绑定':'—',
+    r.resume_model_condition==='opencode-go-only'?'Aider · 仅 Go':r.transport]))
+}
+function renderJobs() {
+  const tasks=state.jobs, filter=$('filter').value.trim().toLowerCase()
+  const ids=new Set(tasks.map(j=>j.job_id))
+  const children=new Map(),groups=new Map()
+  function put(map,k,v){if(!map.has(k))map.set(k,[]);map.get(k).push(v)}
+  for(const j of tasks){
+    if(ids.has(j.parent))put(children,j.parent,j)
+    else put(groups,j.root||j.caller||'未指定主控',j)
+  }
+  function node(j) {
+    const below=(children.get(j.job_id)||[]).map(node).join('')
+    const s=statuses[j.status]||j.status
+    if(!below&&![...Object.values(j),s,time(j.created)].join(' ').toLowerCase().includes(filter))return ''
+    const info=[j.wake?'回调':j.mode,j.model,j.ack?'已收取':'',time(j.created)].filter(Boolean).map(esc).join(' · ')
+    return '<details open><summary>'+esc(j.agent)+chip(s,j.status==='failed'?'warn':j.status==='completed'?'ok':'')+'</summary><p class="note">'+info+'</p><p class="note mono">'+esc(j.cwd)+'<br>任务 '+esc(j.job_id)+'<br>会话 '+esc(j.session_id)+'</p>'+below+'</details>'
+  }
+  $('tree').innerHTML=[...groups].map(([k,v])=>{
+    const sub=v.map(node).join('')
+    return sub?'<details open><summary><strong>'+esc(k)+'</strong></summary>'+sub+'</details>':''
+  }).join('')||empty(filter?'没有匹配的任务':'尚未收到委派。通过 CLI 或 MCP 派发后在这里查看进度。')
+  $('jobCount').textContent=tasks.length+' 项任务'
+}
+function renderQuota(){
+  const known=new Set(state.pools.flatMap(p=>p.agents))
+  $('unknown').textContent='用量未知 · '+(Object.keys(state.clients).filter(a=>!known.has(a)).join('、')||'无')
+  $('pools').innerHTML=state.pools.map((p,i)=>'<div class="record"><div class="row"><h3>'+esc(p.name)+'</h3><button class="subtle" data-edit="'+i+'">修正读数</button></div><p class="note">'+p.agents.map(esc).join(' · ')+'</p><div class="bar"><i style="width:'+p.actual+'%"></i><b style="left:'+p.expected+'%"></b></div><div class="row"><strong>实际已用 '+fixed(p.actual)+'%</strong><small>预期 '+fixed(p.expected)+'%</small>'+chip((p.difference>0?'+':'')+fixed(p.difference)+' 个百分点',p.difference>0?'warn':'ok')+'</div><p class="note">'+(p.expired?'已过期或周期未开始，请更新读数':'剩余 '+fixed(p.total-p.used)+' · 建议每天可用 '+fixed(p.daily)+(p.exhausted&&p.exhausted<p.reset?' · 预计 '+time(p.exhausted)+' 耗尽':''))+'</p><p class="note">重置 '+time(p.reset)+'<br>手动填报 '+time(p.updated)+'</p></div>').join('')||empty('尚未登记额度。共享同一套餐的入口只需填报一次。')
+}
+function render() {
+  const names=Object.keys(state.clients)
+  $('project').textContent=state.project
+  if(!$('source').options.length){
+    const opts=names.map(n=>'<option>'+esc(n)+'</option>').join('')
+    for(const id of ['source','target','fromAgent'])$(id).innerHTML=opts
+    if(names.includes('codex'))tf.source.value='codex'
+    if(names.includes('dsh'))tf.target.value='dsh'
+    $('choices').innerHTML=names.map(n=>'<label><input type="checkbox" name="agents" value="'+esc(n)+'">'+esc(n)+'</label>').join('')
+  }
+  $('totals').innerHTML=['cli','desktop'].map(k=>'<div><div class="metric">'+names.filter(n=>state.clients[n].kind===k).length+'</div><small>'+(k==='cli'?'命令行':'桌面入口')+'</small></div>').join('')
+  $('recordCount').textContent=state.records.length+' 次'
+  $('history').innerHTML=state.records.map((r,i)=>'<div class="record"><div class="row"><strong>'+esc(r.source)+' → '+esc(r.target)+'</strong>'+chip(modes[r.mode])+'</div><p class="note mono">'+esc(r.id)+'</p><div class="row"><small>'+time(r.when)+'</small>'+(r.canReturn?'<button class="subtle" data-return="'+i+'">回迁</button>':chip('只读迁出'))+'</div></div>').join('')||empty('还没有流转记录。迁移后可在这里查看会话 ID 和回迁。')
+  const events=state.ops.map(r=>[r.created,r.kind==='transfer'?'迁出':'回迁',r.source,r.target,r.outcome,r.receipt||r.project])
+  for(const j of state.jobs)events.push([j.created,j.wake?'回调':'委派',j.caller,j.agent,statuses[j.status],j.job_id])
+  $('events').innerHTML=events.length?tbl(['发起时间','操作','来源','接收方','状态','记录'],events.sort((a,b)=>b[0]-a[0]).map(r=>[time(r[0]),...r.slice(1)])):empty('还没有委派或中控台操作记录')
+  renderJobs();renderQuota();renderMatrix();preview()
+}
+async function refresh(){
+  $('refresh').disabled=true
+  try{state=await api('state');render()}catch(e){notify(e.message,true)}
+  finally{$('refresh').disabled=false}
+}
+async function submit(event){
+  event.preventDefault()
+  if(busy)return
+  const form=event.currentTarget, fd=new FormData(form), data=Object.fromEntries(fd)
+  const op=form.id==='pool'?'quota':form.id
+  if(op==='quota'){data.reset=new Date(data.reset).getTime()/1000;data.agents=fd.getAll('agents')}
+  if(op==='return'){data.projection=data.destination==='new'&&rf.projection.checked;if(data.destination!=='new')delete data['branch-model'];$('back').close()}
+  busy=true;preview();notify(op==='quota'?'正在保存…':'正在核对会话与回执，请保留页面…')
+  try{
+    const result=await api(op,data)
+    await refresh()
+    notify(result.message+(result.receipt?' · '+result.receipt:''))
+  }catch(e){notify(e.message,true)}
+  finally{busy=false;preview()}
+}
+document.querySelectorAll('form').forEach(f=>f.onsubmit=submit)
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.tab))
+$('transfer').onchange=preview
+$('transfer').oninput=estimate
+$('refresh').onclick=()=>{notify('');refresh()}
+$('fromAgent').onchange=renderMatrix
+$('filter').oninput=renderJobs
+$('swap').onclick=()=>{const a=tf.source.value;tf.source.value=tf.target.value;tf.target.value=a;tf.session.value='';preview()}
+$('history').onclick=e=>{
+  if(e.target.dataset.return===undefined)return
+  const r=state.records[+e.target.dataset.return]
+  $('return').reset();rf.namedItem('name').value=r.name
+  $('backInfo').textContent=r.target+' → '+r.source+' · '+r.id
+  $('branch').hidden=true;$('back').showModal()
+}
+$('dismiss').onclick=()=>$('back').close()
+rf.destination.onchange=()=>$('branch').hidden=rf.destination.value!=='new'
+$('pools').onclick=e=>{
+  if(e.target.dataset.edit===undefined)return
+  const p=state.pools[+e.target.dataset.edit]
+  for(const k of ['name','total','used','days'])qf.namedItem(k).value=p[k]
+  const d=new Date(p.reset*1000)
+  qf.reset.value=new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16)
+  $('choices').querySelectorAll('input').forEach(i=>i.checked=p.agents.includes(i.value))
+  qf.used.focus()
+}
+$('pattern').innerHTML=Array.from({length:19},(_,i)=>'<ellipse cx="110" cy="104" rx="'+(29+i*2.8)+'" ry="56" transform="rotate('+(i*5)+' 110 104)"/>').join('')
+tab('move');refresh()

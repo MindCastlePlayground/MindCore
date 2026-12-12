@@ -10,17 +10,17 @@ from mindcore import PortableMigration
 def test_catalog_covers_all_routes_and_requirements():
     rows = catalog()
     assert set(TARGET_ALIASES) == set(PortableMigration.TARGETS) == set(SOURCE_ALIASES)
-    assert len(CLIENTS) == 13
-    assert len(set(DIRECTED)) == 156
+    client_count = len(CLIENTS)
+    assert len(set(DIRECTED)) == client_count * (client_count - 1)
     assert set(DIRECTED) == set(permutations(CLIENTS, 2))
-    assert len(set(CLONES)) == len(TARGET_ALIASES) == 13
+    assert len(set(CLONES)) == len(TARGET_ALIASES)
     assert len({row["id"] for row in rows}) == len(rows)
     assert {row["requirement"] for row in rows} == {
         *(f"R{index:02}" for index in range(1, 11)),
         *(f"D{index:02}" for index in range(1, 10)),
     }
     forward = [row for row in rows if row["check"] == "forward-native-id"]
-    assert len(forward) == 169
+    assert len(forward) == len(SOURCE_ALIASES) * len(TARGET_ALIASES)
     assert {(row["source"], row["target"]) for row in forward} == set(routes())
     assert all(row["status"] == "NOT_RUN" for row in forward)
     returning = [row for row in rows if row["check"] == "return-id-and-delta"]
@@ -41,8 +41,16 @@ def test_catalog_covers_all_routes_and_requirements():
 
 def test_route_plans_distinguish_read_write_reopen_and_return():
     plans = [route_plan(a, b) for a, b in routes()]
-    assert Counter(plan["relation"] for plan in plans) == {"cross-storage": 146, "shared-storage": 10, "clone": 13}
-    assert len({tuple(plan["roundtripAliases"]) for plan in plans}) == 64
+    storage_sizes = Counter(STORAGE.values())
+    shared_pairs = sum(size * (size - 1) for size in storage_sizes.values())
+    clone_pairs = len(CLIENTS)
+    total_pairs = len(CLIENTS) ** 2
+    assert Counter(plan["relation"] for plan in plans) == {
+        "cross-storage": total_pairs - shared_pairs - clone_pairs,
+        "shared-storage": shared_pairs,
+        "clone": clone_pairs,
+    }
+    assert len({tuple(plan["roundtripAliases"]) for plan in plans}) == len(storage_sizes) ** 2
     assert all([step["id"] for step in plan["steps"]] == [
         "read-source", "write-target", "reopen-target", "continue-target", "return-origin", "reopen-origin",
     ] for plan in plans)

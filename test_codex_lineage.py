@@ -1,0 +1,47 @@
+import json
+import pytest
+from uuid import uuid4
+
+from session_flow import SessionFlow
+
+
+def make_thread(sid, label, start=0, parent=None, size=0):
+    meta = {'id': sid}
+    if parent:
+        meta['history_base'] = {'thread_id': parent, 'end_byte_offset': size, 'end_ordinal_exclusive': start}
+    events = [{'ordinal': start, 'type': 'session_meta', 'payload': meta},
+              {'ordinal': start + 1, 'type': 'response_item', 'payload':
+               {'type': 'message', 'role': 'user', 'content': label}}]
+    return b''.join(json.dumps(event).encode() + b'\n' for event in events)
+
+
+def test_parent_prefixes_and_offline_replay(tmp_path):
+    a, b, c = (str(uuid4()) for _ in range(3))
+    parent = make_thread(a, 'root')
+    child = make_thread(b, 'branch-1', 2, a, len(parent))
+    tip = make_thread(c, 'branch-2', 4, b, len(child))
+    refs = {a: parent + b'{"type":"compacted","payload":{"message":"later"}}\n', b: child}
+    out = tmp_path / 'snapshot'
+    capture = SessionFlow.capture_raw(tip, 'codex-desktop', out, codex_parent=refs.__getitem__)
+    assert [r['text'] for r in capture['records']] == ['root', 'branch-1', 'branch-2']
+    assert capture['native_session_id'] == c
+    assert SessionFlow.verify(out / 'session.json') == capture
+    assert (out / 'native.jsonl').read_bytes() == tip
+    assert (out / 'parent-1.jsonl').read_bytes() == parent
+    (out / 'parent-0.jsonl').write_bytes(parent)
+    with pytest.raises(ValueError, match='校验失败'):
+        SessionFlow.verify(out / 'session.json')
+
+
+def test_missing_or_inconsistent_parent_never_migrates_partial_thread(tmp_path):
+    a, b = str(uuid4()), str(uuid4())
+    parent = make_thread(a, 'root')
+    tip = make_thread(b, 'branch', 2, a, len(parent))
+    out = tmp_path / 'snapshot'
+    with pytest.raises(ValueError, match='--session'):
+        SessionFlow.capture_raw(tip, 'codex', out)
+    with pytest.raises(ValueError, match='不匹配'):
+        SessionFlow.capture_raw(tip, 'codex', out, codex_parent=lambda _: parent[:-5])
+    with pytest.raises(ValueError, match='引用循环'):
+        SessionFlow.capture_raw(make_thread(b, 'loop', 2, b, 90), 'codex', out, codex_parent=lambda _: tip)
+    assert not out.exists()

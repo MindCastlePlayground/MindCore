@@ -8,7 +8,9 @@ import sys
 from pathlib import Path, PurePosixPath
 from uuid import UUID
 
+import codex_lineage
 from agy_session import AgySession
+from aider_session import AiderSession
 from claude_chat_export import ClaudeChatExport
 from claude_session import ClaudeSession
 from gemini_session import GeminiSession
@@ -19,7 +21,8 @@ class SessionFlow:
     FORMATS = {'claude-code': 'claude', 'claude-desktop': 'claude', 'claude-chat': 'claude-chat',
                'codex': 'codex', 'codex-desktop': 'codex',
                'opencode': 'opencode', 'opencode-desktop': 'opencode', 'dsh': 'dsh', 'dsh-desktop': 'dsh',
-               'kimi-code': 'kimi', 'kimi-desktop': 'kimi', 'agy': 'agy', 'grok': 'grok', 'gemini-cli': 'gemini'}
+               'kimi-code': 'kimi', 'kimi-desktop': 'kimi', 'agy': 'agy', 'grok': 'grok', 'gemini-cli': 'gemini',
+               'agy-desktop': 'agy', 'grok-ide': 'cursor', 'void': 'void', 'aider': 'aider'}
     FORMAT = 'mindcore-session-v1'
     HANDOFF = 'mindcore-handoff-v1'
     OPENCODE_RETURN = 'mindcore.return.v1'
@@ -220,6 +223,14 @@ class SessionFlow:
 
     @classmethod
     def parse(cls, source_format, raw, native_hint=None, *, legacy=False, codex_version=CODEX_PROJECTION):
+        if source_format == 'aider':
+            return AiderSession.parse(raw, native_hint)
+        if source_format == 'cursor':
+            from cursor_history import CursorHistory
+            return CursorHistory.parse(raw, native_hint)
+        if source_format == 'void':
+            from void_history import VoidHistory
+            return VoidHistory.parse(raw, native_hint)
         if source_format == 'gemini':
             return GeminiSession.parse(raw)
         if source_format == 'agy':
@@ -329,12 +340,12 @@ class SessionFlow:
             file.write('\n')
 
     @classmethod
-    def capture(cls, source, provider, output, native_hint=None, claude_home=None):
+    def capture(cls, source, provider, output, native_hint=None, claude_home=None, *, codex_parent=None):
         if provider == 'claude-desktop' and source.suffix.lower() == '.json':
             source, _, _ = ClaudeSession.desktop_source(source, claude_home)
         raw, native_hint = cls.read(source, provider, native_hint)
         assets = cls.claude_assets(source, provider, raw) if cls.FORMATS[provider] == 'claude' else {}
-        return cls.capture_raw(raw, provider, output, native_hint, assets)
+        return cls.capture_raw(raw, provider, output, native_hint, assets, codex_parent=codex_parent)
 
     @classmethod
     def claude_assets(cls, source, provider, raw):
@@ -374,7 +385,7 @@ class SessionFlow:
             state = source.parents[2] / 'state.json'
             if state.is_file():
                 native_hint = json.loads(state.read_bytes())['id']
-        if cls.FORMATS[provider] == 'grok' and source.name == 'updates.jsonl':
+        if cls.FORMATS[provider] == 'grok' and source.name in {'updates.jsonl', 'events.jsonl'}:
             raw = GrokSession.snapshot(source, raw)
         return raw, native_hint
 
@@ -386,20 +397,26 @@ class SessionFlow:
                 'invalid_lines': invalid, 'records': cls.portable_rows(source_format, records)}
 
     @classmethod
-    def capture_raw(cls, raw, provider, output, native_hint=None, owned_assets=None):
+    def capture_raw(cls, raw, provider, output, native_hint=None, owned_assets=None, *, codex_parent=None):
         source_format = cls.FORMATS[provider]
         if source_format == 'claude-chat':
             selected = ClaudeChatExport.select(raw, native_hint)
             raw = json.dumps(selected, ensure_ascii=False, sort_keys=True).encode('utf-8')
         elif source_format not in {'dsh', 'kimi', 'grok'} and native_hint is not None:
             raise ValueError('--native-session 仅用于 Claude Chat、DSH、Kimi 和 Grok')
-        manifest = cls.projection(raw, provider, native_hint)
+        effective, prefixes = raw, []
+        if source_format == 'codex':
+            effective, native_hint, prefixes = codex_lineage.resolve(raw, codex_parent)
+        manifest = cls.projection(effective, provider, native_hint)
         output.mkdir(parents=True, exist_ok=False)
-        filename = {'agy': 'native.sqlite3', 'opencode': 'native.json', 'claude-chat': 'native.json'}
+        if prefixes:
+            manifest['lineage'] = codex_lineage.archive(output, prefixes)
+        filename = {'agy': 'native.sqlite3', 'opencode': 'native.json', 'claude-chat': 'native.json',
+                    'aider': 'native.md', 'void': 'native.json'}
         raw_path = output / filename.get(source_format, 'native.jsonl')
         if source_format == 'dsh' and raw.startswith(cls.ZSTD):
             raw_path = raw_path.with_suffix('.jsonl.zstd')
-        if source_format == 'grok' and raw.startswith(b'PK\x03\x04'):
+        if source_format in ('grok', 'cursor') and raw.startswith(b'PK\x03\x04'):
             raw_path = raw_path.with_suffix('.zip')
         raw_path.write_bytes(raw)
         manifest.update(format=cls.FORMAT, raw_file=raw_path.name, raw_sha256=hashlib.sha256(raw).hexdigest())
@@ -418,7 +435,7 @@ class SessionFlow:
     def verify(cls, path, *, current=False):
         snapshot = json.loads(path.read_text(encoding='utf-8'))
         if snapshot['format'] != cls.FORMAT or snapshot['raw_file'] not in {
-            'native.jsonl', 'native.json', 'native.jsonl.zstd', 'native.sqlite3', 'native.zip'
+            'native.jsonl', 'native.json', 'native.jsonl.zstd', 'native.sqlite3', 'native.zip', 'native.md'
         }:
             raise ValueError('快照格式无效')
         raw = path.with_name(snapshot['raw_file']).read_bytes()
@@ -436,6 +453,10 @@ class SessionFlow:
             if len(data) != asset['bytes'] or hashlib.sha256(data).hexdigest() != asset['sha256']:
                 raise ValueError(f"会话关联资产校验失败：{asset['path']}")
         hint = snapshot['native_session_id'] if source_format in {'dsh', 'kimi', 'grok'} else None
+        if 'lineage' in snapshot:
+            if source_format != 'codex':
+                raise ValueError('只有 Codex 分支可带父线程快照')
+            raw, hint = codex_lineage.verify(path.parent, raw, snapshot['lineage'])
         identity, records, opaque, bad = cls.parse(source_format, raw, hint)
         portable = cls.portable_rows(source_format, records)
         accepted = (records, portable)

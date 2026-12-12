@@ -1,0 +1,91 @@
+from unittest.mock import patch
+
+from agent_matrix import CLIENTS, matrix, render
+from agent_runner import Runner
+from mindcore import PortableMigration
+from session_flow import SessionFlow
+
+
+def test_inventory_and_independent_registrations():
+    assert set(CLIENTS) <= set(PortableMigration.TARGETS)
+    assert all(client in SessionFlow.FORMATS for client in CLIENTS)
+    assert all(client in Runner.DEFAULTS for client in CLIENTS)
+
+
+def test_matrix_counts_and_directed_relationships():
+    rows = matrix()
+    assert len(rows) == 17 ** 2
+    counts = {kind: sum(row['relation'] == kind for row in rows)
+              for kind in ('cross-storage', 'shared-storage', 'clone')}
+    assert counts == {'cross-storage': 228, 'shared-storage': 10, 'clone': 15}
+    assert matrix('void', 'codex')[0]['source_read_only']
+    assert matrix('void', 'codex')[0]['return_mode'] is None
+    assert matrix('void', 'codex')[0]['compact_before'] == ['opencode-go']
+    assert matrix('void', 'codex')[0]['compact_after'] == ['native', 'opencode-go']
+    assert matrix('codex', 'agy-desktop')[0]['compact_after'] == ['opencode-go']
+    assert matrix('codex', 'void')[0]['relation'] == 'unverified'
+    assert sum(row['live'] for row in rows) == 2 * len(PortableMigration.SOURCES)
+    assert matrix('grok-ide','agy-desktop')[0]['return_mode'] is None
+    assert matrix('agy','agy-desktop')[0]['relation'] == 'separate-homes'
+    assert matrix('agy','aider')[0]['resume_condition'] == 'history-file-only'
+    aider = matrix('agy', 'aider')[0]
+    assert not aider['native_resume_by_id']
+    assert aider['resume_model_condition'] == 'opencode-go-only'
+    cursor = matrix('grok-ide', 'agy')[0]
+    assert cursor['source_by_id'] and cursor['source_id_condition'] == 'cursor-composer-id-in-state.vscdb'
+    assert matrix('kimi-code', 'codex-desktop')[0]['live_condition'] == 'requires-bound-session'
+    assert sum(row['dialogue'] for row in rows) == 2
+    assert matrix(source='claude-desktop', target='codex-desktop')[0]['relation'] == 'cross-storage'
+    assert matrix(source='codex-desktop', target='claude-desktop')[0]['relation'] == 'cross-storage'
+    assert matrix(source='claude-desktop', target='codex-desktop')[0]['live']
+    assert not matrix(source='codex-desktop', target='codex')[0]['live']
+
+
+def test_directional_fields_and_filters():
+    rows = matrix(source='opencode', target='codex')
+    row = rows[0]
+    assert (row['source'], row['target']) == ('opencode', 'codex')
+    assert row['return_mode'] == 'opencode:queue'
+    assert row['inbox'] and row['source_by_id']
+    assert row['source_by_file']
+    assert row['native_resume_by_id']
+    assert row['transport'] == Runner.DEFAULTS['codex']['transport']
+    reverse = matrix(source='codex', target='opencode')[0]
+    assert reverse['return_mode'] == 'append'
+    assert row['resume'] == ('codex' in Runner.DEFAULTS)
+    assert len(matrix(source='codex')) == 17
+    assert len(matrix(target='codex')) == 17
+    rendered = render(rows)
+    assert '静态代码能力' in rendered
+    assert [cell.strip() for cell in rendered.splitlines()[-1].split('|')][4:8] == ['是', '是', '否', '否']
+    assert all(header in rendered for header in ('迁移', '回迁', '新建', '续接', '原位', '双端协作', '后台协议'))
+    assert '需绑定' in render(matrix(source='claude-desktop', target='codex-desktop'))
+    assert '仅 OpenCode Go' in render(matrix(source='agy', target='aider'))
+
+
+def test_invalid_aliases_raise_value_error():
+    for kwargs in ({'source': 'not-registered'}, {'target': 'not-registered'}):
+        try:
+            matrix(**kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f'expected ValueError for {kwargs}')
+
+
+def test_local_matrix_uses_mock_inventory_only():
+    mock_inventory = {
+        'codex': {'kind': 'cli'},
+        'codex-desktop': {'kind': 'desktop'},
+        'grok-ide': {'kind': 'desktop'},
+        'workbuddy': {'kind': 'desktop'},
+    }
+    with patch('agent_matrix.inventory', return_value=mock_inventory) as discover:
+        rows = matrix(local=True)
+    discover.assert_called_once_with()
+    assert len(rows) == 4 ** 2
+    workbuddy = next(r for r in rows if r['source'] == r['target'] == 'workbuddy')
+    assert workbuddy['documented_history_api'] and workbuddy['documented_send_api']
+    assert not any(workbuddy[k] for k in ('new', 'resume', 'live', 'source_by_id', 'source_by_file'))
+    assert {row['source'] for row in rows} == set(mock_inventory)
+    assert {row['target'] for row in rows} == set(mock_inventory)

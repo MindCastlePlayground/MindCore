@@ -11,6 +11,43 @@ from session_flow import SessionFlow
 
 
 class GrokSessionTests(unittest.TestCase):
+    def test_events_chat_history_snapshot_projects_native_grok_format(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            project = home / 'project'
+            project.mkdir()
+            sid = 'native-events-session'
+            directory = home / 'sessions' / 'encoded-project' / sid
+            directory.mkdir(parents=True)
+            summary = {'info': {'id': sid, 'cwd': str(project)}, 'generated_title': 'fixture'}
+            summary_raw = (json.dumps(summary, ensure_ascii=False, indent=2) + '\n').encode()
+            chat_raw = (json.dumps({'type': 'user', 'content': [{'type': 'text', 'text': 'marker question'}]}, ensure_ascii=False) + '\n' +
+                        json.dumps({'type': 'assistant', 'content': 'marker answer'}, ensure_ascii=False) + '\n').encode()
+            events_raw = b'{"type":"turn_started","session_id":"native-events-session"}\n'
+            (directory / 'summary.json').write_bytes(summary_raw)
+            (directory / 'chat_history.jsonl').write_bytes(chat_raw)
+            source = directory / 'events.jsonl'
+            source.write_bytes(events_raw)
+
+            self.assertEqual(GrokSession.source(home, sid), (source, project, 'fixture'))
+            snapshot = GrokSession.snapshot(source, events_raw)
+            self.assertEqual(GrokSession.parse(snapshot)[:2], (sid, [
+                {'id': 'chat:1', 'kind': 'message', 'role': 'user', 'text': 'marker question'},
+                {'id': 'chat:2', 'kind': 'message', 'role': 'assistant', 'text': 'marker answer'},
+            ]))
+            with ZipFile(__import__('io').BytesIO(snapshot)) as archive:
+                self.assertEqual(archive.read('events.jsonl'), events_raw)
+                self.assertEqual(archive.read('chat_history.jsonl'), chat_raw)
+                self.assertEqual(archive.read('summary.json'), summary_raw)
+            backup = home / 'backup'
+            backup.mkdir()
+            added = [SessionFlow.row('new', 'user', 'follow-up marker')]
+            GrokSession.return_rows(source, snapshot, sid, added, backup)
+            self.assertEqual(source.read_bytes(), events_raw)
+            self.assertEqual((backup / 'original-grok-snapshot.bin').read_bytes(), snapshot)
+            returned = GrokSession.snapshot(source, source.read_bytes())
+            self.assertEqual(GrokSession.parse(returned)[1][-1]['text'], 'follow-up marker')
+
     def test_import_retries_transient_windows_rename_denial(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
@@ -67,6 +104,8 @@ class GrokSessionTests(unittest.TestCase):
             target = GrokSession.import_rows(home, home, rows, 'empty-checkpoint', 'Grok history')
             self.assertEqual(GrokSession.import_rows(home, home, rows, 'empty-checkpoint', 'Grok history'), target)
             sid, source = target
+            summary = json.loads(source.with_name('summary.json').read_bytes())
+            self.assertEqual(summary['current_model_id'], 'grok-4.7')
             history = [json.loads(line) for line in source.with_name('chat_history.jsonl').read_bytes().splitlines()]
             self.assertEqual(history[0]['content'][0]['text'], 'first')
             self.assertEqual(history[1]['content'], 'last')

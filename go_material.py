@@ -1,0 +1,234 @@
+"""Run isolated Go material checks for targets without a usable native protocol.
+
+This verifies projected prompt material and a portable return loop. It does not
+inject a request into, or resume, a desktop client's native UI/runtime.
+"""
+
+import argparse
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+
+import go_provider
+from agy_session import AgySession
+from claude_session import ClaudeSession
+from dsh_session import DshSession
+from mindcore import PortableMigration
+from session_flow import SessionFlow
+
+
+ROOT = Path(__file__).resolve().parent
+TARGETS = ("claude-code", "claude-desktop", "agy-desktop")
+MODEL = "kimi-k3"
+TIMEOUT = 90
+_SAFE_GO_FAILURES = {
+    "OPENCODE_GO_API_KEY is unavailable",
+    "OpenCode Go returned invalid JSON",
+    "OpenCode Go response is incomplete",
+    "OpenCode Go response has an unsupported shape",
+    "OpenCode Go timeout",
+    "OpenCode Go connection failure",
+}
+
+
+def build_prompt(rows, challenge):
+    """Build a prompt exclusively from portable rows and a synthetic challenge."""
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("projected material is empty")
+    if not isinstance(challenge, str) or not re.fullmatch(r"[A-Z0-9]{16}", challenge):
+        raise ValueError("invalid synthetic challenge")
+    material = [{key: row.get(key) for key in ("kind", "role", "text")} for row in rows]
+    return (
+        "Use only this synthetic conversation material. Answer the question by stating the docket token "
+        "you find in the conversation and repeat the supplied one-time challenge exactly. "
+        "Do not add other details.\nMATERIAL_JSON:\n"
+        + json.dumps(material, ensure_ascii=False, separators=(",", ":"))
+        + f"\nQUESTION: What is the docket token? One-time challenge: {challenge}"
+    )
+
+
+def check_response(text, docket_token, challenge):
+    return (isinstance(text, str) and docket_token in text and challenge in text)
+
+
+def _cli_env(root):
+    env = os.environ.copy()
+    for name in tuple(env):
+        if name != "PATH" and re.search(r"(API.?KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)", name, re.I):
+            env.pop(name, None)
+    env.update({
+        "CLAUDE_CONFIG_DIR": str(root / "claude-config"),
+        "DSH_HOME": str(root / "dsh-home"),
+        "AGY_HOME": str(root / "agy-cli-home"),
+        "MINDCORE_AIDER_HOME": str(root / "aider-home"),
+        "GROK_HOME": str(root / "grok-home"),
+        "GEMINI_CLI_HOME": str(root / "gemini-home"),
+        "CODEX_HOME": str(root / "codex-home"),
+    })
+    return env
+
+
+def _run_cli(root, project, env, *args):
+    result = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "mindcore.py"), *map(str, args)],
+        cwd=project, env=env, capture_output=True, text=True, timeout=TIMEOUT,
+        check=False,
+    )
+    if result.returncode:
+        # Never expose captured output; CLI diagnostics can contain local paths or IDs.
+        raise RuntimeError("MindCore isolated operation failed")
+    return result
+
+
+def _append_native_answer(target, receipt, raw, answer, work):
+    session = receipt["sessionId"]
+    path = Path(receipt["path"]).resolve(strict=True)
+    if target in ("claude-code", "claude-desktop"):
+        target_home = Path(receipt["path"]).parents[2]
+        if not path.is_relative_to(target_home.resolve()):
+            raise ValueError("Claude fixture escaped its isolated target home")
+        tip = ClaudeSession.tip(raw, session)
+        entries = list(ClaudeSession.entries([answer], session, Path(tip["cwd"]), tip))
+        with path.open("ab") as stream:
+            if raw and not raw.endswith(b"\n"):
+                stream.write(b"\n")
+            stream.write(ClaudeSession.encode(entries))
+    else:
+        target_home = path.parent.parent
+        if not path.is_relative_to(target_home.resolve()):
+            raise ValueError("Antigravity fixture escaped its isolated target home")
+        backup = work / "native-append-backup"
+        backup.mkdir(parents=True, exist_ok=True)
+        AgySession.return_rows(path, raw, session, [answer], backup)
+
+
+def _one_target(root, target):
+    work = root / target
+    project = work / "project"
+    dsh_home = work / "dsh-home"
+    target_home = work / "target-home"
+    operations = work / "operations"
+    for directory in (project, dsh_home, target_home, operations):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    challenge = secrets.token_hex(8).upper()
+    docket_token = "DOCKET-" + secrets.token_hex(5).upper()
+    rows = [
+        {"id": "synthetic-user", "kind": "message", "role": "user",
+         "text": f"Synthetic docket token: {docket_token}. No real user data."},
+        {"id": "synthetic-assistant", "kind": "message", "role": "assistant",
+         "text": "This isolated fixture contains only generated acceptance material."},
+    ]
+    source_id, _ = DshSession.import_rows(dsh_home, project, rows, "go-material:" + uuid.uuid4().hex,
+                                          "Synthetic Go material fixture")
+    source_path, _, _ = DshSession.source(dsh_home, source_id)
+    original = source_path.read_bytes()
+    env = _cli_env(work)
+    transfer_dir = operations / "transfer"
+    transfer_dir.mkdir()
+    _run_cli(work, project, env, "transfer", "--from", "dsh", "--session", source_id,
+             "--source-home", dsh_home, "--project", project, "--to", target,
+             "--target-home", target_home, "--title", "Synthetic Go material fixture",
+             "--backup-dir", transfer_dir)
+    receipts = list(transfer_dir.glob("transfer-*/target.json"))
+    if len(receipts) != 1:
+        raise RuntimeError("isolated transfer receipt missing or ambiguous")
+    receipt = json.loads(receipts[0].read_bytes())
+    locator = receipt.get("returnPoint")
+    if not locator:
+        raise RuntimeError("isolated transfer return point unavailable")
+
+    material = PortableMigration.target_history(receipt, locator, TIMEOUT)
+    if [tuple(row.get(key) for key in ("kind", "role", "text")) for row in material] != [
+        tuple(row[key] for key in ("kind", "role", "text")) for row in rows
+    ]:
+        raise RuntimeError("target projection differs from synthetic source material")
+    try:
+        completion = go_provider.complete(
+            build_prompt(material, challenge), model=MODEL,
+            session_id="mindcore-material:" + uuid.uuid4().hex, max_tokens=1536, timeout=TIMEOUT,
+        )
+    except RuntimeError as error:
+        message = str(error)
+        if message in _SAFE_GO_FAILURES or re.fullmatch(r"OpenCode Go returned HTTP [0-9]{3}", message):
+            raise SafeGoFailure(message) from None
+        raise
+    answer_text = completion["text"].strip()
+    if not check_response(answer_text, docket_token, challenge):
+        raise RuntimeError("Go response did not recover both synthetic answer markers")
+    answer = {"id": "synthetic-go-answer", "kind": "message", "role": "assistant", "text": answer_text}
+    target_raw, _ = SessionFlow.read(Path(receipt["path"]), target)
+    _append_native_answer(target, receipt, target_raw, answer, work)
+    after_material = PortableMigration.target_history(receipt, locator, TIMEOUT)
+    shape = lambda items: [tuple(row.get(key) for key in ("kind", "role", "text")) for row in items]
+    if shape(after_material[:len(material)]) != shape(material) or shape(after_material[len(material):]) != shape([answer]):
+        raise RuntimeError("native adapter answer was not present in target history")
+
+    for _ in range(2):
+        _run_cli(work, project, env, "return", "--migration", receipts[0].parent,
+                 "--backup-dir", operations, "--timeout", TIMEOUT)
+    returned = source_path.read_bytes()
+    parsed_id, returned_rows, _, invalid = SessionFlow.parse("dsh", returned, source_id)
+    if (parsed_id != source_id or invalid or shape(returned_rows[:len(rows)]) != shape(rows)
+            or shape(returned_rows[len(rows):]) != shape([answer])):
+        raise RuntimeError("returned DSH session failed ID, prefix, or delta verification")
+    if returned == original:
+        raise RuntimeError("return did not change the isolated DSH source")
+    native_backups = [path for path in operations.rglob(DshSession.LOG_NAME)
+                      if path != source_path and path.read_bytes() == original]
+    if not native_backups:
+        raise RuntimeError("exact original DSH bytes were not retained by return")
+    target_after_return = Path(receipt["path"]).read_bytes()
+    _run_cli(work, project, env, "return", "--migration", receipts[0].parent,
+             "--backup-dir", operations, "--timeout", TIMEOUT)
+    if source_path.read_bytes() != returned or Path(receipt["path"]).read_bytes() != target_after_return:
+        raise RuntimeError("repeated return changed an already completed history")
+    return {"target": target, "model": completion.get("model", MODEL),
+            "material_rows": len(material), "native_answer_rows": 1,
+            "exact_source_backup": True, "idempotent_return": True}
+
+
+def run_material_checks(targets=TARGETS):
+    if not targets or any(target not in TARGETS for target in targets):
+        raise ValueError("unsupported material target")
+    base = ROOT / ".mindcore" / "live" / "go-material"
+    base.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="run-", dir=base) as temporary:
+        root = Path(temporary)
+        return [_one_target(root, target) for target in targets]
+
+
+class SafeGoFailure(RuntimeError):
+    """An allowlisted provider diagnostic that contains no request data."""
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run", action="store_true", help="perform explicit live Go material checks")
+    parser.add_argument("--target", choices=TARGETS, action="append",
+                        help="run one isolated target; repeat to select several (default: all three)")
+    args = parser.parse_args(argv)
+    if not args.run:
+        parser.error("live Go calls require explicit --run")
+    try:
+        results = run_material_checks(args.target or TARGETS)
+    except SafeGoFailure as error:
+        print(f"Go material acceptance failed ({error})", file=sys.stderr)
+        return 1
+    except Exception as error:
+        # Keep exception text private: it can contain generated IDs or local paths.
+        print(f"Go material acceptance failed ({type(error).__name__})", file=sys.stderr)
+        return 1
+    for result in results:
+        print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

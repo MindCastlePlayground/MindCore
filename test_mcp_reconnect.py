@@ -108,11 +108,41 @@ def test_stdio_dispatch_outlives_client_and_resumes_native_id(tmp_path):
 def test_runner_routes_include_all_native_aliases(tmp_path):
     result, = run_rpc(tmp_path / 'jobs.sqlite', tmp_path, [('agents', {})])
     routes = payload(result)
-    assert len(routes) == 13
+    assert len(routes) == 14
     assert {route['agent'] for route in routes} == {
-        'agy', 'grok', 'gemini-cli', 'dsh', 'dsh-desktop', 'kimi-code', 'kimi-desktop',
+        'agy', 'grok', 'gemini-cli', 'dsh', 'dsh-desktop', 'kimi-code', 'kimi-desktop', 'aider',
         'opencode', 'opencode-desktop', 'codex', 'codex-desktop', 'claude-code', 'claude-desktop',
     }
+
+
+def test_matrix_mcp_schema_accepts_local_boolean(tmp_path):
+    server = Server(Jobs(tmp_path / 'matrix.sqlite'), None, [tmp_path.resolve()])
+    tools = server.handle('tools/list', {})['tools']
+    matrix_tool = next(tool for tool in tools if tool['name'] == 'matrix')
+    assert matrix_tool['inputSchema']['properties']['local'] == {'type': 'boolean'}
+    with patch('mindcore_mcp.matrix', return_value=[{'source': 'fixture'}]) as matrix_call:
+        response = server.handle('tools/call', {'name': 'matrix', 'arguments': {'local': True}})
+    assert payload(response) == [{'source': 'fixture'}]
+    matrix_call.assert_called_once_with(local=True)
+
+
+def test_compact_mcp_exposes_and_enforces_allowlist(tmp_path):
+    server = Server(Jobs(tmp_path / 'compact.sqlite'), None, [tmp_path.resolve()], compact_tools=True)
+    shown = {tool['name'] for tool in server.handle('tools/list', {})['tools']}
+    assert shown == Server.COMPACT_TOOLS
+    for name, arguments in (('agents', {}), ('wake', {'caller': 'fixture', 'job_id': 'fixture'})):
+        response = server.handle('tools/call', {'name': name, 'arguments': arguments})
+        assert response['isError'] is True
+        assert '精简 MCP 未公开' in payload(response)['error']
+    with patch('mindcore_mcp.matrix', return_value=[]) as matrix_call:
+        assert server.invoke('matrix', {'local': False}) == []
+    matrix_call.assert_called_once_with(local=False)
+
+
+def test_default_mcp_tool_set_remains_unchanged(tmp_path):
+    server = Server(Jobs(tmp_path / 'default.sqlite'), None, [tmp_path.resolve()])
+    shown = {tool['name'] for tool in server.handle('tools/list', {})['tools']}
+    assert shown == set(Server.TOOLS)
 
 
 def test_resume_dispatch_keeps_executor_and_native_session_id(tmp_path):

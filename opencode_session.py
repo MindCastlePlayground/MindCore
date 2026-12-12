@@ -270,14 +270,18 @@ class OpenCodeSession:
         prefix = f"/api/session/{session}"
         export = f"/api/experimental/session/{session}/export?sanitize=false"
 
-        def already_present(messages, inbox):
-            for item in inbox + messages[len(before):]:
-                if item["id"] == identity:
+        def delivery_state(messages, inbox):
+            # If a concurrent consumer advances between reads, its persisted
+            # history is newer evidence than the earlier inbox observation.
+            for state, entries in (("consumed", messages[len(before):]), ("queued", inbox)):
+                for item in entries:
+                    if item["id"] != identity:
+                        continue
                     entry = item.get("payload", item)
                     if item["type"] != "synthetic" or any(entry.get(key) != value for key, value in payload.items()):
                         raise ValueError("OpenCode 原会话已有不同的回迁内容")
-                    return True
-            return False
+                    return {"messageId": identity, "state": state}
+            return None
 
         with cls._server(cli, env, project, timeout) as server:
             current = cls._request(server, timeout, export)
@@ -285,8 +289,9 @@ class OpenCodeSession:
             if current["info"]["id"] != session or messages[:len(before)] != before:
                 raise ValueError("OpenCode 原会话与迁出时的历史快照不匹配")
             inbox = cls._request(server, timeout, prefix + "/inbox")
-            if already_present(messages, inbox):
-                return
+            existing = delivery_state(messages, inbox)
+            if existing:
+                return existing
             active = cls._request(server, timeout, "/api/session/active")
             if len(messages) != len(before) or inbox or session in active or current["info"].get("revert"):
                 raise ValueError("OpenCode 原会话已有新增内容、排队输入或正在运行")
@@ -297,5 +302,7 @@ class OpenCodeSession:
             # the inbox first, then check the projected history.
             inbox = cls._request(server, timeout, prefix + "/inbox")
             messages = cls._request(server, timeout, export)["messages"]
-            if messages[:len(before)] != before or not already_present(messages, inbox):
+            delivery = delivery_state(messages, inbox)
+            if messages[:len(before)] != before or not delivery:
                 raise ValueError("OpenCode 回迁后的历史核对失败，详见迁回前的备份")
+            return delivery

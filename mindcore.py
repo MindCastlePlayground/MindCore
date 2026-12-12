@@ -13,9 +13,12 @@ import time
 from pathlib import Path
 from uuid import UUID
 
-from agent_runner import AgentError
+from agent_matrix import CLIENTS, READ_ONLY, matrix, render
+from agent_runner import AgentError, MINDCORE_VERSION, Runner
 from agy_session import AgySession
+from aider_session import AiderSession
 from claude_session import ClaudeSession
+from compaction import Compaction
 from dsh_session import DshSession
 from grok_session import GrokSession
 from gemini_session import GeminiSession
@@ -45,6 +48,7 @@ class Codex:
         if not self.cli:
             raise ValueError('找不到 Codex CLI')
         self.env = {**os.environ, 'CODEX_HOME': str(home)}
+        self.options = []
         self.timeout = timeout
         self.events = queue.Queue()
         self.pending = []
@@ -52,7 +56,7 @@ class Codex:
 
     def __enter__(self):
         self.process = subprocess.Popen(
-            [self.cli, 'app-server', '--listen', 'stdio://'], env=self.env,
+            [self.cli, *self.options, 'app-server', '--listen', 'stdio://'], env=self.env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             text=True, encoding='utf-8', errors='strict', bufsize=1,
@@ -61,7 +65,7 @@ class Codex:
         self.reader.start()
         try:
             self.call('initialize', {
-                'clientInfo': {'name': 'mindcore', 'version': '0.1.0'},
+                'clientInfo': {'name': 'mindcore', 'version': MINDCORE_VERSION},
                 'capabilities': {'experimentalApi': True, 'requestAttestation': False},
             })
             self.send({'method': 'initialized'})
@@ -332,6 +336,8 @@ class Migration:
         Archive.json(report_path, report)
         mapped = {}
         codex = Codex(args.codex_home, args.timeout)
+        if getattr(args, 'go_provider', False):
+            codex.options = Runner.CODEX_GO
         detection_home = getattr(args, 'detection_home', None)
         if detection_home is not None:
             codex.env.update(HOME=str(detection_home), USERPROFILE=str(detection_home), CLAUDE_CONFIG_DIR=str(claude_home))
@@ -451,16 +457,19 @@ class Migration:
 
 
 class PortableMigration:
-    TARGETS = ('claude-code', 'claude-desktop', 'codex', 'codex-desktop', 'opencode', 'opencode-desktop',
-               'kimi-code', 'kimi-desktop', 'dsh', 'dsh-desktop', 'agy', 'grok', 'gemini-cli')
+    TARGETS = (*CLIENTS, 'agy-desktop')
+    SOURCES = (*TARGETS, *READ_ONLY)
     RETURN_ADAPTERS = {'dsh': DshSession, 'kimi': KimiSession, 'agy': AgySession, 'grok': GrokSession,
-                       'gemini': GeminiSession}
+                       'gemini': GeminiSession, 'aider': AiderSession}
     FILE_ADAPTERS = RETURN_ADAPTERS
-    SESSION_HOMES = {'dsh': ('DSH_HOME', '.dsh'), 'kimi': ('KIMI_CODE_HOME', '.kimi-code'),
+    SESSION_HOMES = {'aider': ('MINDCORE_AIDER_HOME', '.mindcore/aider'),
+                     'dsh': ('DSH_HOME', '.dsh'), 'kimi': ('KIMI_CODE_HOME', '.kimi-code'),
                      'agy': ('AGY_HOME', '.gemini/antigravity-cli'), 'grok': ('GROK_HOME', '.grok')}
 
     @classmethod
     def session_home(cls, kind, override):
+        if kind == 'agy-desktop':
+            return (override or Path.home() / '.gemini' / 'antigravity').resolve()
         if kind == 'gemini':
             return (override or Path(os.environ.get('GEMINI_CLI_HOME') or Path.home()) / '.gemini').resolve()
         variable, folder = cls.SESSION_HOMES[kind]
@@ -487,6 +496,14 @@ class PortableMigration:
             raise ValueError('--thread 用于 Codex；其他本地 Agent 请用 --session')
         session = args.session or args.thread
         home = args.source_home
+        if provider == 'cursor':
+            from cursor_history import CursorHistory
+            return CursorHistory.source(home or Path(os.environ['APPDATA']) / 'Cursor', session)
+        if provider == 'void':
+            from void_history import VoidHistory
+            return VoidHistory.source(home or Path(os.environ['APPDATA']) / 'Void', session)
+        if args.provider == 'agy-desktop':
+            return AgySession.source(cls.session_home('agy-desktop', home), session)
         if provider == 'codex':
             return cls.codex_source(home or args.codex_home, session, args.timeout)
         if provider == 'claude':
@@ -508,6 +525,39 @@ class PortableMigration:
             return raw.encode('utf-8'), Path(directory) if directory else None, info.get('title')
         raise ValueError('Claude Chat 需要通过 --source-file 指定隐私导出文件')
 
+    @staticmethod
+    def project_mapping(args, source_project, data, run):
+        roots = []
+        if SessionFlow.FORMATS[args.provider] == 'codex':
+            with (run / 'source' / data['raw_file']).open('rb') as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    event = json.loads(line)
+                    if event.get('type') == 'session_meta':
+                        meta = event.get('payload', {})
+                        if not source_project and meta.get('cwd'):
+                            source_project = Path(meta['cwd'])
+                        for key in ('runtime_workspace_roots', 'workspace_roots'):
+                            if isinstance(meta.get(key), list):
+                                roots.extend(Path(p) for p in meta[key] if isinstance(p, str) and p)
+                        break
+        roots.extend(getattr(args, 'root', None) or [])
+        if source_project:
+            roots.insert(0, source_project)
+        roots = list(dict.fromkeys(root.resolve() for root in roots))
+        project = args.project or source_project
+        if not project and len(roots) == 1:
+            project = roots[0]
+        if not project or not project.is_dir():
+            raise ValueError('缺少唯一可用的工作目录，请用 --project 明确指定主目录')
+        project = project.resolve()
+        extra = [str(root) for root in roots if project != root]
+        if extra:
+            print(f'本次仅登记 {project}，另有 {len(extra)} 个目录仅保留在回执中，未扩大访问权限')
+        return project, {'primary': str(project), 'sourceCwd': str(source_project.resolve()) if source_project else None,
+                         'sourceRoots': list(map(str, roots)), 'unmounted': extra}
+
     @classmethod
     def send(cls, args):
         opencode_modes = ('opencode', 'opencode-desktop')
@@ -515,23 +565,29 @@ class PortableMigration:
             desktop = 'opencode-desktop' in (args.provider, args.target)
             args.opencode_cli = Path(OpenCodeSession.executable(args.opencode_cli, desktop))
         source, source_project, source_title = cls.source(args)
-        project = args.project or source_project
-        if not project or not project.is_dir():
-            raise ValueError('请指定目标项目目录 --project')
-        project = project.resolve()
         run = Migration.run_dir(args)
         if isinstance(source, Path):
-            data = SessionFlow.capture(source.resolve(strict=True), args.provider, run / 'source', args.native_session)
+            parent = None
+            if SessionFlow.FORMATS[args.provider] == 'codex' and not args.source_file:
+                def parent(sid):
+                    path, _, _ = cls.codex_source(args.source_home or args.codex_home, sid, args.timeout)
+                    return SessionFlow.read(path, args.provider)[0]
+            data = SessionFlow.capture(source.resolve(strict=True), args.provider, run / 'source',
+                                       args.native_session, codex_parent=parent)
         else:
             data = SessionFlow.capture_raw(source, args.provider, run / 'source')
         if data['invalid_lines']:
             raise ValueError('源文件有无法解析的记录，原文件已保存在本次操作目录')
+        project, mapping = cls.project_mapping(args, source_project, data, run)
         title = args.title or source_title or f"{data['provider']} · {data['native_session_id']}"
         identity_provider = 'kimi-code' if data['provider'] == 'kimi-desktop' else data['provider']
         rows = data['records']
         identity_parts = [identity_provider, data['native_session_id'], data['raw_sha256'], str(project)]
         source_format = SessionFlow.FORMATS[identity_provider]
-        if source_format in {'codex', 'kimi', 'claude'}:
+        if data.get('lineage'):
+            identity_parts.append(cls.history_digest(data['lineage']))
+            identity_parts.append(cls.history_digest(rows))
+        elif source_format in {'codex', 'kimi', 'claude'}:
             wire = run / 'source' / data['raw_file']
             _, earlier_rows, _, _ = SessionFlow.parse(source_format, wire.read_bytes(), data['native_session_id'],
                                                       legacy=source_format != 'codex',
@@ -540,13 +596,18 @@ class PortableMigration:
             if rows != earlier_rows:
                 # Earlier imports keep their original history when the projection changes.
                 identity_parts.append(cls.history_digest(rows))
+        if args.target in opencode_modes and not args.model:
+            raise ValueError('OpenCode 目标需要 --model provider/model')
+        rows, compaction = Compaction.project(args, data, run)
+        if compaction:
+            identity_parts.extend([compaction['mode'], cls.history_digest(rows)])
         identity = json.dumps(identity_parts, ensure_ascii=False)
         if args.target in ('codex', 'codex-desktop'):
             home = (args.target_home or args.codex_home).resolve()
+            if (args.model or '').startswith(Runner.GO_PREFIX):
+                identity += ':mindcore_go'
             result = cls.import_codex(args, run, home, project, rows, identity, title)
         elif args.target in opencode_modes:
-            if not args.model:
-                raise ValueError('OpenCode 目标需要 --model provider/model')
             home = args.target_home.resolve() if args.target_home else None
             database = None if home else OpenCodeSession.database(project, args.opencode_cli)
             session, path = OpenCodeSession.import_rows(home, project, rows, identity, title, args.model, run,
@@ -562,8 +623,10 @@ class PortableMigration:
             print(f'Kimi Code 会话 {session}，{len(rows)} 项正文及压缩记录')
         elif SessionFlow.FORMATS[args.target] in cls.FILE_ADAPTERS:
             kind = SessionFlow.FORMATS[args.target]
-            home = cls.session_home(kind, args.target_home)
-            session, path = cls.FILE_ADAPTERS[kind].import_rows(home, project, rows, identity, title)
+            desktop = args.target == 'agy-desktop'
+            home = cls.session_home('agy-desktop' if desktop else kind, args.target_home)
+            options = {'desktop': True} if desktop else {}
+            session, path = cls.FILE_ADAPTERS[kind].import_rows(home, project, rows, identity, title, **options)
             result = {'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows)}
             print(f'{args.target} 会话 {session}，{len(rows)} 项正文及压缩记录')
         else:
@@ -575,8 +638,17 @@ class PortableMigration:
                 print(f'Desktop Code 会话已准备，打开 {result["resumeUrl"]} 完成客户端接入')
             else:
                 print(f'Claude Code 会话 {session}，{len(rows)} 项正文及压缩记录')
-        receipt = {**result, 'provider': args.target}
-        cls.save_return_point(args, receipt, data, source, home, project)
+        receipt = {**result, 'provider': args.target, 'projectMapping': mapping,
+                   'sourceProvider': args.provider, 'sourceSessionId': data['native_session_id']}
+        if args.model:
+            receipt['requestedModel'] = args.model
+        if compaction:
+            receipt['compaction'] = compaction
+            print(f"压缩 {compaction['mode']} · {compaction['agent']} / {compaction['provider']}，"
+                  f"{len(data['records'])} 项原件保留，目标载入 {len(rows)} 项")
+        cls.save_return_point(args, receipt, data, source, home, project, rows)
+        if 'returnPoint' in receipt and mapping['sourceCwd']:
+            receipt['returnPoint']['originalProject'] = mapping['sourceCwd']
         Archive.json(run / 'target.json', receipt)
         if args.target in ('kimi-code', 'kimi-desktop'):
             try:
@@ -595,6 +667,7 @@ class PortableMigration:
         session, _ = ClaudeSession.import_rows(home, project, rows, identity, title)
         target.mkdir(parents=True, exist_ok=True)
         options = argparse.Namespace(action='import-codex', project=project, source_dir=None, session=session,
+                                     go_provider=(args.model or '').startswith(Runner.GO_PREFIX),
                                      backup_dir=run, codex_home=target, claude_home=home, detection_home=root,
                                      page_size=args.page_size, timeout=args.timeout)
         if Migration.migrate(options):
@@ -631,12 +704,15 @@ class PortableMigration:
         return native['records']
 
     @classmethod
-    def save_return_point(cls, args, receipt, data, source, home, project):
+    def save_return_point(cls, args, receipt, data, source, home, project, projected=None):
         kind = SessionFlow.FORMATS[data['provider']]
         if kind not in ('codex', 'claude', 'opencode') and kind not in cls.RETURN_ADAPTERS:
             return
-        locator = {'project': str(project), 'rowCount': len(data['records']),
+        projected = data['records'] if projected is None else projected
+        locator = {'project': str(project), 'rowCount': len(projected),
                    'originalSha256': data['raw_sha256']}
+        if 'compaction' in receipt:
+            locator['originalRowCount'] = len(data['records'])
         if home:
             locator['targetHome'] = str(home.resolve())
         if receipt['provider'] in ('opencode', 'opencode-desktop') and receipt.get('database'):
@@ -658,18 +734,20 @@ class PortableMigration:
                     or source.resolve().parent.parent == claude_home / 'projects'):
                 locator['originalFile'] = str(source.resolve())
         if kind in cls.RETURN_ADAPTERS:
-            folder = {'agy': 'conversations', 'gemini': 'tmp'}.get(kind, 'sessions')
-            source_home = cls.session_home(kind, args.source_home)
+            folder = {'agy': 'conversations', 'gemini': 'tmp', 'aider': 'projects'}.get(kind, 'sessions')
+            source_home = cls.session_home('agy-desktop' if args.provider == 'agy-desktop' else kind, args.source_home)
             root = source_home / folder
-            if not args.source_file or source.resolve().is_relative_to(root):
+            if not args.source_file or source.resolve().is_relative_to(root) or kind == 'aider':
                 locator['originalFile'] = str(source.resolve())
+            if kind == 'aider':
+                locator['originalAiderHome'] = str(source_home)
             if kind == 'gemini' and not args.source_file:
                 locator['originalGeminiHome'] = str(source_home)
         try:
             prefix = cls.target_history(receipt, locator, args.timeout, initial=True)[:locator['rowCount']]
             keys = ('kind', 'role', 'text')
             if ([tuple(row[key] for key in keys) for row in prefix]
-                    != [tuple(row[key] for key in keys) for row in data['records']]):
+                    != [tuple(row[key] for key in keys) for row in projected]):
                 raise ValueError('目标会话的起始正文和压缩段与迁出的内容不一致')
         except (OSError, ValueError, KeyError, RpcError, subprocess.SubprocessError) as error:
             print(f'自动回迁不可用：{error}。可用续聊前后的快照执行回迁。', file=sys.stderr)
@@ -683,7 +761,8 @@ class PortableMigration:
         locator = receipt.get('returnPoint')
         if not locator:
             raise ValueError('本次迁移缺少自动回迁起点，请用 --original、--foreign-start 和 --returned')
-        if (locator['originalSha256'] != source['raw_sha256'] or locator['rowCount'] != len(source['records'])):
+        if (locator['originalSha256'] != source['raw_sha256']
+                or locator.get('originalRowCount', locator['rowCount']) != len(source['records'])):
             raise ValueError('迁移记录与原会话快照不一致')
         records = cls.target_history(receipt, locator, args.timeout, opencode_cli=args.opencode_cli)
         length = locator['rowCount']
@@ -711,7 +790,7 @@ class PortableMigration:
         source = SessionFlow.verify(args.original)
         provider = SessionFlow.FORMATS[source['provider']]
         if provider not in ('codex', 'claude', 'opencode') and provider not in cls.RETURN_ADAPTERS:
-            raise ValueError('回迁原会话支持 Codex、Claude Code、OpenCode 2.x、DSH v4、Kimi Code、Antigravity、Grok 和 Gemini CLI JSONL')
+            raise ValueError('回迁原会话支持 Codex、Claude Code、OpenCode 2.x、DSH v4、Kimi Code、Antigravity、Grok CLI、Aider 和 Gemini CLI JSONL')
         if source['invalid_lines']:
             raise ValueError('来源存在无法解析的记录，请检查快照')
         if args.migration:
@@ -721,6 +800,8 @@ class PortableMigration:
         if not delta['records']:
             print('外部会话没有新增正文或压缩记录')
             return 0
+        if getattr(args, 'destination', 'original') == 'new':
+            return cls.return_branch(args, source, provider, delta)
         if provider not in ('codex', 'opencode') and not args.original_file:
             raise ValueError('请通过 --original-file 指定原会话的本地日志')
         if provider == 'dsh' and source['raw_file'] != 'native.jsonl.zstd':
@@ -730,11 +811,13 @@ class PortableMigration:
         session = delta['resume']['session_id']
         if provider == 'opencode':
             rows = delta['records']
-            OpenCodeSession.return_rows(args.opencode_home, original, session, rows, run, args.timeout,
-                                        args.opencode_cli, getattr(args, 'original_opencode_db', None))
+            delivery = OpenCodeSession.return_rows(args.opencode_home, original, session, rows, run, args.timeout,
+                                                   args.opencode_cli, getattr(args, 'original_opencode_db', None))
             Archive.json(run / 'target.json', {'sessionId': session, 'modelContextRows': len(rows),
+                                               'delivery': delivery,
                                                'previousHistorySha256': source['raw_sha256']})
-            print(f'原 OpenCode 会话 {session} 已保存 {len(rows)} 项续聊记录')
+            state = '已入队，原会话下次发言时载入' if delivery['state'] == 'queued' else '已载入原会话历史'
+            print(f'原 OpenCode 会话 {session} 的 {len(rows)} 项续聊记录{state}')
             return 0
         if provider in cls.RETURN_ADAPTERS:
             rows = delta['records']
@@ -749,6 +832,84 @@ class PortableMigration:
         home = args.codex_home or Path(os.environ.get('CODEX_HOME', Path.home() / '.codex'))
         args.codex_home = home.resolve(strict=True)
         return cls.return_to_codex(args, run, original, session, delta, source['raw_sha256'])
+
+    @classmethod
+    def return_branch(cls, args, source, provider, delta):
+        from session_branch import branch
+        locator = (json.loads((args.migration / 'target.json').read_bytes())['returnPoint']
+                   if args.migration else {})
+        project = args.project or locator.get('originalProject') or locator.get('project')
+        if not project or not Path(project).is_dir():
+            raise ValueError('回新会话需要可用的原项目目录或 --project')
+        project = Path(project).resolve()
+        run = Migration.run_dir(args)
+        rows = delta['records']
+        origin = source['native_session_id']
+        if provider == 'codex':
+            result = cls.fork_codex(args, source, delta, run, project)
+        elif provider == 'opencode':
+            if not args.branch_model or not args.allow_projection:
+                raise ValueError('OpenCode 新分支需要 --branch-model provider/model 和 --allow-projection')
+            home = args.branch_home or args.opencode_home
+            identity = cls.history_digest([source['raw_sha256'], rows, str(project), args.branch_model])
+            database = None if home else getattr(args, 'original_opencode_db', None)
+            session, export = OpenCodeSession.import_rows(home, project, source['records'] + rows, identity,
+                f'MindCore branch {origin}', args.branch_model, run, args.opencode_cli, database)
+            result = {'sessionId': session, 'export': str(export), 'retention': 'portable-row projection'}
+        else:
+            result = branch(args, source, rows, run, project)
+        result.update(provider=source['provider'], sourceSessionId=origin, destination='new',
+                      originalSha256=source['raw_sha256'], deltaRows=len(rows), project=str(project))
+        Archive.json(run / 'target.json', result)
+        print(f"新分支 {result.get('sessionId') or result['threadId']}，{result['retention']}")
+        return 0
+
+    @classmethod
+    def fork_codex(cls, args, source, delta, run, project):
+        args.codex_home = (args.branch_home or args.codex_home or
+                           Path(os.environ.get('CODEX_HOME', Path.home() / '.codex'))).resolve()
+        args.codex_home.mkdir(parents=True, exist_ok=True)
+        identity = cls.history_digest(['native-fork-v2', source['raw_sha256'], delta, str(args.codex_home), str(project)])
+        folder = args.original.parent / 'forks' / identity
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        checkpoint = folder / 'thread.json'
+        if not checkpoint.exists():
+            origin = source['native_session_id']
+            path, _, _ = cls.codex_source(args.codex_home, origin, args.timeout)
+            if hashlib.sha256(path.read_bytes()).hexdigest() != source['raw_sha256']:
+                raise ValueError('Codex 原线程在迁出后有变化，无法按出发时的记录原生分支')
+            try:
+                folder.mkdir()
+            except FileExistsError:
+                raise ValueError('上次分支结果尚未确认，请先核对 Codex 线程，未重复创建') from None
+            with Codex(args.codex_home, args.timeout) as codex:
+                thread = codex.call('thread/fork', {'threadId': origin, 'cwd': str(project),
+                                                    'excludeTurns': True})['thread']
+            if thread['id'] == source['native_session_id']:
+                raise ValueError('Codex 未返回独立分支 ID')
+            Archive.json(checkpoint, {'threadId': thread['id']})
+        session = str(UUID(json.loads(checkpoint.read_bytes())['threadId']))
+        if session == source['native_session_id']:
+            raise ValueError('分支不能指向原会话')
+        path, _, _ = cls.codex_source(args.codex_home, session, args.timeout)
+        prefix = folder / 'prefix.jsonl'
+        if not prefix.exists():
+            raw = path.read_bytes()
+            # A paginated fork can contain only a parent pointer in its own rollout.
+            # Compare the entire inherited history through the server's two paging APIs.
+            with Codex(args.codex_home, args.timeout) as codex:
+                parent = source['native_session_id']
+                parent_turns, parent_items, _, _ = codex.history(parent, args.page_size)
+                child_turns, child_items, _, _ = codex.history(session, args.page_size)
+                parent_path = Path(codex.read(parent)['path'])
+            if (hashlib.sha256(parent_path.read_bytes()).hexdigest() != source['raw_sha256']
+                    or [t['id'] for t in parent_turns] != [t['id'] for t in child_turns]
+                    or Migration.normalize(child_items) != Migration.normalize(parent_items)):
+                raise ValueError('Codex 新分支与出发时的历史不一致，未追加内容')
+            prefix.write_bytes(raw)
+        original = prefix.read_bytes()
+        cls.return_to_codex(args, run, original, session, delta, hashlib.sha256(original).hexdigest())
+        return {'threadId': session, 'path': str(path), 'retention': 'native-fork (sealed fields unverified)'}
 
     @staticmethod
     def return_to_claude(path, run, original, session, rows):
@@ -889,14 +1050,33 @@ class PortableMigration:
 class Cli:
     @staticmethod
     def provider_alias(value):
-        if value in (*PortableMigration.TARGETS, 'claude-chat'):
+        if value in (*PortableMigration.SOURCES, 'claude-chat'):
             return value
         raise argparse.ArgumentTypeError(f'不支持的来源别名：{value}')
 
     @staticmethod
     def main():
-        parser = argparse.ArgumentParser(description='迁移本地 Agent 会话和修复 Codex 旧历史分页')
+        from bridge.cli import CLI as BridgeCLI
+        from mindcore_mcp import TaskCLI
+        import client_bundle
+
+        parser = argparse.ArgumentParser(description='迁移和回迁本地会话，调用 Agent，连接已打开的桌面会话')
+        parser.add_argument('--version', action='version', version=f'MindCore {MINDCORE_VERSION}')
         commands = parser.add_subparsers(dest='action', required=True)
+        capabilities = commands.add_parser('matrix', help='按来源和目标列出迁移与调用能力')
+        capabilities.add_argument('--from', dest='source')
+        capabilities.add_argument('--to', dest='target')
+        capabilities.add_argument('--local', action='store_true', help='仅列本机发现的入口，含待核应用')
+        commands.add_parser('inventory', help='查看本机 CLI 和桌面入口及登记版本')
+        console = commands.add_parser('console', help='本机中控台')
+        console.add_argument('--state', type=Path)
+        console.add_argument('--project', type=Path, default=Path.cwd())
+        console.add_argument('--backup-dir', type=Path, default=Path('.mindcore/migrations'))
+        console.add_argument('--port', type=int, default=8767)
+        capabilities.add_argument('--json', action='store_true')
+        bridge = BridgeCLI(commands.add_parser('bridge', help='绑定桌面会话、诊断、问答和双端协作'))
+        TaskCLI.register(commands)
+        client_bundle.register(commands)
         migrate = commands.add_parser('migrate', help='备份、原生导入并核对历史')
         migrate.add_argument('--project', type=Path, required=True)
         migrate.add_argument('--source-dir', type=Path, help='项目的 Claude JSONL 目录，覆盖默认路径')
@@ -904,8 +1084,9 @@ class Cli:
         repair = commands.add_parser('repair', help='转换指定 Codex 线程的旧历史并核对分页')
         repair.add_argument('--thread', type=lambda value: str(UUID(value)), required=True)
         transfer = commands.add_parser('transfer', help='读取来源会话并生成一个目标原生会话')
+        Compaction.arguments(transfer)
         transfer.add_argument('--from', dest='provider', type=Cli.provider_alias,
-                              metavar='{' + ','.join(PortableMigration.TARGETS) + '}', required=True)
+                              metavar='{' + ','.join(PortableMigration.SOURCES) + '}', required=True)
         transfer.add_argument('--to', dest='target', choices=PortableMigration.TARGETS, required=True)
         source = transfer.add_mutually_exclusive_group(required=True)
         source.add_argument('--source-file', type=Path, help='来源 Agent 的本地会话文件或原生导出')
@@ -915,11 +1096,17 @@ class Cli:
         transfer.add_argument('--source-home', type=Path, help='用会话 ID 读取时指定源 Agent 的数据目录')
         transfer.add_argument('--claude-home', type=Path, help='为 Desktop Code 指定保存实际 JSONL 的 Claude Code 数据目录')
         transfer.add_argument('--project', type=Path, help='目标项目目录，按会话 ID 读取时默认沿用来源项目')
+        transfer.add_argument('--root', type=Path, action='append', help='附加源项目目录，可重复。仅记录，不授予访问权限')
         transfer.add_argument('--title', help='目标会话标题')
         transfer.add_argument('--target-home', type=Path, help='目标 Agent 的本地数据目录，可用于隔离试迁移')
         transfer.add_argument('--model', help='OpenCode 的 provider/model 或 Kimi 的模型别名')
         transfer.add_argument('--opencode-cli', type=Path, help='OpenCode 原生可执行文件路径')
         merge = commands.add_parser('return', help='把目标会话的增量写回原会话')
+        merge.add_argument('--destination', choices=('original', 'new'), default='original')
+        merge.add_argument('--branch-home', type=Path, help='新分支的数据目录，默认沿用原端')
+        merge.add_argument('--project', type=Path, help='新分支的项目目录')
+        merge.add_argument('--branch-model', help='OpenCode 新分支的 provider/model')
+        merge.add_argument('--allow-projection', action='store_true', help='允许新分支只继承正文和压缩段')
         return_source = merge.add_mutually_exclusive_group(required=True)
         return_source.add_argument('--migration', type=Path, help='transfer 输出的本次操作记录目录')
         return_source.add_argument('--original', type=Path, help='手动回迁时的 source/session.json')
@@ -935,7 +1122,30 @@ class Cli:
             command.add_argument('--timeout', type=int, default=120, help='单次本地请求超时秒数')
             command.add_argument('--page-size', type=int, default=5)
         args = parser.parse_args()
+        if args.action == 'plugin':
+            return client_bundle.execute(args)
+        if args.action == 'console':
+            from console_app import serve
+            return serve(args)
+        if args.action == 'inventory':
+            from local_agents import inventory
+            for key, info in inventory().items():
+                print(key, info['kind'], info.get('version') or info.get('runtime') or info.get('evidence'))
+            return 0
+        if args.action == 'matrix':
+            try:
+                rows = matrix(args.source, args.target, local=args.local)
+            except ValueError as error:
+                capabilities.error(str(error))
+            print(json.dumps(rows, ensure_ascii=False) if args.json else render(rows))
+            return 0
+        if args.action == 'bridge':
+            return bridge.execute(args)
+        if args.action in ('call', 'job'):
+            return TaskCLI.execute(args)
         if args.action == 'return':
+            if args.destination != 'new' and (args.branch_home or args.project or args.branch_model or args.allow_projection):
+                merge.error('分支参数须配合 --destination new 使用')
             if args.migration and (args.foreign_start or args.returned):
                 merge.error('--migration 直接读取目标会话，请省略 --foreign-start 和 --returned')
             if args.original and not (args.foreign_start and args.returned):
@@ -949,7 +1159,7 @@ class Cli:
                 return PortableMigration.return_history(args)
             args.codex_home = args.codex_home.resolve(strict=True)
             return Migration.migrate(args) if args.action == 'migrate' else Migration.repair(args)
-        except (OSError, ValueError, KeyError, RpcError, sqlite3.Error, subprocess.SubprocessError) as error:
+        except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
             print(f'MindCore：{error}', file=sys.stderr)
             return 1
 

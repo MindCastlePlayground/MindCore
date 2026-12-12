@@ -8,7 +8,11 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from bridge import LIVE_TARGETS
 from opencode_session import OpenCodeSession
+
+
+MINDCORE_VERSION = '0.2.0'
 
 
 class AgentError(RuntimeError):
@@ -16,7 +20,15 @@ class AgentError(RuntimeError):
 
 
 class Runner:
+    GO_PREFIX = 'opencode-go/'
+    GO_URL = 'https://opencode.ai/inference/go/v1'
+    CODEX_GO = ['-c', 'model_provider="mindcore_go"',
+                '-c', 'model_providers.mindcore_go.name="OpenCode Go"',
+                '-c', f'model_providers.mindcore_go.base_url="{GO_URL}"',
+                '-c', 'model_providers.mindcore_go.wire_api="responses"',
+                '-c', 'model_providers.mindcore_go.env_key="OPENCODE_GO_API_KEY"']
     DEFAULTS = {
+        'aider': {'transport': 'aider', 'command': 'aider'},
         'agy': {'transport': 'acp', 'command': 'agy', 'args': ['acp', '--sandbox']},
         'grok': {'transport': 'acp', 'command': 'grok', 'args': ['--no-auto-update', 'agent', '--no-leader', 'stdio'],
                  'inherit_env': ['GROK_HOME', 'XAI_API_KEY']},
@@ -55,7 +67,7 @@ class Runner:
 
     @classmethod
     def prompt(cls, job):
-        return ('' if job.get('wake_notification') else cls.EXECUTOR) + job['prompt']
+        return ('' if job.get('wake_notification') or job.get('text_only') else cls.EXECUTOR) + job['prompt']
 
     @staticmethod
     def executable(name):
@@ -97,8 +109,26 @@ class Runner:
             env[key] = os.path.expandvars(value)
         for name in profile.get('omit_env', ()):
             env.pop(name, None)
+        if profile.get('go_model'):
+            from go_provider import api_key
+            try:
+                key = api_key()
+            except RuntimeError as error:
+                raise AgentError(str(error)) from None
+            env.pop('OPENAI_API_KEY', None)
+            env.pop('OPENAI_BASE_URL', None)
+            env['OPENCODE_GO_API_KEY'] = key
+            if profile['transport'] == 'acp':
+                env['OPENCODE_CONFIG_CONTENT'] = json.dumps({
+                    'enabled_providers': ['opencode-go'],
+                    'model': profile['go_model'],
+                    'provider': {'opencode-go': {'options': {
+                        'baseURL': cls.GO_URL, 'apiKey': '{env:OPENCODE_GO_API_KEY}',
+                    }}},
+                })
         return subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=(subprocess.PIPE if profile['transport'] in
+                                                               ('codex', 'claude') else subprocess.DEVNULL),
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                                 encoding='utf-8', errors='strict', bufsize=1)
 
@@ -106,11 +136,51 @@ class Runner:
     def run(cls, job, store):
         profile = job['profile']
         transport = profile['transport']
+        if transport == 'live':
+            return cls.run_live(job, store)
+        if transport == 'aider':
+            from aider_runner import run
+            return run(job, store)
+        model = job.get('model') or ''
+        if model.startswith(cls.GO_PREFIX):
+            bare = model[len(cls.GO_PREFIX):]
+            if not bare or '/' in bare or any(c.isspace() for c in bare):
+                raise AgentError('请提供 opencode-go/<模型 ID>')
+            if job['agent'] in ('kimi-code', 'kimi-desktop') and transport == 'acp':
+                from kimi_go import inject
+                try:
+                    with inject(profile, job, model=model) as (_, configured):
+                        return Acp(configured, store).run()
+                except (ValueError, RuntimeError) as error:
+                    raise AgentError(str(error)) from None
+            if job['agent'] in ('codex', 'codex-desktop') and transport == 'codex':
+                profile = {**profile, 'args': [*profile.get('args', []), *cls.CODEX_GO]}
+                job = {**job, 'model': bare}
+            elif job['agent'] not in ('opencode', 'opencode-desktop') or transport != 'acp':
+                raise AgentError('此运行时未接入 OpenCode Go')
+            job = {**job, 'profile': {**profile, 'go_model': model}}
         if transport == 'acp':
             return Acp(job, store).run()
         if transport in {'claude', 'codex'}:
             return NativeCli(job, store).run()
         raise AgentError(f'未知的 Agent transport {transport}')
+
+    @staticmethod
+    def run_live(job, store):
+        from bridge.control import Control
+        from bridge.models import Stopped
+        identity = job['job_id']
+        session = job['resume_session']
+        control = Control(job['profile']['home'], {})
+        try:
+            reply = control.ask_bound(LIVE_TARGETS[job['agent']], session, job['prompt'],
+                                      timeout=job.get('timeout'), cancelled=lambda: store.tick(identity))
+        except Stopped:
+            return 'cancelled', '', '已停止本地等待，已投递的桌面任务可能继续执行'
+        except (OSError, ValueError, RuntimeError) as error:
+            raise AgentError(str(error)) from None
+        store.session(identity, session)
+        return 'completed', reply, '桌面原会话已显式回复'
 
 
 class Protocol:
@@ -197,7 +267,7 @@ class Acp:
 
     def open_session(self, timeout):
         init = self.call('initialize', {'protocolVersion': 1, 'clientCapabilities': {},
-                                       'clientInfo': {'name': 'mindcore', 'version': '0.1.0'}}, timeout)
+                                       'clientInfo': {'name': 'mindcore', 'version': MINDCORE_VERSION}}, timeout)
         if init['protocolVersion'] != 1:
             raise AgentError('Agent 未接受 ACP v1')
         profile = self.job['profile']
@@ -223,8 +293,12 @@ class Acp:
         option = next((entry for entry in (session_data.get('configOptions') or [])
                        if entry.get('category') == 'model'), None)
         if option:
-            self.call('session/set_config_option', {'sessionId': self.session, 'configId': option['id'],
-                                                    'value': model}, timeout)
+            result = self.call('session/set_config_option', {'sessionId': self.session, 'configId': option['id'],
+                                                             'value': model}, timeout)
+            current = next((o.get('currentValue') for o in result.get('configOptions', [])
+                            if o.get('id') == option['id']), None)
+            if current and current != model:
+                raise AgentError('ACP 返回的实际模型与指定模型不符')
         else:
             self.call('session/set_model', {'sessionId': self.session, 'modelId': model}, timeout)
 
@@ -310,11 +384,34 @@ class NativeCli:
 
     def args(self):
         session, model = self.job.get('resume_session'), self.job.get('model')
+        text_only = self.job.get('text_only')
         if self.job['profile']['transport'] == 'claude':
             return ['--print', '--output-format', 'json', '--model', model or 'claude-opus-5-5',
+                    *(['--tools', '', '--no-session-persistence'] if text_only else []),
                     '--effort', 'medium', *(['--resume', session] if session else [])]
-        return ['exec', '--sandbox', 'workspace-write', *(['resume', session] if session else []),
+        access = ['read-only', '--skip-git-repo-check', '--ephemeral'] if text_only else ['workspace-write']
+        return ['exec', '--sandbox', *access, *(['resume', session] if session else []),
                 '--json', *(['--model', model] if model else []), '-']
+
+    @staticmethod
+    def failure(output, errors):
+        # Provider and CLI errors can contain prompts and auth metadata. Retain only a category.
+        text = (output + '\n' + (errors or '')).lower()
+        for category, words in (
+            ('context_limit', ('context_length_exceeded', 'context window exceeded', 'too many input tokens')),
+            ('quota', ('rate_limit', 'usage limit', 'quota', 'credit balance', '429 too many')),
+            ('authentication', ('unauthorized', 'not logged in', 'please log in', 'authentication_error', '401 ')),
+            ('provider_locked', ('model provider from',)),
+            ('model', ('unsupported model', 'model not found', 'model_not_found', 'unknown model', '400 {"type"')),
+            ('connection', ('failed to connect', 'error sending request', 'connection refused')),
+            ('permissions', ('permission denied', 'access is denied', 'os error 5')),
+            ('session', ('session not found', 'no conversation found', 'no rollout found')),
+            ('arguments', ('unexpected argument', 'invalid value', 'unrecognized subcommand')),
+            ('configuration', ('error loading config', 'error parsing', 'invalid configuration')),
+        ):
+            if any(word in text for word in words):
+                return category
+        return 'unknown'
 
     def run(self):
         profile = self.job['profile']
@@ -323,8 +420,7 @@ class NativeCli:
 
         def communicate():
             try:
-                output, _ = process.communicate(Runner.prompt(self.job))
-                results.put(output)
+                results.put(process.communicate(Runner.prompt(self.job)))
             except (OSError, UnicodeError) as error:
                 results.put(error)
 
@@ -340,11 +436,13 @@ class NativeCli:
                     return 'cancelled', '', 'CLI interrupted'
         if isinstance(output, Exception):
             raise AgentError('无法读取 CLI 回复')
+        output, errors = output
         session, reply, complete = None, '', False
         if profile['transport'] == 'claude':
             event = json.loads(output) if output.strip() else {}
             session, reply = event.get('session_id'), event.get('result', '')
             complete = event.get('subtype') == 'success' and not event.get('is_error')
+            self.job['usage'] = event.get('usage', {})
         else:
             for line in output.splitlines():
                 event = json.loads(line)
@@ -355,7 +453,11 @@ class NativeCli:
                         reply = event['item']['text']
                     case 'turn.completed' | 'turn.failed':
                         complete = event['type'] == 'turn.completed'
+                        self.job['usage'] = event.get('usage', {})
         if session:
+            if self.job.get('resume_session') and self.job['resume_session'] != session:
+                raise AgentError('CLI 返回了不同的会话 ID，续接失败')
             self.store.session(self.identity, session)
         return ('completed' if process.returncode == 0 and complete and session else 'failed',
-                reply, 'CLI turn completed' if complete else f'CLI exit {process.returncode}')
+                reply, 'CLI turn completed' if complete else
+                f'CLI exit {process.returncode}, {self.failure(output, errors)}')
