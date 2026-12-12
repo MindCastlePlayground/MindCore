@@ -45,7 +45,7 @@ python mindcore.py job inbox --caller review
 python mindcore.py job ack $jobId --caller review
 ```
 
-保存新建任务返回的 `job_id`。续接同一任务须沿用调用方和工作目录，也可直接指定 `--session`。用 `--parent-job-id` 记录上级委派。默认并行上限为 4，可用 `MINDCORE_MAX_JOBS` 设为 1 至 64。正在执行的任务占用其工作目录和上下级目录，独立任务可分配在不同工作树。需要取消时用 `job cancel`，授权请求用 `job review_permission --help` 查看参数。
+保存新建任务返回的 `job_id`。续接同一任务须沿用调用方和工作目录，也可直接指定 `--session`。用 `--parent-job-id` 记录上级委派。默认并行上限为 4，可用 `MINDCORE_MAX_JOBS` 设为 1 至 64。已排队、运行中或等待授权的任务会占用名额和相应工作目录。名额已满或目录相同、上下级重叠时，普通新建请求会被拒绝。独立任务可分配在不同工作树。需要取消时用 `job cancel`，授权请求用 `job review_permission --help` 查看参数。
 
 本机 `grok-app` 是 [Grok App 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50)。使用前打开应用，在已信任的项目根目录中执行 `call --mode new --to grok-app`。续接时传侧栏的 App 会话 ID，或沿用同一调用方和任务 ID。工作目录须匹配，沿用应用模型。应用忙时可能排队，取消等待不会撤回已送达的任务。MindCore 只取本次提示之后的新答复，不会把上一轮消息或截断的预览当作结果。此通道已做[本地 API](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md) 回环测试，实际宿主联调待验。
 

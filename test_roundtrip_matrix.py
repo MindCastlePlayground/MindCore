@@ -84,11 +84,11 @@ def run_return(migration, root, project, timeout):
     return result, log
 
 
-def append_opencode(target_home, project, target_before, backup, cli):
+def append_opencode(target_home, project, target_before, backup, cli, delta):
     original = json.loads(target_before)
     prefix = original["messages"].copy()
     backup.mkdir(parents=True)
-    _, delta_file = OpenCodeSession.import_rows(backup / "delta-home", project, DELTA,
+    _, delta_file = OpenCodeSession.import_rows(backup / "delta-home", project, delta,
                                                 "matrix-target-delta", "MindCore target delta",
                                                 OPEN_CODE_MODEL, backup, cli)
     added = json.loads(delta_file.read_bytes())["messages"]
@@ -103,21 +103,21 @@ def append_opencode(target_home, project, target_before, backup, cli):
     # Arrange a settled native history using the supported import in a fresh
     # store. Replacing the isolated store avoids merging two exports with the
     # same session ID and does not simulate native queue consumption.
-    fresh = backup / "arranged-target"
-    env = OpenCodeSession._environment(fresh)
+    # Import directly at the receipt's target home. On Windows the standalone
+    # export may leave the freshly used directory briefly unavailable for rename.
+    target_home.rename(backup / "pre-delta-target")
+    env = OpenCodeSession._environment(target_home)
     OpenCodeSession._run(str(cli), env, ["session", "import", fixture, "--directory", project, "--standalone"], project)
-    checked = OpenCodeSession.export_session(fresh, project, original["info"]["id"], cli)
+    checked = OpenCodeSession.export_session(target_home, project, original["info"]["id"], cli)
     if json.loads(checked)["messages"][:len(prefix)] != prefix:
         raise ValueError("OpenCode target fixture changed its original native messages")
-    target_home.rename(backup / "pre-delta-target")
-    fresh.rename(target_home)
     return "opencode-native-export-import-fixture"
 
 
-def append_target(alias, target_home, target_receipt, target_id, project, target_before, backup, timeout, cli):
+def append_target(alias, target_home, target_receipt, target_id, project, target_before, backup, timeout, cli, *, delta=DELTA):
     if alias == "codex":
         items = []
-        for row in DELTA:
+        for row in delta:
             role, text = (("user", ClaudeSession.compact_text(row["text"])) if row["kind"] == "compact"
                           else (row["role"], row["text"]))
             items.append({"type": "message", "role": role, "content": [{
@@ -129,16 +129,16 @@ def append_target(alias, target_home, target_receipt, target_id, project, target
             codex.call("thread/inject_items", {"threadId": target_id, "items": items})
         return "codex-app-server-injection"
     if alias == "opencode":
-        return append_opencode(target_home, project, target_before, backup, cli)
+        return append_opencode(target_home, project, target_before, backup, cli, delta)
     target_file = Path(target_receipt["path"])
     if alias == "claude-code":
         tip = ClaudeSession.tip(target_before, target_id)
         with target_file.open("ab") as stream:
-            stream.write(ClaudeSession.encode(ClaudeSession.entries(DELTA, target_id, project, tip)))
+            stream.write(ClaudeSession.encode(ClaudeSession.entries(delta, target_id, project, tip)))
         return "claude-native-jsonl-fixture"
     backup.mkdir(parents=True)
     adapter = PortableMigration.RETURN_ADAPTERS[SessionFlow.FORMATS[alias]]
-    adapter.return_rows(target_file, target_before, target_id, DELTA, backup)
+    adapter.return_rows(target_file, target_before, target_id, delta, backup)
     return f"{SessionFlow.FORMATS[alias]}-native-adapter-fixture"
 
 

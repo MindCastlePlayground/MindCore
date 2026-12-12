@@ -1,7 +1,9 @@
 import json
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
 import pytest
@@ -34,6 +36,46 @@ def run_rpc(state, root, calls, config=None):
 
 def payload(result):
     return json.loads(result['content'][0]['text'])
+
+
+def test_concurrent_dispatch_respects_shared_limit_and_releases_slot(tmp_path, monkeypatch):
+    monkeypatch.delenv("MINDCORE_MAX_JOBS", raising=False)
+    jobs = Jobs(tmp_path / "jobs.sqlite")
+    start = Barrier(6)
+
+    def submit(index):
+        start.wait(timeout=10)
+        try:
+            job_id, created = jobs.create({"agent": "agy", "cwd": str(tmp_path / str(index))})
+        except AgentError as error:
+            assert "并发上限" in str(error)
+            return None
+        assert created and jobs.claim(job_id)[0] == jobs.RUNNING
+        return job_id
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        accepted = [job for job in pool.map(submit, range(6)) if job]
+    assert len(accepted) == 4
+    jobs.finish(accepted[0], "completed", "ok", "")
+    replacement, created = jobs.create({"agent": "agy", "cwd": str(tmp_path / "next")})
+    assert created and jobs.claim(replacement)[0] == jobs.RUNNING
+
+
+def test_higher_limit_does_not_allow_overlapping_directories(tmp_path, monkeypatch):
+    for invalid in ("0", "65"):
+        monkeypatch.setenv("MINDCORE_MAX_JOBS", invalid)
+        with pytest.raises(ValueError, match="MINDCORE_MAX_JOBS"):
+            Jobs(tmp_path / "jobs.sqlite")
+    monkeypatch.setenv("MINDCORE_MAX_JOBS", "6")
+    jobs = Jobs(tmp_path / "jobs.sqlite")
+    for i in range(5):
+        job_id, _ = jobs.create({"agent": "agy", "cwd": str(tmp_path / str(i))})
+        assert jobs.claim(job_id)[0] == jobs.RUNNING
+    for conflict in (tmp_path, tmp_path / "1", tmp_path / "1" / "nested"):
+        with pytest.raises(AgentError):
+            jobs.create({"agent": "agy", "cwd": str(conflict)})
+    last, _ = jobs.create({"agent": "agy", "cwd": str(tmp_path / "independent")})
+    assert jobs.claim(last)[0] == jobs.RUNNING
 
 
 def test_stdio_restart_delivers_and_ack_is_idempotent(tmp_path):

@@ -12,14 +12,18 @@
 | 5 个只读来源 | Grok Build IDE、Grok Build Agents Window、Grok App、TRAE IDE 和 Gemini App 各迁往 17 个本机目标，共 85/85。检查源数据未改和重复迁入 ID 稳定 | 前三种按各自的 ID 定位。TRAE IDE 使用合成的 VS Code Chat 导出文件，未覆盖 TRAE Agent 或 SOLO。Gemini App 只验合成 Takeout。只读来源不能回原会话 |
 | Grok Build 3.33.23 | 安装目录仍为 Cursor。IDE 按 composer 提取，Agents Window 按 Agent Host 会话提取。核对本机 63 份会话元数据，归档顺序、摘要去重和多根目录用合成库验证 | 两种桌面存储与 Grok Build CLI 分开，实际历史未发送给模型 |
 | [Void](https://github.com/voideditor/void/blob/main/src/vs/workbench/contrib/void/browser/chatThreadService.ts) | 独立配置中的单个线程可迁入、重开、续聊并回迁。验证同库其他线程不变、重复返回不重写以及占用时拒绝写入 | 只读访问默认配置。统一存储键为 `void.chatThreadStorageII`，快照只保留选中的线程 |
-| 回新会话 | 13 个兼容存储各经 DSH 续写一次，得到新 ID 或文件，重试复用分支，再迁出核对完整 21 项，原件不变 | 本机占 12 个。Codex 用原生 fork，Claude 复制历史及已归档资产，其他存储要求 `--allow-projection`。未穷举每个中间接收端 |
+| 回新会话 | 本机独立存储 144/144，加上 Gemini CLI 格式为 169/169。核对新 ID 或文件、重复执行、完整 24 项再迁出、原件和中转会话不变 | Codex 用原生 fork，Claude 复制历史及已归档资产，其他存储要求 `--allow-projection`。这组用例不调用模型 |
 | 扩展兼容测试 | 加上本机未安装的 Gemini CLI 格式，正向 324/324、只读迁出 90/90、原会话回迁 169/169 | 包含上述本机子集。合成存储能读写不代表原生应用能显示 |
 | 中控台 | Chrome 桌面宽 1400、移动宽 390。完成合成 Claude → DSH → 原 Claude 增量回迁、Void → Aider、Void → ZCode → DSH、Void → WorkBuddy → DSH、会话 ID 错误提示、ZCode 模型格式错误提示、TRAE 项目内文件迁出和越界路径拦截、Gemini Takeout → DSH 单聊迁出和无效 ID 拦截。检查键盘交换方向、只读来源、委派树、审计、矩阵与额度 | 周期过 3/7 时预期为 42.86%，手填 55%。未获取各厂商的实时账单 |
-| 自动化 | `python -B -m pytest -q --tb=short -rs --ignore=test_readonly_matrix.py` 按末次结果通过 165 项。`test_readonly_matrix.py` 分批通过 8 组共 144 个方向，含 Void、旧结构 ZCode 和 WorkBuddy 各 18 个方向，与上面矩阵交叉 | 未配置 `MINDCORE_GEMINI_ENTRYPOINT`，跳过 Gemini 原生回环 1 项。合成格式测试独立执行 |
+| 自动化 | `python -B -m pytest -q --tb=short -rs --ignore=test_readonly_matrix.py` 按末次结果通过 167 项。`test_readonly_matrix.py` 分批通过 8 组共 144 个方向，含 Void、旧结构 ZCode 和 WorkBuddy 各 18 个方向，与上面矩阵交叉 | 未配置 `MINDCORE_GEMINI_ENTRYPOINT`，跳过 Gemini 原生回环 1 项。合成格式测试独立执行 |
+
+**委派并发。** 6 个线程同时向同一任务库申请不同目录，默认只接受 4 个任务，释放名额后允许再派。用 `MINDCORE_MAX_JOBS=6` 单独测试，5 个目录已占用时，同一目录、父目录和子目录仍拒绝新建，第 6 个独立目录可以执行。测试只核对任务库的登记与领取，不启动模型。
 
 **复测口径。** 逐个方向取最后一次执行结果。加入 Void 读写前，正向首轮 224/225，Antigravity Desktop → OpenCode 在并发导出时报错，单独复测通过。原会话回迁首轮 81/100，修复 Aider 历史解析后，分别以 Aider 作来源和目标复测，各通过 10/10，交集为 Aider 自身。原始报告在本机 `.mindcore/transfer-matrix/`，正向对应 `run-20261212T194634848243Z` 和 `run-20261212T195321516601Z`，回迁对应 `roundtrip-20261212T194801945131Z`、`roundtrip-20261212T195813543470Z` 和 `roundtrip-20261212T200412040170Z`。
 
-分支用例存放在 `.mindcore/branch-matrix/`。Windows 回执中的原生路径可能带 `\\?\` 前缀。测试改为比较解析后的路径，Codex 定向复测通过（`run-20261212T201838967646Z`）。其余再迁出用例分别见 `run-20261212T201221714657Z` 中的 Claude、OpenCode、DSH、Kimi 和 `run-20261212T202140696958Z` 中的五种存储。
+**回到新会话。** `.mindcore/branch-matrix/run-20261212T221310204531Z` 覆盖 13 × 13 个组合，每个组合的新增内容都带有来源和中转端标识。迁出的原始 18 项加上两轮续聊、一个带摘要和一个空的压缩点，得到 24 项。每个来源收到 13 个不同的新会话标识或文件。重试复用原分支，随后把分支再导出到独立的 DSH 目录，核对顺序和正文。首轮 168/169，OpenCode → OpenCode 在准备增量时重命名测试库遇到 `WinError 5`，独立复测 `run-20261212T221725026898Z` 通过。测试改为先保留原库，再直接在指定位置导入增量，避免二次重命名。改后复测 OpenCode → OpenCode 回新会话和 DSH → OpenCode 回原会话均通过，见 `run-20261212T222100074100Z` 和 `roundtrip-20261212T222059808752Z`。
+
+早期经 DSH 中转的分支用例也存放在 `.mindcore/branch-matrix/`。Windows 回执中的原生路径可能带 `\\?\` 前缀。测试改为比较解析后的路径，Codex 定向复测通过（`run-20261212T201838967646Z`）。其余再迁出用例分别见 `run-20261212T201221714657Z` 中的 Claude、OpenCode、DSH、Kimi 和 `run-20261212T202140696958Z` 中的五种存储。
 
 Void 分别作为目标和来源复测 16 个正向入口、11 个原会话存储。两批各包含一次 Void 自身。正向报告为 `run-20261212T203201858834Z` 和 `run-20261212T203201976337Z`。回迁报告为 `roundtrip-20261212T205537311917Z` 和 `roundtrip-20261212T203305641963Z`。分支报告为 `run-20261212T203201784398Z`。
 
@@ -61,7 +65,7 @@ WorkBuddy 以 ID 和文件作为来源合成验证，分别迁往 18 个目标�
 python -B test_transfer_matrix.py --workers 4 --timeout 120
 python -B test_roundtrip_matrix.py --all --workers 5 --timeout 120
 python -B test_readonly_matrix.py
-python -B test_branch_matrix.py
+python -B test_branch_matrix.py --all --workers 6
 ```
 
 下列命令会调用模型并产生费用。默认迁入隔离目录。使用 `--registered-target` 会在对应原生账户目录创建新的合成会话。
