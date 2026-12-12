@@ -37,6 +37,13 @@ def test_matrix_counts_and_directed_relationships():
     trae = matrix('trae-ide', 'codex')[0]
     assert not trae['source_by_id'] and trae['source_by_file']
     assert '仅导出文件' in render([trae])
+    takeout = matrix('gemini-app', 'codex')[0]
+    assert takeout['source_read_only'] and not takeout['source_by_id'] and takeout['source_by_file']
+    assert not takeout['return_mode'] and not takeout['new_branch']
+    assert takeout['compact_before'] == ['opencode-go']
+    assert '导出文件及聊天 ID' in render([takeout])
+    assert matrix('codex', 'gemini-app')[0]['relation'] == 'unverified'
+    assert matrix('gemini-app', 'gemini-cli')[0]['relation'] == 'cross-storage'
     assert not matrix('void', 'codex')[0]['source_read_only']
     assert matrix('void', 'codex')[0]['return_condition'] == 'explicit-offline-source-home'
     assert matrix('void', 'codex')[0]['return_mode'] == 'append'

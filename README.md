@@ -137,6 +137,7 @@ python mindcore.py transfer --from opencode --source-file $exportJson --to codex
 | ZCode | `zcode`，按原生 ID 读取 `~/.zcode/cli/db/db.sqlite`，或指定单会话快照 | 日常配置只读。独立配置支持接收、按原 ID 追加及投影到新 ID |
 | TRAE IDE | `trae-ide`，仅限 `--source-file` 提供的 VS Code Chat 格式 `*.chat.json` | 以文件内容摘要定位，只读迁出。TRAE Agent / SOLO 专有历史另计 |
 | Grok Build CLI | 会话 UUID、`updates.jsonl`、`events.jsonl` 或 MindCore 备份的 `native.zip` | `grok`，用 `grok --resume <ID>` 打开 |
+| Gemini App | `gemini-app`，指定 Takeout 的 `MyActivity.json` 和聊天 ID | [按活动筛选](#gemini-takeout)，只读迁出。与 Gemini CLI 的会话和账号无关 |
 | Gemini CLI | 会话 UUID、旧版 JSON 或新版 JSONL | `gemini-cli`，使用支持 JSONL 的版本，在项目目录用 `gemini --resume <ID>` 打开 |
 
 ```powershell
@@ -144,6 +145,17 @@ python mindcore.py transfer --from claude-desktop --session $localSessionId --to
 ```
 
 Void 的配置目录要和实际启动的 `--user-data-dir` 一致。迁入前关闭使用该目录的窗口，迁出时加 `--source-home` 才能回到原线程。中控台通过 `console --void-home <目录>` 启用该配置。默认目录、锁文件或未完成的数据库日志会阻止写入。只读来源在中控台没有回迁按钮。TRAE 的导出文件须位于当前项目内，填写相对路径。
+
+<a id="gemini-takeout"></a>
+
+**从 Gemini App 取出一条聊天。** 在 [Google Takeout](https://support.google.com/gemini/answer/16920332) 的 My Activity 中选 Gemini Apps，选择 JSON 格式。解压后在本机保管 `MyActivity.json`，无需把整个文件放进项目。把聊天链接 `https://gemini.google.com/app/abc123` 末段的 `abc123` 替换为实际 ID。
+
+```powershell
+python mindcore.py transfer --from gemini-app --source-file "D:\Exports\MyActivity.json" --takeout-chat abc123 --to dsh --project . --backup-dir .mindcore\history
+python mindcore.py console --project . --backup-dir .mindcore\history --gemini-takeout "D:\Exports\MyActivity.json"
+```
+
+中控台只接受启动时绑定的文件。选择 `gemini-app` 后填写聊天 ID。MindCore 按 `titleUrl` 选中 `/app/<ID>` 或 `/app/c/<ID>`，仅将匹配活动的原始对象归档。正文按含时区的时间排序，支持 [Request 和 Response 字段](https://portable-ai-memory.org/providers/google/)或[英文 Prompted 标题和 safeHtmlItem 回复](https://github.com/Coryrichter94/gemini-to-obsidian/blob/main/gemini-to-obsidian.py)。识别不了内容、缺回复或时间并列时停止。导出前就遗漏或截短的内容无法还原。附件和工具记录不进入模型。要在迁出前压缩，须显式选择 Go。Gemini App 暂不支持写回。
 
 **ZCode 需要独立配置。** 关闭占用该配置的窗口，使用 `--target-home` 指向独立用户目录下的 `.zcode`。空库由安装包自带的 `app-server` 初始化，需要 Node.js。Windows 上自动查找安装位置，找不到时可设 `MINDCORE_ZCODE_ENTRYPOINT` 指向 `resources/glm/zcode.cjs`。只读迁出时无需指定目录。要回原 ID，迁出时用 `--source-home` 指定支持写入的独立库。中控台用 `console --zcode-home <目录>`。
 

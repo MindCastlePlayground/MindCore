@@ -24,7 +24,7 @@ class SessionFlow:
                'kimi-code': 'kimi', 'kimi-desktop': 'kimi', 'agy': 'agy', 'grok': 'grok', 'gemini-cli': 'gemini',
                'agy-desktop': 'agy', 'grok-ide': 'cursor', 'void': 'void', 'aider': 'aider',
                'zcode': 'zcode', 'grok-app': 'grok-app', 'trae-ide': 'trae-export',
-               'grok-agents': 'grok-agents'}
+               'grok-agents': 'grok-agents', 'gemini-app': 'gemini-takeout'}
     FORMAT = 'mindcore-session-v1'
     HANDOFF = 'mindcore-handoff-v1'
     OPENCODE_RETURN = 'mindcore.return.v1'
@@ -245,6 +245,9 @@ class SessionFlow:
         if source_format == 'trae-export':
             from trae_history import TraeHistory
             return TraeHistory.parse(raw, native_hint)
+        if source_format == 'gemini-takeout':
+            from gemini_takeout import GeminiTakeout
+            return GeminiTakeout.parse(raw, native_hint)
         if source_format == 'gemini':
             return GeminiSession.parse(raw)
         if source_format == 'agy':
@@ -416,8 +419,14 @@ class SessionFlow:
         if source_format == 'claude-chat':
             selected = ClaudeChatExport.select(raw, native_hint)
             raw = json.dumps(selected, ensure_ascii=False, sort_keys=True).encode('utf-8')
+        elif source_format == 'gemini-takeout':
+            from gemini_takeout import GeminiTakeout
+            if not native_hint:
+                raise ValueError('Gemini Takeout 需要指定单条聊天 ID')
+            raw = GeminiTakeout.select(raw, native_hint)
+            native_hint = 'gemini-takeout:' + native_hint
         elif source_format not in {'dsh', 'kimi', 'grok'} and native_hint is not None:
-            raise ValueError('--native-session 仅用于 Claude Chat、DSH、Kimi 和 Grok')
+            raise ValueError('--native-session 仅用于 Claude Chat、Gemini Takeout、DSH、Kimi 和 Grok')
         effective, prefixes = raw, []
         if source_format == 'codex':
             effective, native_hint, prefixes = codex_lineage.resolve(raw, codex_parent)
@@ -426,7 +435,7 @@ class SessionFlow:
         if prefixes:
             manifest['lineage'] = codex_lineage.archive(output, prefixes)
         filename = {'agy': 'native.sqlite3', 'opencode': 'native.json', 'claude-chat': 'native.json',
-                    'aider': 'native.md', 'void': 'native.json', 'zcode': 'native.json',
+                    'aider': 'native.md', 'void': 'native.json', 'zcode': 'native.json', 'gemini-takeout': 'native.json',
                     'grok-app': 'native.json', 'trae-export': 'native.json', 'grok-agents': 'native.zip'}
         raw_path = output / filename.get(source_format, 'native.jsonl')
         if source_format == 'dsh' and raw.startswith(cls.ZSTD):
@@ -556,7 +565,7 @@ class Cli:
         capture.add_argument('--provider', choices=SessionFlow.FORMATS, required=True)
         capture.add_argument('--source', type=Path, required=True)
         capture.add_argument('--output', type=Path, required=True)
-        capture.add_argument('--native-session', help='Claude Chat 导出中的会话 ID，或 DSH／独立 Kimi 日志的会话 ID')
+        capture.add_argument('--native-session', help='Gemini Takeout 的聊天 ID，Claude Chat 或独立日志中的会话 ID')
         capture.add_argument('--claude-home', type=Path, help='解析 Desktop Code 会话索引时使用的 Claude Code 数据目录')
         verify = commands.add_parser('verify')
         verify.add_argument('--snapshot', type=Path, required=True)

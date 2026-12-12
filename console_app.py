@@ -37,12 +37,15 @@ def forecast(row, now):
 
 
 class Console:
-    def __init__(self, store, project, backups, void_home=None, zcode_home=None):
+    def __init__(self, store, project, backups, void_home=None, zcode_home=None, gemini_takeout=None):
         self.store = store
         from void_history import VoidHistory
         self.void_home = VoidHistory.writable_home(void_home) if void_home else None
         from zcode_history import ZCodeHistory
         self.zcode_home = ZCodeHistory.writable_home(zcode_home) if zcode_home else None
+        self.gemini_takeout = gemini_takeout.resolve(strict=True) if gemini_takeout else None
+        if self.gemini_takeout and (not self.gemini_takeout.is_file() or self.gemini_takeout.suffix.lower() != '.json'):
+            raise ValueError('请用 --gemini-takeout 指定解压后的 MyActivity.json 文件')
         self.project = project.resolve(strict=True)
         self.backups = backups.resolve()
         self.lock = threading.Lock()
@@ -50,6 +53,8 @@ class Console:
             raise ValueError('项目路径须为目录')
         self.routes = matrix(local=True)
         for route in self.routes:
+            if route['source'] == 'gemini-app' and not self.gemini_takeout:
+                route.update(relation='unverified')
             if route['source'] == 'void' and not self.void_home:
                 route.update(return_mode=None, new_branch=None)
             if route['target'] == 'void' and not self.void_home:
@@ -94,6 +99,7 @@ class Console:
             pools = [forecast(json.loads(p[0]), time.time()) for p in db.execute('SELECT data FROM pools ORDER BY name')]
         return {'project': str(self.project), 'clients': self.clients, 'jobs': jobs, 'ops': ops, 'pools': pools,
                 'voidProfile': bool(self.void_home), 'zcodeProfile': bool(self.zcode_home),
+                'geminiTakeout': bool(self.gemini_takeout),
                 'records': self.transfers(), 'routes': [
                     {k: r[k] for k in ('source','target','relation','return_mode','new','resume','live',
                                         'new_branch','transport','native_resume_by_id','resume_model_condition',
@@ -122,7 +128,11 @@ class Console:
                 raise ValueError('这条路径暂无可用的迁移接口')
             args = ['transfer', '--from', source, '--to', target, '--project', str(self.project),
                     '--compact=' + data['compact']]
-            if route.get('source_file_condition'):
+            if source == 'gemini-app':
+                if not re.fullmatch(r'[A-Za-z0-9_-]+', data['session']):
+                    raise ValueError('请填写 Gemini 聊天链接末段的 ID')
+                args.extend(['--source-file', str(self.gemini_takeout), '--takeout-chat=' + data['session']])
+            elif route.get('source_file_condition'):
                 name = Path(data['session'])
                 if name.anchor or '..' in name.parts or not name.name.lower().endswith('.chat.json'):
                     raise ValueError('请填写当前项目下的 *.chat.json 相对路径')
@@ -265,7 +275,7 @@ def handler(console):
 
 def serve(args):
     view = Console(Jobs(args.state or DEFAULT_STATE), args.project, args.backup_dir,
-                   args.void_home, args.zcode_home)
+                   args.void_home, args.zcode_home, args.gemini_takeout)
     with ThreadingHTTPServer(('127.0.0.1', args.port), handler(view)) as server:
         print(f'http://127.0.0.1:{server.server_port}/', flush=True)
         try:

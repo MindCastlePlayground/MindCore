@@ -4,18 +4,18 @@
 
 ## 2026-12-13 本机验收 · MindCore 0.2.0
 
-**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合含同端复制。256 个方向在满足配置条件时可读写并回迁，另有 64 个方向可单向迁出。其余 256 个方向缺少来源读取或目标写入能力。用 `python mindcore.py matrix --local --json` 查具体方向和条件。以下分别记录存储、模型答复、桌面显示和委派。
+**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合含同端复制。256 个方向在满足配置条件时可读写并回迁，另有 80 个方向可单向迁出。其余 240 个方向缺少来源读取或目标写入能力。用 `python mindcore.py matrix --local --json` 查具体方向和条件。以下分别记录存储、模型答复、桌面显示和委派。
 
 | 范围 | 已通过 | 边界 |
 | --- | --- | --- |
 | 本机 16 个读写入口 | 256/256 个正向存储用例。按 11 个独立存储回到原会话，121/121 个组合通过 | 224 个入口组合直接追加，32 个由 OpenCode 原 ID 入队。Aider 按历史文件定位，Void 和 ZCode 要求独立配置 |
-| 4 个只读来源 | Grok Build IDE、Grok Build Agents Window、Grok App 和 TRAE IDE 各迁往 16 个本机目标，共 64/64。检查源数据未改和重复迁入 ID 稳定 | 前三种按各自的 ID 定位。TRAE IDE 使用合成的 VS Code Chat 导出文件，未覆盖 TRAE Agent 或 SOLO。只读来源不能回原会话 |
+| 5 个只读来源 | Grok Build IDE、Grok Build Agents Window、Grok App、TRAE IDE 和 Gemini App 各迁往 16 个本机目标，共 80/80。检查源数据未改和重复迁入 ID 稳定 | 前三种按各自的 ID 定位。TRAE IDE 使用合成的 VS Code Chat 导出文件，未覆盖 TRAE Agent 或 SOLO。Gemini App 只验合成 Takeout。只读来源不能回原会话 |
 | Grok Build 3.33.23 | 安装目录仍为 Cursor。IDE 按 composer 提取，Agents Window 按 Agent Host 会话提取。核对本机 63 份会话元数据，归档顺序、摘要去重和多根目录用合成库验证 | 两种桌面存储与 Grok Build CLI 分开，实际历史未发送给模型 |
 | [Void](https://github.com/voideditor/void/blob/main/src/vs/workbench/contrib/void/browser/chatThreadService.ts) | 独立配置中的单个线程可迁入、重开、续聊并回迁。验证同库其他线程不变、重复返回不重写以及占用时拒绝写入 | 只读访问默认配置。统一存储键为 `void.chatThreadStorageII`，快照只保留选中的线程 |
 | 回新会话 | 12 个兼容存储各经 DSH 续写一次，得到新 ID 或文件，重试复用分支，再迁出核对完整 21 项，原件不变 | 本机占 11 个。Codex 用原生 fork，Claude 复制历史及已归档资产，其他存储要求 `--allow-projection`。未穷举每个中间接收端 |
-| 扩展兼容测试 | 加上本机未安装的 Gemini CLI 格式，正向 289/289、只读迁出 68/68、原会话回迁 144/144 | 包含上述本机子集。合成存储能读写不代表原生应用能显示 |
-| 中控台 | Chrome 桌面宽 1400、移动宽 390。完成合成 Claude → DSH → 原 Claude 增量回迁、Void → Aider、Void → ZCode → DSH、ZCode 模型格式错误提示、TRAE 项目内文件迁出和越界路径拦截。检查键盘交换方向、只读来源、委派树、审计、矩阵与额度 | 周期过 3/7 时预期为 42.86%，手填 55%。未获取各厂商的实时账单 |
-| 自动化 | `python -B -m pytest -q --tb=short -rs --ignore=test_readonly_matrix.py` 通过 142 项。`test_readonly_matrix.py` 分批通过 6 组共 102 个方向，含 Void 和旧结构 ZCode 各 17 个方向，与上面矩阵交叉 | 未配置 `MINDCORE_GEMINI_ENTRYPOINT`，跳过 Gemini 原生回环 1 项。合成格式测试独立执行 |
+| 扩展兼容测试 | 加上本机未安装的 Gemini CLI 格式，正向 289/289、只读迁出 85/85、原会话回迁 144/144 | 包含上述本机子集。合成存储能读写不代表原生应用能显示 |
+| 中控台 | Chrome 桌面宽 1400、移动宽 390。完成合成 Claude → DSH → 原 Claude 增量回迁、Void → Aider、Void → ZCode → DSH、ZCode 模型格式错误提示、TRAE 项目内文件迁出和越界路径拦截、Gemini Takeout → DSH 单聊迁出和无效 ID 拦截。检查键盘交换方向、只读来源、委派树、审计、矩阵与额度 | 周期过 3/7 时预期为 42.86%，手填 55%。未获取各厂商的实时账单 |
+| 自动化 | `python -B -m pytest -q --tb=short -rs --ignore=test_readonly_matrix.py` 通过 152 项。`test_readonly_matrix.py` 分批通过 7 组共 119 个方向，含 Void 和旧结构 ZCode 各 17 个方向，与上面矩阵交叉 | 未配置 `MINDCORE_GEMINI_ENTRYPOINT`，跳过 Gemini 原生回环 1 项。合成格式测试独立执行 |
 
 **复测口径。** 逐个方向取最后一次执行结果。加入 Void 读写前，正向首轮 224/225，Antigravity Desktop → OpenCode 在并发导出时报错，单独复测通过。原会话回迁首轮 81/100，修复 Aider 历史解析后，分别以 Aider 作来源和目标复测，各通过 10/10，交集为 Aider 自身。原始报告在本机 `.mindcore/transfer-matrix/`，正向对应 `run-20261212T194634848243Z` 和 `run-20261212T195321516601Z`，回迁对应 `roundtrip-20261212T194801945131Z`、`roundtrip-20261212T195813543470Z` 和 `roundtrip-20261212T200412040170Z`。
 
@@ -38,9 +38,11 @@ ZCode 分别作为来源和目标复测 17 个正向入口、12 个原会话存�
 | Claude Code 2.1.284、Claude Desktop Code 6.28899.6.0、Antigravity Desktop 2.40.0 | 三者的迁入材料均通过 Go 单独核验。Claude CLI 另以 `--model claude-opus-5-5 --effort medium` 接本地测试回环，恢复同一 ID，回环只向 Go 提交合成口令，答复写回原文件 | 原生 Claude 模型请求返回 400。回环仅作测试，参见 [Claude 网关的协议限制](https://code.claude.com/docs/en/llm-gateway-protocol)。材料验证不证明桌面接入、原生推理或生产网关可用 |
 | Void 1.99.30044 | 合成 DSH → Void 在普通历史和只保留摘要两种模式下均通过。OpenAI 兼容测试服务核对完整的历史和问题，只把已核实的合成文字交给 Go `kimi-k3`。重启后答案仍在，返回 DSH 原 ID 仅追加一问一答，重复回迁原文件不变 | Void 使用独立配置。只有摘要时，历史标题在首次提问前显示 `""`。使用默认自定义模型设置曾出现截断，复测条件见下方 |
 | ZCode Desktop 3.14.5 自带运行时 0.16.9 | 合成 DSH → ZCode → DSH 完整历史、接收端仅摘要两种模式均按原生 ID 续聊并返回一问一答。回环只把核对过的合成文字交给 Go `kimi-k3`。后台新建、按任务 ID 续接原会话、收件与确认也通过 | 日常库只读，测试使用隔离配置。桌面启动日志两次提示最低版本 3.15.1，主窗口未能打开，侧栏显示、重启与原位投递均未通过验收 |
-| 四种只读来源及旧结构 ZCode | 用合成历史分别迁至 Aider，Go `kimi-k3` 五次均答对口令。另测 Grok Agents 口令只在压缩前的归档中，答复正确 | 验证接手端能使用历史。本项仅调用 Aider 接手端的模型 |
+| 五种只读来源及旧结构 ZCode | 用合成历史分别迁至 Aider，Go `kimi-k3` 六次均答对口令。另测 Grok Agents 口令只在压缩前的归档中，答复正确 | 验证接手端能使用历史。本项仅调用 Aider 接手端的模型 |
 | Grok App 0.2.50 | 本地 API 回环通过新建、续接、项目匹配、排队、超时和拒用旧预览 | 本机宿主未联调。[独立目录仍可能使用 CLI 认证](https://github.com/RongleCat/grok-app/blob/v0.2.50/src-tauri/src/agent_proc_home.rs)，未用日常账号测试 |
 | 后台任务 | Codex 显式 Go 新建、按任务 ID 续接同一线程、收件和确认。委派按主控和上级任务归档 | 插件包生成经过验证，未在各宿主启用。其余仅识别安装的桌面见[需求矩阵](REQUIREMENTS.md#matrix) |
+
+**Gemini App 只读迁出。** 用两条交错的合成聊天验证 `MyActivity.json`，选中的活动保留对象原文，源文件字节不变。另一条的标记未进入快照、迁入内容或压缩材料。迁出前和接收后两次真实 Go 摘要分别消耗 474 和 679 个 token，常规测试改用模拟响应逐项检查发送内容。另用 `python -B test_readonly_replay.py --run-go --go-model kimi-k3 --source gemini-app` 验证 Aider 续聊，单独计费。桌面和手机宽度的中控台截图在 `.mindcore/ui-dregodoy/takeout*.png`。未访问实际账号或验证 Gemini App 写回。
 
 **ZCode 计费与隔离。** 完整历史续聊用 295 个 Go token。仅摘要场景的接收端压缩用 585 个，续聊用 272 个。后台新建和续接分别用 194 和 235 个。原生压缩通道另用本机回环核对请求，未计为 ZCode 订阅实测。每次验证均使用[独立目录](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/13-automation.md)，本机记录依次在 `.mindcore/zcode-replay-knk8owcm`、`zcode-replay-u181cjca`、`zcode-replay-pycpaynk`。版本限制见 `.mindcore/zcode-ui-91vw9x7d` 内 2026-12-13 的启动日志。
 
@@ -89,7 +91,7 @@ python -B test_void_desktop.py --exe 'D:\Code\ide\VoidEditor\VoidEditor\Void.exe
 
 [无损迁移与往返测试设计](LOSSLESS-ACCEPTANCE.md)定义全量有向矩阵、每个方向的原生续聊和往返数据断言，以及现有覆盖情况。
 
-正向兼容矩阵包括 Codex、Claude Code、OpenCode、DSH、Kimi Code 和 Antigravity 各自的 CLI 和 Desktop 入口，以及 Grok Build CLI、Gemini CLI、Aider、Void 和 ZCode，共 17 个入口。另有 Grok Build IDE、Grok Build Agents Window、Grok App 和 TRAE IDE 的只读迁出用例。
+正向兼容矩阵包括 Codex、Claude Code、OpenCode、DSH、Kimi Code 和 Antigravity 各自的 CLI 和 Desktop 入口，以及 Grok Build CLI、Gemini CLI、Aider、Void 和 ZCode，共 17 个入口。另有 Grok Build IDE、Grok Build Agents Window、Grok App、TRAE IDE 和 Gemini App 的只读迁出用例。
 
 17 × 16 条跨入口迁移加 17 条同入口复制，共 289 条。十二个独立存储形成 144 条原会话往返组合。五组 CLI 和桌面入口共享存储，复用格式层证据。Antigravity CLI 和 Desktop 的库及来源标识分开检查。客户端打开、追加及重新读取见 M01 和 M07。
 

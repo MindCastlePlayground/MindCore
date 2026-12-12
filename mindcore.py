@@ -494,6 +494,13 @@ class PortableMigration:
     @classmethod
     def source(cls, args):
         provider = SessionFlow.FORMATS[args.provider]
+        if provider == 'gemini-takeout':
+            if not args.source_file or args.source_file.suffix.lower() != '.json' or not args.takeout_chat:
+                raise ValueError('Gemini App 需要 --source-file MyActivity.json 和 --takeout-chat 聊天ID')
+            if args.native_session:
+                raise ValueError('Gemini App 仅用 --takeout-chat 指定聊天 ID')
+        elif getattr(args, 'takeout_chat', None) is not None:
+            raise ValueError('--takeout-chat 仅用于 Gemini App')
         if provider == 'trae-export' and (not args.source_file or not args.source_file.name.lower().endswith('.chat.json')):
             raise ValueError('TRAE IDE 仅支持 --source-file 指定的 VS Code Chat 导出文件（*.chat.json）')
         if args.source_file:
@@ -597,8 +604,9 @@ class PortableMigration:
                 def parent(sid):
                     path, _, _ = cls.codex_source(args.source_home or args.codex_home, sid, args.timeout)
                     return SessionFlow.read(path, args.provider)[0]
+            hint = args.takeout_chat if args.provider == 'gemini-app' else args.native_session
             data = SessionFlow.capture(source.resolve(strict=True), args.provider, run / 'source',
-                                       args.native_session, codex_parent=parent)
+                                       hint, codex_parent=parent)
         else:
             data = SessionFlow.capture_raw(source, args.provider, run / 'source')
         if data['invalid_lines']:
@@ -1128,6 +1136,7 @@ class Cli:
         console.add_argument('--port', type=int, default=8767)
         console.add_argument('--void-home', type=Path, help='启用 Void 写入，指定关闭窗口后的独立用户数据目录')
         console.add_argument('--zcode-home', type=Path, help='启用 ZCode 写入，指定关闭窗口后的独立 .zcode 目录')
+        console.add_argument('--gemini-takeout', type=Path, help='启用 Gemini App 只读迁出，绑定本地 MyActivity.json')
         capabilities.add_argument('--json', action='store_true')
         bridge = BridgeCLI(commands.add_parser('bridge', help='绑定桌面会话、诊断、问答和双端协作'))
         TaskCLI.register(commands)
@@ -1148,6 +1157,7 @@ class Cli:
         source.add_argument('--thread', type=lambda value: str(UUID(value)), help='本机 Codex 会话 UUID')
         source.add_argument('--session', help='直接读取源 Agent 的本机会话 ID')
         transfer.add_argument('--native-session', help='独立 DSH／Kimi／Grok 日志中的会话 ID')
+        transfer.add_argument('--takeout-chat', help='Gemini App 导出中聊天链接末段的 ID，仅提取这条会话')
         transfer.add_argument('--source-home', type=Path, help='用会话 ID 读取时指定源 Agent 的数据目录')
         transfer.add_argument('--claude-home', type=Path, help='为 Desktop Code 指定保存实际 JSONL 的 Claude Code 数据目录')
         transfer.add_argument('--project', type=Path, help='目标项目目录，按会话 ID 读取时默认沿用来源项目')

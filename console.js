@@ -41,13 +41,16 @@ function preview() {
   const route=state.routes.find(r=>r.source===a&&r.target===b)
   const allowed=route&&route.relation!=='unverified'
   const fileOnly=!!route?.source_file_condition
-  $('addressMode').textContent=fileOnly?'按导出文件':a==='aider'?'按历史文件':'按会话 ID'
-  $('sessionLabel').textContent=fileOnly?'项目内的导出文件':a==='grok-app'?'Grok App 侧栏会话 ID':'原会话 ID'
-  tf.session.placeholder=fileOnly?'例如 exports/demo.chat.json':a==='grok-app'?'填写桌面会话 ID，和 CLI 的 ID 不同':'粘贴原生会话 ID 或 Aider 文件标识'
+  const takeout=a==='gemini-app'
+  $('addressMode').textContent=takeout?'从 Takeout 筛选':fileOnly?'按导出文件':a==='aider'?'按历史文件':'按会话 ID'
+  $('sessionLabel').textContent=takeout?'Gemini 聊天 ID':fileOnly?'项目内的导出文件':a==='grok-app'?'Grok App 侧栏会话 ID':'原会话 ID'
+  tf.session.placeholder=takeout?'填写聊天链接中最后一段 ID':fileOnly?'例如 exports/demo.chat.json':a==='grok-app'?'填写桌面会话 ID，和 CLI 的 ID 不同':'粘贴原生会话 ID 或 Aider 文件标识'
   $('ability').className='route-info'+(allowed?'':' notice')
   $('ability').textContent=!allowed?'此方向尚未接入。可在能力矩阵中查看已有接口。':
     relation[route.relation]+' · '+(!route.return_mode?'只读迁出，无法自动写回原会话':route.return_mode==='append'?'可回原会话，保留原件并追加增量':'回迁增量进入原会话输入队列')
-  if(b==='void'&&!state.voidProfile)
+  if(takeout&&!state.geminiTakeout)
+    $('ability').textContent='启动中控台时用 --gemini-takeout 指定本机的 MyActivity.json 文件。'
+  else if(b==='void'&&!state.voidProfile)
     $('ability').textContent='写入 Void 需要独立配置。启动中控台时用 --void-home 指定该目录。'
   else if(b==='zcode'&&!state.zcodeProfile)
     $('ability').textContent='写入 ZCode 需要独立配置。启动中控台时用 --zcode-home 指定该目录。'
@@ -56,7 +59,8 @@ function preview() {
       state.zcodeProfile&&[a,b].includes('zcode')&&'ZCode'].filter(Boolean)
     if(offline.length)$('ability').textContent+='。请先关闭使用独立配置的 '+offline.join(' 和 ')+' 窗口。'
     if(b==='zcode')$('ability').textContent+='指定模型后使用 high 推理级别，留空可稍后在客户端选模型。'
-    if(fileOnly)$('ability').textContent+= (offline.length?'':'。')+'仅支持 VS Code Chat 格式，TRAE Agent 和 SOLO 的历史尚未验证。'
+    if(takeout)$('ability').textContent+=(offline.length?'':'。')+'只保存指定聊天的活动。导出记录可能遗漏或截短回复。'
+    else if(fileOnly)$('ability').textContent+= (offline.length?'':'。')+'仅支持 VS Code Chat 格式，TRAE Agent 和 SOLO 的历史尚未验证。'
   }
   const open=b.startsWith('opencode')
   $('modelLabel').hidden=!open&&!b.startsWith('codex')&&b!=='zcode'
@@ -80,7 +84,7 @@ function preview() {
 function renderMatrix() {
   const rows=state.routes.filter(r=>r.source===$('fromAgent').value)
   $('routes').innerHTML=tbl(['接收方','流转','回原会话','新建','续接','原位投递','后台通道'],rows.map(r=>[
-    r.target,r.source_file_condition&&r.relation!=='unverified'?'仅导出文件':relation[r.relation],r.return_mode==='append'?'追加':r.return_mode?'排队':'—',r.new?'支持':'—',
+    r.target,r.source_file_condition&&r.relation!=='unverified'?(r.source==='gemini-app'?'Takeout 及聊天 ID':'仅导出文件'):relation[r.relation],r.return_mode==='append'?'追加':r.return_mode?'排队':'—',r.new?'支持':'—',
     r.native_resume_by_id?'按 ID':r.resume?'按文件':'—',r.live?'需绑定':'—',
     r.resume_model_condition==='opencode-go-only'?'Aider · 仅 Go':
     r.target==='zcode'?'ZCode · 独立配置与指定模型':r.transport]))

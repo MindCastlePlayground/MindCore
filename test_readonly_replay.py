@@ -10,7 +10,7 @@ from live_acceptance import cli, emit, turn
 from session_flow import SessionFlow
 
 
-SOURCES = ("grok-ide", "grok-agents", "grok-app", "zcode", "trae-ide")
+SOURCES = ("grok-ide", "grok-agents", "grok-app", "zcode", "trae-ide", "gemini-app")
 
 
 def prepare(source, root, project, question):
@@ -36,6 +36,11 @@ def prepare(source, root, project, question):
         path = root / "sample.chat.json"
         path.write_bytes(build_trae_export(question=question))
         return project, path, ["--source-file", path]
+    elif source == "gemini-app":
+        from test_gemini_takeout import build_takeout_export
+        path = root / "MyActivity.json"
+        path.write_bytes(build_takeout_export(question=question))
+        return project, path, ["--source-file", path, "--takeout-chat", "mc123"]
     else:
         raise ValueError("unknown fixture")
     return project, path, ["--source-home", home, "--session", session]
@@ -55,6 +60,9 @@ def replay(source, root, args):
     receipt = json.loads((migration / "target.json").read_bytes())
     snapshot = SessionFlow.verify(migration / "source/session.json")
     assert "returnPoint" not in receipt and snapshot["records"][0]["text"] == question
+    if source == "gemini-app":
+        assert all(b"UNRELATED_CHAT" not in item.read_bytes()
+                   for item in migration.rglob("*") if item.is_file())
     assert path.read_bytes() == baseline
     _, answer = turn(args, project, home, "Return only the exact verification code from our earlier conversation. "
                      "Do not use tools.", receipt["sessionId"])

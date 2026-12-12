@@ -73,6 +73,24 @@ def test_no_implicit_billing_or_truncation(tmp_path):
         assert not (tmp_path / 'target.json').exists()
 
 
+@pytest.mark.parametrize("mode", ["before", "after"])
+def test_takeout_is_filtered_before_staging_or_billing(tmp_path, mode):
+    from test_gemini_takeout import build_takeout_export
+    source = tmp_path / "MyActivity.json"
+    source.write_bytes(build_takeout_export())
+    runs, target = tmp_path / "runs", tmp_path / "claude"
+    with patch("go_provider.complete", return_value={"text": "Selected summary"}) as model:
+        cli("transfer", "--from", "gemini-app", "--source-file", source, "--takeout-chat", "mc123",
+            "--to", "claude-code", "--project", tmp_path, "--target-home", target, "--backup-dir", runs,
+            "--compact", mode, "--compact-provider", "opencode-go", "--compact-model", "kimi-k3",
+            "--keep-recent", "0")
+    prompt = model.call_args.args[0]
+    assert "Synthetic prompt" in prompt and "Second answer" in prompt
+    assert "UNRELATED_CHAT" not in prompt and "hidden script" not in prompt
+    assert not any(b"UNRELATED_CHAT" in p.read_bytes() for p in runs.rglob("*") if p.is_file())
+    assert source.read_bytes() == build_takeout_export()
+
+
 def test_zcode_oversize_does_not_create_target_or_bill(tmp_path, capsys):
     home, target = tmp_path / 'source', tmp_path / 'profile' / '.zcode'
     sid, _ = ClaudeSession.import_rows(home, tmp_path, [SessionFlow.row('u', 'user', 'long' * 4000)],

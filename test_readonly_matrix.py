@@ -46,6 +46,10 @@ class ReadonlyMatrixTests(unittest.TestCase):
         from trae_history import TraeHistory
         self.verify_all("trae-ide", TraeHistory)
 
+    def test_gemini_takeout_to_every_target(self):
+        from gemini_takeout import GeminiTakeout
+        self.verify_all("gemini-app", GeminiTakeout)
+
     def verify_all(self, provider, adapter):
         if not all(shutil.which(name) for name in ("codex", "zstd")):
             self.skipTest("the native read-only matrix requires Codex and Zstandard")
@@ -69,6 +73,11 @@ class ReadonlyMatrixTests(unittest.TestCase):
                 home, database = root, project / "sample.chat.json"
                 database.write_bytes(build_trae_export())
                 session = adapter.parse(database.read_bytes())[0]
+            elif provider == "gemini-app":
+                from test_gemini_takeout import build_takeout_export
+                home, database, chat = root, root / "MyActivity.json", "mc123"
+                session = "gemini-takeout:" + chat
+                database.write_bytes(build_takeout_export(question="Synthetic question"))
             elif provider == "zcode":
                 from test_zcode_history import build_fixture
                 home, session = root / ".zcode", "synthetic-session"
@@ -85,6 +94,9 @@ class ReadonlyMatrixTests(unittest.TestCase):
             def read():
                 if provider == "trae-ide":
                     return database.read_bytes(), None, None
+                if provider == "gemini-app":
+                    selected = adapter.select(database.read_bytes(), chat)
+                    return selected, None, None
                 return adapter.source(home, session)
             source_raw, source_project, source_title = read()
             kind = SessionFlow.FORMATS[provider]
@@ -97,6 +109,9 @@ class ReadonlyMatrixTests(unittest.TestCase):
                     ("message", "user", "synthetic question"), ("message", "assistant", "synthetic answer")])
             elif provider == "trae-ide":
                 self.assertEqual([row["role"] for row in expected], ["user", "assistant"] * 2)
+            elif provider == "gemini-app":
+                self.assertEqual(canonical(expected)[0], ("message", "user", "Synthetic question"))
+                self.assertNotIn(b"UNRELATED_CHAT", source_raw)
             elif provider in ("zcode", "grok-app"):
                 self.assertEqual(source_title, "Fixture title" if provider == "zcode" else "Fixture app")
                 if provider == "zcode":
@@ -128,6 +143,8 @@ class ReadonlyMatrixTests(unittest.TestCase):
                     for directory in (target_home, codex_home, operations):
                         directory.mkdir(parents=True, exist_ok=True)
                     address = (["--source-file", str(database)] if provider == "trae-ide"
+                               else ["--source-file", str(database), "--takeout-chat", chat]
+                               if provider == "gemini-app"
                                else ["--session", session, "--source-home", str(home)])
                     args = ["--from", provider, *address, "--project", str(project),
                             "--to", target, "--target-home", str(target_home),
@@ -150,6 +167,11 @@ class ReadonlyMatrixTests(unittest.TestCase):
                     else:
                         self.assertNotIn("returnPoint", receipt)
                     self.assertEqual(verify_source_archive(receipt_path, provider, session), source_raw)
+                    if provider == "gemini-app":
+                        self.assertTrue(all(
+                            b"UNRELATED_CHAT" not in item.read_bytes()
+                            for item in receipt_path.parent.rglob("*") if item.is_file()
+                        ))
                     raw, hint = target_raw(target, receipt, target_home, project, cli, 60)
                     target_id, target_records, target_opaque, target_invalid = SessionFlow.parse(
                         SessionFlow.FORMATS[target], raw, hint)

@@ -85,6 +85,27 @@ def test_chat_export_is_scoped_to_project(tmp_path):
                 view.command('transfer', dict(data, session=invalid))
 
 
+def test_takeout_requires_bound_file_and_only_accepts_chat_id(tmp_path):
+    jobs = Jobs(tmp_path / 'jobs.db')
+    project = tmp_path / 'project'
+    project.mkdir()
+    path = tmp_path / 'MyActivity.json'
+    path.write_text('[]')
+    data = dict(source='gemini-app', target='dsh', compact='none', session='mc123')
+    with patch('agent_matrix.inventory', return_value={'gemini-app': {}, 'dsh': {}}):
+        unbound = Console(jobs, project, tmp_path / 'backup')
+        with pytest.raises(ValueError):
+            unbound.command('transfer', data)
+        view = Console(jobs, project, tmp_path / 'backup', gemini_takeout=path)
+        cmd = view.command('transfer', dict(data, **{'source-file': 'other.json'}))[0]
+        assert cmd[cmd.index('--source-file') + 1] == str(path.resolve())
+        assert '--takeout-chat=mc123' in cmd and 'other.json' not in cmd
+        assert path.name not in str(view.state())
+        for bad in ('', '../archive.json', 'https://gemini.google.com/app/mc123'):
+            with pytest.raises(ValueError, match='聊天链接'):
+                view.command('transfer', dict(data, session=bad))
+
+
 def test_tasks_are_linked_and_concurrency_is_bounded(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     monkeypatch.delenv('MINDCORE_MAX_JOBS', raising=False)

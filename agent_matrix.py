@@ -15,7 +15,8 @@ CLIENTS = (
 )
 
 
-FILE_ONLY = {'trae-ide': 'vscode-chat-export.chat.json'}
+FILE_ONLY = {'trae-ide': 'vscode-chat-export.chat.json',
+             'gemini-app': 'takeout-myactivity.json-and-chat-id'}
 READ_ONLY = {'grok-ide': 'cursor-composer-id-in-state.vscdb',
              'grok-app': 'grok-app-sidebar-id', 'grok-agents': 'agent-host-session-id',
              **dict.fromkeys(FILE_ONLY)}
@@ -117,7 +118,7 @@ def render(rows):
     for row in rows:
         relation = relation_labels[row['relation']]
         if row.get('source_file_condition') and row['relation'] != 'unverified':
-            relation = '仅导出文件'
+            relation = '导出文件及聊天 ID' if row['source'] == 'gemini-app' else '仅导出文件'
         data.append((row['source'], row['target'], relation,
                      {'opencode:queue': '排队', 'append': '追加', None: '—'}[row['return_mode']],
                      '是' if row['new'] else '否',
