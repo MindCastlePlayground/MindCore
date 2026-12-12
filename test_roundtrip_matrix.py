@@ -18,6 +18,7 @@ from test_transfer_matrix import (
     ARTIFACT_ROOT, OPEN_CODE_MODEL, ROOT, STORAGE, canonical, fixture_rows, safe_env,
     run_cli, seed_codex, seed_sources, source_options, target_raw,
 )
+from test_zcode_store_fixture import init_zcode_home
 
 
 CANONICAL = tuple(STORAGE_ALIAS.values())
@@ -45,6 +46,10 @@ def receipt(directory, topic):
 
 
 def original(alias, home, session, project, cli, timeout):
+    if alias == "zcode":
+        from zcode_history import ZCodeHistory
+        raw, _, _ = ZCodeHistory.source(home, session)
+        return raw, None
     if alias == "codex":
         path, _, _ = PortableMigration.codex_source(home, session, timeout)
         return path.read_bytes(), None
@@ -154,6 +159,8 @@ def run_case(a, b, item, root, home, session, project, cli, rows, timeout):
         return original(a, home, session, project, cli, timeout)
 
     target_home = root / "target"
+    if b == "zcode":
+        init_zcode_home(target_home)
     command = [sys.executable, str(ROOT / "mindcore.py"), "transfer",
                *source_options(a, home, session, project, cli), "--to", b,
                "--target-home", str(target_home), "--codex-home", str(root / "codex"),

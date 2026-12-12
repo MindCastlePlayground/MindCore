@@ -49,22 +49,28 @@ function preview() {
     relation[route.relation]+' · '+(!route.return_mode?'只读迁出，无法自动写回原会话':route.return_mode==='append'?'可回原会话，保留原件并追加增量':'回迁增量进入原会话输入队列')
   if(b==='void'&&!state.voidProfile)
     $('ability').textContent='写入 Void 需要独立配置。启动中控台时用 --void-home 指定该目录。'
-  else if(allowed&&(a==='void'||b==='void')&&state.voidProfile)
-    $('ability').textContent+='。请先关闭使用该独立配置的 Void 窗口。'
-  if(allowed&&fileOnly)
-    $('ability').textContent+='。仅支持 VS Code Chat 格式，TRAE Agent 和 SOLO 的历史尚未验证。'
+  else if(b==='zcode'&&!state.zcodeProfile)
+    $('ability').textContent='写入 ZCode 需要独立配置。启动中控台时用 --zcode-home 指定该目录。'
+  else if(allowed){
+    const offline=[state.voidProfile&&[a,b].includes('void')&&'Void',
+      state.zcodeProfile&&[a,b].includes('zcode')&&'ZCode'].filter(Boolean)
+    if(offline.length)$('ability').textContent+='。请先关闭使用独立配置的 '+offline.join(' 和 ')+' 窗口。'
+    if(b==='zcode')$('ability').textContent+='指定模型后使用 high 推理级别，留空可稍后在客户端选模型。'
+    if(fileOnly)$('ability').textContent+= (offline.length?'':'。')+'仅支持 VS Code Chat 格式，TRAE Agent 和 SOLO 的历史尚未验证。'
+  }
   const open=b.startsWith('opencode')
-  $('modelLabel').hidden=!open&&!b.startsWith('codex')
+  $('modelLabel').hidden=!open&&!b.startsWith('codex')&&b!=='zcode'
   tf.model.required=open
   tf.model.disabled=$('modelLabel').hidden
-  tf.model.placeholder=open?'填写 provider/model':'可留空，使用默认服务'
+  tf.model.placeholder=open?'填写 provider/model':b==='zcode'?'可选，填写 provider/model':'可留空，使用默认服务'
   const go=tf['compact-provider'].value==='opencode-go'
   $('billing').hidden=m==='none'
   tf['compact-provider'].disabled=tf['compact-model'].disabled=m==='none'
-  tf['compact-model'].required=m!=='none'&&go
-  tf['compact-model'].placeholder=go?'填写 Go 模型 ID':'沿用原生默认'
   const payer=m==='before'?a:b
-  const missing=m!=='none'&&allowed&&!route['compact_'+m].includes(tf['compact-provider'].value)
+  tf['compact-model'].required=m!=='none'&&(go||payer==='zcode')
+  tf['compact-model'].placeholder=go?'填写 Go 模型 ID':payer==='zcode'?'配置中的 provider/model':'沿用原生默认'
+  const missing=m!=='none'&&allowed&&(!route['compact_'+m].includes(tf['compact-provider'].value)
+    ||(!go&&payer==='zcode'&&!state.zcodeProfile))
   $('budgetHint').textContent=m==='none'?'不调用摘要模型。超过下方窗口预算时停止写入。':
     (m==='before'?'先在来源端生成摘要。':'接收后先暂存，再分块摘要。完整历史不会塞进新会话。')+
     (missing?'此端暂无原生压缩接口，请另选推理渠道。':go?'正文将发给 OpenCode Go，消耗 Go 额度。':'使用 '+payer+' 的原生账号计费。')
@@ -76,7 +82,8 @@ function renderMatrix() {
   $('routes').innerHTML=tbl(['接收方','流转','回原会话','新建','续接','原位投递','后台通道'],rows.map(r=>[
     r.target,r.source_file_condition&&r.relation!=='unverified'?'仅导出文件':relation[r.relation],r.return_mode==='append'?'追加':r.return_mode?'排队':'—',r.new?'支持':'—',
     r.native_resume_by_id?'按 ID':r.resume?'按文件':'—',r.live?'需绑定':'—',
-    r.resume_model_condition==='opencode-go-only'?'Aider · 仅 Go':r.transport]))
+    r.resume_model_condition==='opencode-go-only'?'Aider · 仅 Go':
+    r.target==='zcode'?'ZCode · 独立配置与指定模型':r.transport]))
 }
 function renderJobs() {
   const tasks=state.jobs, filter=$('filter').value.trim().toLowerCase()

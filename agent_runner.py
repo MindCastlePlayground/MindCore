@@ -28,6 +28,7 @@ class Runner:
                 '-c', 'model_providers.mindcore_go.wire_api="responses"',
                 '-c', 'model_providers.mindcore_go.env_key="OPENCODE_GO_API_KEY"']
     DEFAULTS = {
+        'zcode': {'transport': 'zcode', 'command': 'zcode.cjs'},
         'grok-app': {'transport': 'grok-app', 'command': 'session-api.json'},
         'aider': {'transport': 'aider', 'command': 'aider'},
         'agy': {'transport': 'acp', 'command': 'agy', 'args': ['acp', '--sandbox']},
@@ -80,6 +81,9 @@ class Runner:
 
     @classmethod
     def profile(cls, name, profile):
+        if name == 'zcode' and profile['transport'] == 'zcode':
+            from zcode_runner import profile as zcode_profile
+            return zcode_profile(profile)
         if name == 'grok-app' and profile['transport'] == 'grok-app':
             return dict(profile)
         command = profile['command']
@@ -141,6 +145,9 @@ class Runner:
         transport = profile['transport']
         if transport == 'live':
             return cls.run_live(job, store)
+        if transport == 'zcode':
+            from zcode_runner import run
+            return run(job, store)
         if transport == 'grok-app':
             from grok_app_runner import run
             return run(job, store)

@@ -74,7 +74,7 @@ OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的�
 ## 当前限制
 
 - **签名和加密思考随原会话保留。** Codex 和 Claude Code 回迁时保留源会话的原始加密或签名条目，并追加可迁移的正文和压缩信息。目标 Agent 无法复用其他提供方的签名，回迁时也无法从明文重建相应的加密内容。原生记录中已有的工具、图片引用等条目保存在原始归档内。独立附件、文件检查点、分支及目标新增非文本数据的完整往返未覆盖。每个方向的完整验收条件见[无损迁移与往返测试设计](LOSSLESS-ACCEPTANCE.md)。
-- **回迁原会话。** Claude Code、Claude Desktop Code、Codex、DSH v4、Kimi Code、Antigravity CLI / Desktop、Grok Build CLI、Void 独立配置和 Gemini CLI JSONL 支持将新增正文及压缩记录写回原 ID。Aider 按原历史文件回迁。OpenCode 2.x 将回迁内容放入原会话的持久输入队列。
+- **回迁原会话。** Claude Code、Claude Desktop Code、Codex、DSH v4、Kimi Code、Antigravity CLI / Desktop、Grok Build CLI、Void 与 ZCode 的独立配置和 Gemini CLI JSONL 支持将新增正文及压缩记录写回原 ID。Aider 按原历史文件回迁。OpenCode 2.x 将回迁内容放入原会话的持久输入队列。
 - **实测范围。** Antigravity CLI 和 Grok Build CLI 已从迁入的长会话分别完成真实续聊，续聊前后的历史均可再迁入 Codex。隔离环境还验证了五种运行时的 MCP 断连后续接回传，以及 Codex 加密思考、加密压缩及 Claude 签名思考的原 ID 往返。OpenCode Desktop 2.3.0 已在界面中打开迁入会话并续聊，2.4.1 的自带运行时已用旧 ID 打开、续聊并迁出。Kimi 2.3.1 经 Go 完成真实续聊，桌面界面仍须分别验收。OpenCode 2.4.2 的 CLI 已在真实续聊中消费回迁队列。详情见[本机验收与缺口](ACCEPTANCE.md#local-20261213)。
 
 完整无损往返仍受各客户端原生格式限制。当前交付位于 MindCastlePlayground 的私有仓库。
@@ -134,7 +134,7 @@ python mindcore.py transfer --from opencode --source-file $exportJson --to codex
 | Grok Build IDE | `grok-ide`，Cursor 的 composer ID 或备份 ZIP | 只读迁出 |
 | Grok Build Agents Window | `grok-agents`，`~/.grok/agent-host-daemon/sessions` 下的会话 ID 或备份 ZIP | 按原生消息引用顺序迁出，未解码的归档停止迁移 |
 | Grok App | `grok-app`，侧栏 ID 或单会话快照。`--source-home` 指含 `sessions_index.json` 的目录 | 只读迁出。CLI 的 `agentSessionId` 只随快照保留 |
-| ZCode | `zcode`，按原生 ID 读取 `~/.zcode/cli/db/db.sqlite`，或指定单会话快照 | 只读迁出，不将整个数据库交给接收端 |
+| ZCode | `zcode`，按原生 ID 读取 `~/.zcode/cli/db/db.sqlite`，或指定单会话快照 | 日常配置只读。独立配置支持接收、按原 ID 追加及投影到新 ID |
 | TRAE IDE | `trae-ide`，仅限 `--source-file` 提供的 VS Code Chat 格式 `*.chat.json` | 以文件内容摘要定位，只读迁出。TRAE Agent / SOLO 专有历史另计 |
 | Grok Build CLI | 会话 UUID、`updates.jsonl`、`events.jsonl` 或 MindCore 备份的 `native.zip` | `grok`，用 `grok --resume <ID>` 打开 |
 | Gemini CLI | 会话 UUID、旧版 JSON 或新版 JSONL | `gemini-cli`，使用支持 JSONL 的版本，在项目目录用 `gemini --resume <ID>` 打开 |
@@ -144,6 +144,16 @@ python mindcore.py transfer --from claude-desktop --session $localSessionId --to
 ```
 
 Void 的配置目录要和实际启动的 `--user-data-dir` 一致。迁入前关闭使用该目录的窗口，迁出时加 `--source-home` 才能回到原线程。中控台通过 `console --void-home <目录>` 启用该配置。默认目录、锁文件或未完成的数据库日志会阻止写入。只读来源在中控台没有回迁按钮。TRAE 的导出文件须位于当前项目内，填写相对路径。
+
+**ZCode 需要独立配置。** 关闭占用该配置的窗口，使用 `--target-home` 指向独立用户目录下的 `.zcode`。空库由安装包自带的 `app-server` 初始化，需要 Node.js。Windows 上自动查找安装位置，找不到时可设 `MINDCORE_ZCODE_ENTRYPOINT` 指向 `resources/glm/zcode.cjs`。只读迁出时无需指定目录。要回原 ID，迁出时用 `--source-home` 指定支持写入的独立库。中控台用 `console --zcode-home <目录>`。
+
+```powershell
+python mindcore.py transfer --from dsh --session $sid --to zcode --target-home $zcodeHome --project . --model $providerModel --backup-dir .mindcore\backups
+```
+
+`--model` 和新分支的 `--branch-model` 使用该配置已有的 `provider/model`，登记的推理级别是 `high`。留空只导入历史，续聊前需选模型。原始模型选择、工具记录和推理片段继续留在迁出快照，接收端只载入正文和可识别的助手摘要。桌面 3.14.5 自带运行时 0.16.9 已按 ID 恢复两种历史。启动桌面时服务端要求至少 3.15.1，侧栏显示仍待验证。
+
+后台委派用 `MINDCORE_ZCODE_HOME` 或服务配置 `agents.zcode.home` 指定独立的 `.zcode`，以 `plan` 模式执行。新任务显式填写匹配该配置默认值的 `provider/model`。续接时指定同项目与原模型，按任务 ID 续接可沿用上次模型。原生压缩需在对应端指定独立目录及 `--compact-model provider/model`。使用 Go 压缩时单独指定 `--compact-provider opencode-go` 和 Go 模型名。ZCode 的 Go 续聊回环仅用于合成验收。参见 [ZCode 运行隔离](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/13-automation.md)和[配置说明](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/03-config.md)。
 
 **Void 续聊前检查模型窗口。** 本机版本对未识别的自定义模型默认使用 4096 的上下文窗口，同时预留 4096 给输出。即使窗口里能看到整段摘要，模型实际收到的历史也可能被截断。在 Void 的模型列表中打开对应模型的 Advanced Settings，按模型能力设置 `contextWindow` 和 `reservedOutputTokenSpace`。MindCore 的 `--context-window` 只约束迁入材料，不会改动客户端设置。若迁入内容只有摘要，Void 历史菜单会显示 `""`。第一次提问后，菜单显示真实问题。
 
@@ -196,7 +206,7 @@ python mindcore.py transfer --from dsh --session $dshId --to codex --compact aft
 
 ## 把续聊内容迁回原会话
 
-从 Claude Code、Claude Desktop 的 Code 会话、Codex、OpenCode 2.x、DSH v4、Kimi Code、Antigravity CLI / Desktop、Grok Build CLI、Void 独立配置、Aider 或 Gemini CLI JSONL 迁出后，记下 `transfer` 输出的“本次操作记录”目录。关闭原会话和目标会话后，用该目录把新增正文和压缩段回迁到原会话。
+从 Claude Code、Claude Desktop 的 Code 会话、Codex、OpenCode 2.x、DSH v4、Kimi Code、Antigravity CLI / Desktop、Grok Build CLI、Void 与 ZCode 的独立配置、Aider 或 Gemini CLI JSONL 迁出后，记下 `transfer` 输出的“本次操作记录”目录。关闭原会话和目标会话后，用该目录把新增正文和压缩段回迁到原会话。
 
 ```powershell
 python mindcore.py return --migration $transferDir --backup-dir .mindcore\backups

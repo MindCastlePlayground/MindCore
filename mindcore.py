@@ -26,6 +26,7 @@ from kimi_session import KimiSession
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
 from void_history import VoidHistory
+from zcode_history import ZCodeHistory
 
 
 class RpcError(RuntimeError):
@@ -461,7 +462,7 @@ class PortableMigration:
     TARGETS = (*CLIENTS, *PROFILE_TARGETS)
     SOURCES = (*TARGETS, *READ_ONLY)
     RETURN_ADAPTERS = {'dsh': DshSession, 'kimi': KimiSession, 'agy': AgySession, 'grok': GrokSession,
-                       'gemini': GeminiSession, 'aider': AiderSession, 'void': VoidHistory}
+                       'gemini': GeminiSession, 'aider': AiderSession, 'void': VoidHistory, 'zcode': ZCodeHistory}
     FILE_ADAPTERS = RETURN_ADAPTERS
     SESSION_HOMES = {'aider': ('MINDCORE_AIDER_HOME', '.mindcore/aider'),
                      'dsh': ('DSH_HOME', '.dsh'), 'kimi': ('KIMI_CODE_HOME', '.kimi-code'),
@@ -469,6 +470,8 @@ class PortableMigration:
 
     @classmethod
     def session_home(cls, kind, override):
+        if kind == 'zcode':
+            return ZCodeHistory.writable_home(override)
         if kind == 'void':
             if not override:
                 raise ValueError('写入 Void 需要用 --target-home 指定已关闭的独立配置目录')
@@ -509,7 +512,6 @@ class PortableMigration:
         if provider == 'void':
             return VoidHistory.source(home or Path(os.environ['APPDATA']) / 'Void', session)
         if provider == 'zcode':
-            from zcode_history import ZCodeHistory
             return ZCodeHistory.source(home or Path.home() / '.zcode', session)
         if provider == 'grok-app':
             from grok_app import GrokAppHistory
@@ -578,6 +580,9 @@ class PortableMigration:
 
     @classmethod
     def send(cls, args):
+        if args.target == 'zcode':
+            cls.session_home('zcode', args.target_home)
+            ZCodeHistory.selection(args.model)
         if args.target == 'void':
             cls.session_home('void', args.target_home)
         opencode_modes = ('opencode', 'opencode-desktop')
@@ -618,6 +623,9 @@ class PortableMigration:
                 identity_parts.append(cls.history_digest(rows))
         if args.target in opencode_modes and not args.model:
             raise ValueError('OpenCode 目标需要 --model provider/model')
+        if args.target == 'zcode' and getattr(args, 'compact', 'none') != 'none':
+            # Check the native schema before starting a billable summary.
+            ZCodeHistory.prepare(args.target_home, args.model)
         rows, compaction = Compaction.project(args, data, run)
         if compaction:
             identity_parts.extend([compaction['mode'], cls.history_digest(rows)])
@@ -646,6 +654,8 @@ class PortableMigration:
             desktop = args.target == 'agy-desktop'
             home = cls.session_home('agy-desktop' if desktop else kind, args.target_home)
             options = {'desktop': True} if desktop else {}
+            if kind == 'zcode':
+                options['model'] = args.model
             session, path = cls.FILE_ADAPTERS[kind].import_rows(home, project, rows, identity, title, **options)
             result = {'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows)}
             print(f'{args.target} 会话 {session}，{len(rows)} 项正文及压缩记录')
@@ -660,6 +670,9 @@ class PortableMigration:
                 print(f'Claude Code 会话 {session}，{len(rows)} 项正文及压缩记录')
         receipt = {**result, 'provider': args.target, 'projectMapping': mapping,
                    'sourceProvider': args.provider, 'sourceSessionId': data['native_session_id']}
+        if args.target == 'zcode':
+            receipt['zcodeModelSelection'] = ZCodeHistory.selection(args.model)
+            print('ZCode 模型已登记，推理级别 high' if args.model else '在 ZCode 中选择模型后才能续聊')
         if args.target == 'void':
             print('自定义模型请在 Void 高级设置中核实上下文窗口和输出预留，以免历史被截断')
             if not any(row['kind'] == 'message' and row.get('role') == 'user' for row in rows):
@@ -710,8 +723,8 @@ class PortableMigration:
         kind = SessionFlow.FORMATS[provider]
         session = receipt.get('sessionId') or receipt['threadId']
         home = Path(locator['targetHome']) if locator.get('targetHome') else None
-        if kind == 'void':
-            raw, _, _ = VoidHistory.source(home, session)
+        if kind in ('void', 'zcode'):
+            raw, _, _ = cls.RETURN_ADAPTERS[kind].source(home, session)
             hint = session
         elif kind == 'opencode' and not initial:
             executable = opencode_cli or (Path(locator['opencodeCli']) if locator.get('opencodeCli') else None)
@@ -738,6 +751,8 @@ class PortableMigration:
             return
         if kind == 'void' and (args.source_file or not args.source_home or VoidHistory.is_default(args.source_home)):
             return
+        if kind == 'zcode' and (args.source_file or not ZCodeHistory.supports_return(args.source_home)):
+            return
         projected = data['records'] if projected is None else projected
         locator = {'project': str(project), 'rowCount': len(projected),
                    'originalSha256': data['raw_sha256']}
@@ -763,7 +778,11 @@ class PortableMigration:
             if (not args.source_file or desktop_index
                     or source.resolve().parent.parent == claude_home / 'projects'):
                 locator['originalFile'] = str(source.resolve())
-        if kind == 'void':
+        if kind == 'zcode':
+            source_home = args.source_home.resolve()
+            locator['originalZcodeHome'] = str(source_home)
+            locator['originalFile'] = str(source_home / 'cli' / 'db' / 'db.sqlite')
+        elif kind == 'void':
             source_home = args.source_home.resolve()
             locator['originalVoidHome'] = str(source_home)
             locator['originalFile'] = str(source_home / 'User' / 'globalStorage' / 'state.vscdb')
@@ -824,7 +843,7 @@ class PortableMigration:
         source = SessionFlow.verify(args.original)
         provider = SessionFlow.FORMATS[source['provider']]
         if provider not in ('codex', 'claude', 'opencode') and provider not in cls.RETURN_ADAPTERS:
-            raise ValueError('回迁原会话支持 Codex、Claude Code、OpenCode 2.x、DSH v4、Kimi Code、Antigravity、Grok CLI、Aider、Void 和 Gemini CLI JSONL')
+            raise ValueError('回迁原会话支持 Codex、Claude Code、OpenCode 2.x、DSH v4、Kimi Code、Antigravity、Grok CLI、Aider、Void、ZCode 和 Gemini CLI JSONL')
         if source['invalid_lines']:
             raise ValueError('来源存在无法解析的记录，请检查快照')
         if args.migration:
@@ -1108,6 +1127,7 @@ class Cli:
         console.add_argument('--backup-dir', type=Path, default=Path('.mindcore/migrations'))
         console.add_argument('--port', type=int, default=8767)
         console.add_argument('--void-home', type=Path, help='启用 Void 写入，指定关闭窗口后的独立用户数据目录')
+        console.add_argument('--zcode-home', type=Path, help='启用 ZCode 写入，指定关闭窗口后的独立 .zcode 目录')
         capabilities.add_argument('--json', action='store_true')
         bridge = BridgeCLI(commands.add_parser('bridge', help='绑定桌面会话、诊断、问答和双端协作'))
         TaskCLI.register(commands)
@@ -1134,13 +1154,13 @@ class Cli:
         transfer.add_argument('--root', type=Path, action='append', help='附加源项目目录，可重复。仅记录，不授予访问权限')
         transfer.add_argument('--title', help='目标会话标题')
         transfer.add_argument('--target-home', type=Path, help='目标 Agent 的本地数据目录，可用于隔离试迁移')
-        transfer.add_argument('--model', help='OpenCode 的 provider/model 或 Kimi 的模型别名')
+        transfer.add_argument('--model', help='OpenCode 或 ZCode 的 provider/model（ZCode 推理级别 high），或 Kimi 模型别名')
         transfer.add_argument('--opencode-cli', type=Path, help='OpenCode 原生可执行文件路径')
         merge = commands.add_parser('return', help='把目标会话的增量写回原会话')
         merge.add_argument('--destination', choices=('original', 'new'), default='original')
         merge.add_argument('--branch-home', type=Path, help='新分支的数据目录，默认沿用原端')
         merge.add_argument('--project', type=Path, help='新分支的项目目录')
-        merge.add_argument('--branch-model', help='OpenCode 新分支的 provider/model')
+        merge.add_argument('--branch-model', help='OpenCode 或 ZCode 新分支的 provider/model（ZCode 推理级别 high）')
         merge.add_argument('--allow-projection', action='store_true', help='允许新分支只继承正文和压缩段')
         return_source = merge.add_mutually_exclusive_group(required=True)
         return_source.add_argument('--migration', type=Path, help='transfer 输出的本次操作记录目录')

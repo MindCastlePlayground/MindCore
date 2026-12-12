@@ -34,6 +34,7 @@ from mindcore import Codex, PortableMigration
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
 from void_history import VoidHistory
+from test_zcode_store_fixture import init_zcode_home
 
 
 ROOT = Path(__file__).resolve().parent
@@ -41,13 +42,13 @@ ARTIFACT_ROOT = ROOT / ".mindcore" / "transfer-matrix"
 SOURCE_ALIASES = (
     "claude-code", "claude-desktop", "codex", "codex-desktop",
     "opencode", "opencode-desktop", "dsh", "dsh-desktop",
-    "kimi-code", "kimi-desktop", "agy", "agy-desktop", "grok", "gemini-cli", "aider", "void",
+    "kimi-code", "kimi-desktop", "agy", "agy-desktop", "grok", "gemini-cli", "aider", "void", "zcode",
 )
 TARGET_ALIASES = (
     "claude-code", "claude-desktop", "codex", "codex-desktop",
     "opencode", "opencode-desktop", "kimi-code", "kimi-desktop",
     "dsh", "dsh-desktop", "agy", "grok", "gemini-cli",
-    "agy-desktop", "aider", "void",
+    "agy-desktop", "aider", "void", "zcode",
 )
 STORAGE = {
     "claude-code": "claude", "claude-desktop": "claude",
@@ -56,7 +57,7 @@ STORAGE = {
     "dsh": "dsh", "dsh-desktop": "dsh",
     "kimi-code": "kimi", "kimi-desktop": "kimi",
     "agy": "agy", "agy-desktop": "agy-desktop", "grok": "grok", "gemini-cli": "gemini",
-    "aider": "aider", "void": "void",
+    "aider": "aider", "void": "void", "zcode": "zcode",
 }
 OPEN_CODE_MODEL = "local/fixture"
 TITLE = "MindCore offline transfer matrix"
@@ -169,6 +170,11 @@ def seed_sources(run_root, project, rows, opencode_cli):
     gemini_id, gemini_path = GeminiSession.import_rows(homes["gemini"], project, rows, "matrix-gemini-source", TITLE)
     aider_id, _ = AiderSession.import_rows(homes["aider"], project, rows, "matrix-aider-source", TITLE)
     void_id, _ = VoidHistory.import_rows(homes["void"], project, rows, "matrix-void-source", TITLE)
+    zcode_home = run_root / "source-homes" / "zcode"
+    init_zcode_home(zcode_home)
+    from zcode_history import ZCodeHistory
+    zcode_id, _ = ZCodeHistory.import_rows(zcode_home, project, rows, "matrix-zcode-source", TITLE)
+    homes["zcode"] = zcode_home
 
     ids = {"claude-code": claude_id, "claude-desktop": claude_id,
            "codex": codex_id, "codex-desktop": codex_id,
@@ -176,7 +182,7 @@ def seed_sources(run_root, project, rows, opencode_cli):
            "dsh": dsh_id, "dsh-desktop": dsh_id,
            "kimi-code": kimi_id, "kimi-desktop": kimi_id,
            "agy": agy_id, "agy-desktop": agy_desktop_id, "grok": grok_id,
-           "gemini-cli": gemini_id, "aider": aider_id, "void": void_id}
+           "gemini-cli": gemini_id, "aider": aider_id, "void": void_id, "zcode": zcode_id}
     source_archives = {}
     # Ensure each seeded physical source really projects to the expected rows.
     for alias in SOURCE_ALIASES:
@@ -211,6 +217,9 @@ def seed_sources(run_root, project, rows, opencode_cli):
             raw, native_hint = gemini_path.read_bytes(), None
         elif source_format == "void":
             raw, native_hint = VoidHistory.source(homes["void"], void_id)[0], void_id
+        elif source_format == "zcode":
+            raw, _, _ = ZCodeHistory.source(homes["zcode"], zcode_id)
+            native_hint = None
         else:
             path, _, _ = GrokSession.source(homes["grok"], grok_id)
             raw, native_hint = path.read_bytes(), None
@@ -248,6 +257,10 @@ def target_raw(target, receipt, target_home, project, opencode_cli, timeout):
     source_format = SessionFlow.FORMATS[provider]
     if source_format == "void":
         return VoidHistory.source(target_home, session)[0], session
+    if source_format == "zcode":
+        from zcode_history import ZCodeHistory
+        raw, _, _ = ZCodeHistory.source(target_home, session)
+        return raw, None
     if source_format == "codex":
         path, _, _ = PortableMigration.codex_source(target_home, session, timeout)
         return path.read_bytes(), None
@@ -309,6 +322,8 @@ def verify_case(case, run_root, homes, source_ids, source_archives, expected_row
     case_root = run_root / "cases" / case_id
     target_home = case_root / "target-home"
     target_home.mkdir(parents=True, exist_ok=True)
+    if target_alias == "zcode":
+        init_zcode_home(target_home)
     codex_home = case_root / "codex-home"
     backup = case_root / "operations"
     source_home = homes[source_key(source_alias)]

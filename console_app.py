@@ -37,10 +37,12 @@ def forecast(row, now):
 
 
 class Console:
-    def __init__(self, store, project, backups, void_home=None):
+    def __init__(self, store, project, backups, void_home=None, zcode_home=None):
         self.store = store
         from void_history import VoidHistory
         self.void_home = VoidHistory.writable_home(void_home) if void_home else None
+        from zcode_history import ZCodeHistory
+        self.zcode_home = ZCodeHistory.writable_home(zcode_home) if zcode_home else None
         self.project = project.resolve(strict=True)
         self.backups = backups.resolve()
         self.lock = threading.Lock()
@@ -51,6 +53,10 @@ class Console:
             if route['source'] == 'void' and not self.void_home:
                 route.update(return_mode=None, new_branch=None)
             if route['target'] == 'void' and not self.void_home:
+                route.update(relation='unverified', return_mode=None, new_branch=None)
+            if route['source'] == 'zcode' and not self.zcode_home:
+                route.update(return_mode=None, new_branch=None)
+            if route['target'] == 'zcode' and not self.zcode_home:
                 route.update(relation='unverified', return_mode=None, new_branch=None)
         self.clients = {r['source']: r['source_installation'] for r in self.routes}
         with store.connect() as db:
@@ -87,7 +93,8 @@ class Console:
             ops = [dict(t) for t in db.execute('SELECT * FROM operations ORDER BY created DESC')]
             pools = [forecast(json.loads(p[0]), time.time()) for p in db.execute('SELECT data FROM pools ORDER BY name')]
         return {'project': str(self.project), 'clients': self.clients, 'jobs': jobs, 'ops': ops, 'pools': pools,
-                'voidProfile': bool(self.void_home), 'records': self.transfers(), 'routes': [
+                'voidProfile': bool(self.void_home), 'zcodeProfile': bool(self.zcode_home),
+                'records': self.transfers(), 'routes': [
                     {k: r[k] for k in ('source','target','relation','return_mode','new','resume','live',
                                         'new_branch','transport','native_resume_by_id','resume_model_condition',
                                         'compact_before','compact_after','source_file_condition')}
@@ -129,6 +136,12 @@ class Console:
                 args.extend(['--source-home', str(self.void_home)])
             if target == 'void':
                 args.extend(['--target-home', str(self.void_home)])
+            if source == 'zcode' and self.zcode_home:
+                args.extend(['--source-home', str(self.zcode_home)])
+            if target == 'zcode':
+                from zcode_history import ZCodeHistory
+                ZCodeHistory.selection(data.get('model'))
+                args.extend(['--target-home', str(self.zcode_home)])
             options = ('model', 'context-window', 'compact-provider', 'compact-model', 'reserve-tokens', 'keep-recent')
         elif op == 'return':
             item = next((r for r in self.transfers() if r['name'] == data['name'] and r['canReturn']), None)
@@ -176,6 +189,9 @@ class Console:
                     if note.get('voidUntitled'):
                         outcome += '。在 Void 历史中打开 ""，首次提问后会显示问题标题'
                     outcome += '。自定义模型请核实 Void 的上下文窗口和输出预留，以免历史被截断'
+                if op == 'transfer' and target == 'zcode':
+                    outcome += ('。请在 ZCode 客户端选择模型后继续' if not data.get('model')
+                                else '。请确认默认 reasoningLevel=high')
                 if op == 'return' and receipt and target in ('opencode', 'opencode-desktop') and data['destination'] == 'original':
                     delivery = json.loads((self.backups / receipt / 'target.json').read_bytes())['delivery']
                     outcome = {'queued': '已入队，原会话下次发言时载入',
@@ -248,7 +264,8 @@ def handler(console):
 
 
 def serve(args):
-    view = Console(Jobs(args.state or DEFAULT_STATE), args.project, args.backup_dir, args.void_home)
+    view = Console(Jobs(args.state or DEFAULT_STATE), args.project, args.backup_dir,
+                   args.void_home, args.zcode_home)
     with ThreadingHTTPServer(('127.0.0.1', args.port), handler(view)) as server:
         print(f'http://127.0.0.1:{server.server_port}/', flush=True)
         try:

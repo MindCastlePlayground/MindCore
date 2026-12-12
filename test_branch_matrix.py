@@ -26,6 +26,7 @@ from test_transfer_matrix import (
     ARTIFACT_ROOT, OPEN_CODE_MODEL, ROOT, STORAGE, canonical, fixture_rows, run_cli,
     safe_env, seed_sources, source_options, target_raw,
 )
+from test_zcode_store_fixture import init_zcode_home
 
 
 BRANCH_ROOT = ROOT / ".mindcore" / "branch-matrix"
@@ -49,6 +50,10 @@ def one_receipt(directory: Path, pattern: str) -> tuple[Path, dict]:
 
 
 def source_bytes(alias, home, session, project, cli, timeout):
+    if alias == "zcode":
+        from zcode_history import ZCodeHistory
+        raw, _, _ = ZCodeHistory.source(home, session)
+        return raw, None
     if alias == "codex":
         path, _, _ = PortableMigration.codex_source(home, session, timeout)
         return path.read_bytes(), None
@@ -87,6 +92,8 @@ def execute_case(alias, run_root, homes, ids, source_archives, project, cli, row
     # Codex stores canonical rollout paths in its app-server index; the source
     # and branch therefore intentionally share the same isolated home.
     branch_home = home if alias == "codex" else case_root / "branch-home"
+    if alias == "zcode":
+        init_zcode_home(branch_home)
     target_home = case_root / "dsh-home"
     command = [sys.executable, str(ROOT / "mindcore.py"), "transfer",
                *source_options(alias, home, session, project, cli), "--to", TARGET,

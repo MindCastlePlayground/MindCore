@@ -209,7 +209,7 @@ Codex 主控会话
 | WorkBuddy Code（CodeBuddy）· CLI / [IDE](https://www.workbuddy.ai/docs/ide/) | 有扩展目录痕迹，未确认完整安装 | [IDE MCP](https://www.codebuddy.cn/docs/ide/User-guide/MCP) 发起，[CLI ACP](https://www.codebuddy.cn/docs/cli/acp) 或[非交互命令](https://www.codebuddy.cn/docs/cli/reference)执行 | 旧名称、国内外分发版和工作目录分别核对。勿把同名办公助手当作编程会话 |
 | Qoder · CLI / IDE | 未检出 | [原生 MCP](https://docs.qoder.com/user-guide/chat/model-context-protocol)，执行走 [ACP](https://docs.qoder.com/cli/acp) | [CLI 可导出和恢复](https://docs.qoder.com/cli/commands)，另验 IDE 能否打开对应 ID。核对 Qoder CN 与通义灵码旧记录 |
 | Qwen Code · CLI / [Desktop](https://qwenlm.github.io/qwen-code-docs/en/blog/quickstart/web-shell-and-desktop/) | 未检出 | 原生扩展或 MCP，优先验证自带 ACP，对比[实验性 SDK](https://github.com/QwenLM/qwen-code/blob/main/packages/sdk-typescript/README.md) | [桌面版本独立发布](https://github.com/QwenLM/qwen-code/releases)，核对内置引擎、项目索引和 CLI 的记录格式 |
-| ZCode · CLI / Desktop | ZCode 3.14.5，独立 CLI 未检出 | [桌面 MCP](https://zcode.z.ai/cn/docs/mcp-services)，[CLI](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/README.md) 按已发行版本核验服务模式与非交互调用 | 区分 ZCode 自身会话和它托管的其他 Agent。源码中可用的命令须与发行版对照 |
+| ZCode · CLI / Desktop | ZCode 3.14.5，内置运行时 0.16.9，独立 CLI 未检出 | [桌面 MCP](https://zcode.z.ai/cn/docs/mcp-services)，[CLI](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/README.md) 按已发行版本核验服务模式与非交互调用 | 区分 ZCode 自身会话和它托管的其他 Agent。源码中可用的命令须与发行版对照 |
 | MiniMax Code · CLI / Desktop | 未检出 | 按[官方项目](https://github.com/MiniMax-AI/minimax-code)采用 SDK 或 ACP，发起侧按版本用 MCP | [CLI 本地运行时](https://github.com/MiniMax-AI/minimax-code/blob/main/docs/architecture.md)不启动 DesktopService。两端是否能看到同一条历史仍须实测 |
 | Cline · CLI / Desktop | 未检出 | 原生扩展或 MCP，评估 [`@cline/sdk` 与 CLI](https://github.com/cline/cline/blob/main/docs/getting-started/installing-cline.mdx) | [任务历史](https://docs.cline.bot/core-workflows/task-management)按产品入口核对，桌面模型渠道、任务目录和 IDE 扩展数据不可混用 |
 | Kilo Code · CLI / Desktop | 未检出 | [`kilo serve` 或 `kilo acp`](https://kilo.ai/docs/code-with-ai/platforms/cli)，发起侧用 MCP | [桌面启动本地 CLI](https://kilo.ai/docs/desktop/overview)，先核对服务实例与原生 ID。分享副本不能计作原位续接 |
@@ -299,11 +299,11 @@ Codex 主控会话
 | Grok Build IDE | 3.33.23 沿用 Cursor 目录。按 composer ID 和气泡引用只读迁出 | 不借用 Grok CLI 会话 ID |
 | Grok Build Agents Window | 按 Agent Host 会话 ID 读取专属 SQLite 和 JSON。先恢复历次归档中被压缩的消息，再读取当前消息，过滤已计入的摘要。多根项目需指定接手目录，未挂载的根写入回执。缺项或顺序不明时中止 | 与 IDE、Grok CLI 分开定位 |
 | Grok App | [RongleCat 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50) 是 Grok Build 的第三方桌面前端。用侧栏 ID 只读迁出，底层 CLI ID 另存 | 通过应用[本地接口](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md)新建、按 ID 续接。要求宿主在线且项目已信任。回环验证，不承诺活跃窗口原位投递 |
-| ZCode 3.14.5 | 按会话 ID 读取本机 `.zcode/cli/db/db.sqlite` 中该会话的消息、片段和索引 | 未验证独立 CLI、目标写入或其他托管 Agent 的续接 |
+| ZCode 3.14.5 | 按原生 ID 读取单会话。独立配置支持迁入、回原 ID 和投影到新分支。内置 0.16.9 用完整历史和仅摘要两种输入完成真实续聊与重复回迁 | 默认库及旧版精简结构只读。桌面要求至少 3.15.1，主窗口未能打开。其他托管 Agent 另验 |
 | TRAE IDE 3.5.28 | 本机国际版仅核实了继承的 VS Code Chat 导出结构。手动选择 `*.chat.json` 迁出，按原字节摘要识别 | 无原生会话 ID。不可推定[国内版 Markdown 导出](https://developer.volcengine.com/articles/7622875956130414634)、国际版 Agent 和 SOLO 互通 |
 | TRAE SOLO、WorkBuddy、Grok Bot、Gemini App | 本机已登记，尚未验证可定位、导出并恢复单个会话的接口 | 以下按各自的产品能力保留缺口 |
 
-**本机 24 个入口共有 576 个有向组合，含同端复制。** 15 个入口可双向读写，对应 225 个方向。其中 195 个可直接追加，30 个进入 OpenCode 原会话队列。另有 4 个按 ID 读取的来源和 1 个文件来源，只读迁出至这 15 个目标，共 75 个方向。其余 276 个组合至少缺少一端的适配器。后台支持 14 个入口，其中 13 个按原生 ID 续接，Aider 按文件续接。实际模型、桌面可见性和回调的证据分别记录。
+**本机 24 个入口共有 576 个有向组合，含同端复制。** 16 个入口在满足配置条件时可双向读写，对应 256 个方向。其中 224 个可直接追加，32 个进入 OpenCode 原会话队列。另有 3 个按 ID 读取的来源和 1 个文件来源，只读迁出至这 16 个目标，共 64 个方向。其余 256 个组合至少缺少一端的适配器。后台支持 15 个入口，其中 14 个按原生 ID 续接，Aider 按文件续接。实际模型、桌面可见性和回调的证据分别记录。
 
 **剩余接口的判定依据**
 
@@ -368,7 +368,8 @@ Codex 主控会话
 | Grok IDE / Agents Window | 本地桌面入口待验，云端 SDK 有新建接口 | SDK 可按 Agent ID 恢复自身记录，IDE 旧历史另验 | 待验 | 分别核对 SDK 运行结束、来源筛选和实际可见的桌面记录 |
 | Copilot、Cline、MiniMax Code | 优先各自 SDK | Copilot 有官方恢复路径，其余按版本核对 | 待验 | 按任务或会话取结果，单验每个桌面入口 |
 | Devin、Kiro、Junie、TraeCode、WorkBuddy Code、Qoder、Qwen Code、Kilo、Vibe | 第 6.3 节所列 ACP、服务或命令候选 | CLI 可恢复与 ACP 可恢复分别查，未声明时不启用该模式 | 待验 | 按各自协议取事件或进程结果，保留宿主、项目和版本 |
-| ZCode、Hermes、OpenClaw | 分别核对原生命令、ACP、网关 | 以各自原生标识和运行位置定位 | 待验 | 绑定对应服务与会话，外部消息渠道保持独立 |
+| ZCode | 隔离配置中以 `plan` 模式新建，按指定的 `provider/model` 核对默认选择 | 核对原项目、已绑定的模型和返回 ID | 未接入 | 以同 ID 的完成事件和最终回答为准。主窗口显示待验 |
+| Hermes、OpenClaw | 分别核对原生命令、ACP、网关 | 以各自原生标识和运行位置定位 | 待验 | 绑定对应服务与会话，外部消息渠道保持独立 |
 | WorkBuddy 办公 | [官方助手消息接口](https://open.workbuddy.cn/en/docs/openapi)可触发任务，未证明会新建独立会话 | 消息 ID 仅供增量查询 | 未证明可选定窗口 | 需区分发送权限和读取权限，未启用 OAuth |
 | Grok Bot | 未确认接收接口 | 未确认 | 未确认 | 能作为主控调用工具时，仅开放已证实的发起能力 |
 
@@ -435,7 +436,7 @@ Codex 主控会话
 
 | 事项 | 现有依据 | 还缺什么 |
 | --- | --- | --- |
-| 历史迁移 | [本机验收记录](ACCEPTANCE.md#local-20261213)覆盖 256 个兼容读写组合、80 个只读方向及 121 个原会话回迁存储组合，包含未安装的 Gemini CLI 格式。OpenCode 2.4.2 已验证同 ID 下一轮消费队列 | 四个缺少单会话接口的桌面、五种只读来源的写回以及各客户端的独立验证 |
+| 历史迁移 | [本机验收记录](ACCEPTANCE.md#local-20261213)覆盖 289 个兼容读写组合、68 个只读方向及 144 个原会话回迁存储组合，包含未安装的 Gemini CLI 格式。OpenCode 2.4.2 已验证同 ID 下一轮消费队列 | 四个缺少单会话接口的桌面、四种只读来源的写回以及各客户端的独立验证 |
 | 压缩与私有字段 | 已实现源端、接收端压缩及显式 Go 计费。验证了超窗分块、原始前缀保留和重复回迁 | 加密字段换 ID 后能否继续使用，逐客户端核验 |
 | 后台委派 | [CLI 与 MCP](mindcore_mcp.py)共用任务、父子关系、收件与授权。可生成 Codex、Claude 插件包和 DSH 技能 | 宿主安装、反向发起、即时桌面回调须分别验证 |
 | 直接对话 | 已合入 [Bridge](bridge/cli.py)，可绑定单端或双端。本机 Codex 官方应用工具已验证同一迁入线程收发 | 原 Bridge 的 Codex 管道探测失败。旧版验收记录只说明当时版本的表现 |

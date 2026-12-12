@@ -43,6 +43,34 @@ def test_void_console_uses_only_configured_profile(tmp_path):
         assert cmd[cmd.index('--source-home')+1] == str(profile.resolve())
 
 
+def test_zcode_console_uses_only_configured_profile(tmp_path):
+    from zcode_history import ZCodeHistory
+    jobs = Jobs(tmp_path / 'jobs.db')
+    profile = tmp_path / '.zcode'
+    data = dict(source='dsh', target='zcode', compact='none', session='demo',
+                **{'target-home': 'untrusted'})
+    with patch('agent_matrix.inventory', return_value={'dsh': {}, 'zcode': {}}):
+        with patch.object(ZCodeHistory, 'writable_home', create=True,
+                          side_effect=lambda home: profile.resolve()):
+            view = Console(jobs, tmp_path, tmp_path / 'backup')
+            assert not view.state()['zcodeProfile']
+            with pytest.raises(ValueError):
+                view.command('transfer', data)
+            assert not next(r for r in view.routes if r['source'] == 'zcode'
+                            and r['target'] == 'dsh')['return_mode']
+
+            view = Console(jobs, tmp_path, tmp_path / 'backup', zcode_home=profile)
+            assert view.state()['zcodeProfile']
+            cmd = view.command('transfer', data)[0]
+            assert cmd[cmd.index('--target-home') + 1] == str(profile.resolve())
+            assert 'untrusted' not in cmd
+            assert '--model' not in cmd
+            cmd = view.command('transfer', dict(data, **{'model': 'provider/model'}))[0]
+            assert '--model=provider/model' in cmd
+            cmd = view.command('transfer', dict(data, source='zcode', target='dsh'))[0]
+            assert cmd[cmd.index('--source-home') + 1] == str(profile.resolve())
+
+
 def test_chat_export_is_scoped_to_project(tmp_path):
     jobs = Jobs(tmp_path / 'jobs.db')
     with patch('agent_matrix.inventory', return_value={'trae-ide': {}, 'dsh': {}}):

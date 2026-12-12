@@ -24,8 +24,11 @@ def test_matrix_counts_and_directed_relationships():
     assert len(rows) == sources ** 2
     counts = {kind: sum(row['relation'] == kind for row in rows)
               for kind in ('cross-storage', 'shared-storage', 'clone')}
-    assert counts == {'cross-storage': sources * 16 - 28, 'shared-storage': 10, 'clone': 16}
-    assert matrix('zcode', 'dsh')[0]['source_read_only']
+    assert counts == {'cross-storage': sources * 17 - 29, 'shared-storage': 10, 'clone': 17}
+    zcode = matrix('zcode', 'dsh')[0]
+    assert not zcode['source_read_only'] and zcode['source_by_id']
+    assert zcode['source_id_condition'] == 'zcode-session-id-in-db.sqlite'
+    assert zcode['return_condition'] == 'explicit-offline-source-home'
     app = matrix('grok-app', 'grok-app')[0]
     assert app['source_read_only'] and app['source_by_id']
     assert app['new'] and app['native_resume_by_id'] and not app['live']
@@ -42,6 +45,11 @@ def test_matrix_counts_and_directed_relationships():
     assert matrix('codex', 'agy-desktop')[0]['compact_after'] == ['opencode-go']
     assert matrix('codex', 'void')[0]['relation'] == 'cross-storage'
     assert matrix('codex', 'void')[0]['target_condition'] == 'explicit-offline-target-home'
+    assert matrix('codex', 'zcode')[0]['target_condition'] == 'explicit-offline-target-home'
+    route = matrix('codex', 'zcode')[0]
+    assert route['new'] and route['native_resume_by_id'] and not route['live']
+    assert route['resume_condition'] == 'isolated-zcode-profile-plan-mode'
+    assert route['resume_model_condition'] == 'explicit-matching-provider-model'
     assert sum(row['live'] for row in rows) == 2 * len(PortableMigration.SOURCES)
     assert matrix('grok-ide','agy-desktop')[0]['return_mode'] is None
     assert matrix('agy','agy-desktop')[0]['relation'] == 'separate-homes'

@@ -7,7 +7,7 @@ from test_transfer_matrix import SOURCE_ALIASES, STORAGE, TARGET_ALIASES
 
 
 CLIENTS = SOURCE_ALIASES
-DESKTOPS = tuple(alias for alias in CLIENTS if alias.endswith("-desktop") or alias == "void")
+DESKTOPS = tuple(alias for alias in CLIENTS if alias.endswith("-desktop") or alias in ("void", "zcode"))
 DIRECTED = tuple(permutations(CLIENTS, 2))
 CLONES = tuple((alias, alias) for alias in TARGET_ALIASES)
 STORAGE_ALIAS = {}
@@ -35,6 +35,10 @@ class NativeFormat:
 # Aliases share a native store only when STORAGE maps them to the same key;
 # opening and continuing a conversation remain distinct client checks.
 NATIVE = {
+    "zcode": NativeFormat("按项目和会话 ID 从 ZCode SQLite 原生快照读取记录",
+                           "写入独立 .zcode SQLite 会话并按目标 ID 核对消息与分段",
+                           "在 ZCode 会话列表按 ID 重开并续聊",
+                           "按原会话 ID 追加迁移增量，核对原消息与分段并验证重复回迁幂等"),
     "void": NativeFormat("从独立配置目录按线程 ID 读取单个 JSON 对象",
                           "关闭该配置的窗口，写入新线程并核对其他线程原件",
                           "在 Void 历史中重新打开同一线程并续聊",

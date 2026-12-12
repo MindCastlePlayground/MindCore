@@ -1,4 +1,4 @@
-"""Read-only snapshots of ZCode CLI/Desktop conversations.
+"""Native snapshots of ZCode CLI/Desktop conversations.
 
 The snapshot keeps the native session, message, and part JSON payloads intact;
 ``parse`` provides a deliberately small user/assistant text projection.
@@ -12,8 +12,10 @@ import sqlite3
 import urllib.parse
 from pathlib import Path
 
+from zcode_store import ZCodeStore
 
-class ZCodeHistory:
+
+class ZCodeHistory(ZCodeStore):
     """Read one ZCode session from ``~/.zcode/cli/db/db.sqlite``."""
 
     _FORMAT = "mindcore-zcode-snapshot"
@@ -32,52 +34,66 @@ class ZCodeHistory:
         if not database.is_file():
             raise FileNotFoundError("ZCode CLI database not found")
         uri = "file:" + urllib.parse.quote(database.resolve().as_posix(), safe="/:") + "?mode=ro"
+        journals = [Path(str(database) + ext) for ext in ("-wal", "-shm", "-journal")]
+        closed = not any(j.exists() for j in journals)
+        previous = database.stat()
+        if closed:
+            uri += "&immutable=1"
         connection = None
         try:
             connection = sqlite3.connect(uri, uri=True, timeout=5)
             connection.execute("PRAGMA query_only = ON")
             connection.execute("BEGIN")
-            session_columns = cls._columns(connection, "session")
-            message_columns = cls._columns(connection, "message")
-            part_columns = cls._columns(connection, "part")
-            cls._require_columns(session_columns, ("id", "directory", "path", "title"), "session")
-            cls._require_columns(message_columns, ("id", "session_id", "data", "sequence"), "message")
-            cls._require_columns(part_columns, ("id", "message_id", "session_id", "data", "sequence"), "part")
-
-            select_columns = [name for name in cls._SESSION_COLUMNS if name in session_columns]
-            row = connection.execute(
-                "SELECT " + ", ".join('"' + name + '"' for name in select_columns)
-                + " FROM session WHERE id = ?", (session,),
-            ).fetchone()
-            if row is None:
-                raise FileNotFoundError("ZCode session not found")
-            native_session = dict(zip(select_columns, row))
-            if native_session.get("id") != session:
-                raise ValueError("ZCode session ID does not match its database key")
-
-            messages = cls._read_records(connection, "message", session)
-            parts = cls._read_records(connection, "part", session)
-            entry_columns = cls._columns(connection, "session_entry") if cls._table_exists(connection, "session_entry") else set()
-            entries = cls._read_session_entries(connection, entry_columns, session)
-            snapshot = {
-                "format": cls._FORMAT,
-                "version": cls._VERSION,
-                "session": native_session,
-                "messages": messages,
-                "parts": parts,
-                "session_entries": entries,
-            }
-            raw = json.dumps(snapshot, ensure_ascii=False, sort_keys=True,
-                             separators=(",", ":")).encode("utf-8")
-            directory = native_session.get("directory") or native_session.get("path")
-            project = Path(directory) if isinstance(directory, str) and directory else None
-            title = native_session.get("title")
-            return raw, project, title if isinstance(title, str) else None
+            result = cls._snapshot(connection, session)
+            after = database.stat()
+            if closed and (any(getattr(after, key) != getattr(previous, key)
+                               for key in ("st_ino", "st_mtime_ns", "st_size")) or any(j.exists() for j in journals)):
+                raise ValueError("读取期间 ZCode 会话库发生变化，请重试")
+            return result
         except sqlite3.Error as exc:
             raise ValueError("could not read ZCode session database") from exc
         finally:
             if connection is not None:
                 connection.close()
+
+    @classmethod
+    def _snapshot(cls, connection, session):
+        session_columns = cls._columns(connection, "session")
+        message_columns = cls._columns(connection, "message")
+        part_columns = cls._columns(connection, "part")
+        cls._require_columns(session_columns, ("id", "directory", "path", "title"), "session")
+        cls._require_columns(message_columns, ("id", "session_id", "data", "sequence"), "message")
+        cls._require_columns(part_columns, ("id", "message_id", "session_id", "data", "sequence"), "part")
+
+        select_columns = [name for name in cls._SESSION_COLUMNS if name in session_columns]
+        row = connection.execute(
+            "SELECT " + ", ".join('"' + name + '"' for name in select_columns)
+            + " FROM session WHERE id = ?", (session,),
+        ).fetchone()
+        if row is None:
+            raise FileNotFoundError("ZCode session not found")
+        native_session = dict(zip(select_columns, row))
+        if native_session.get("id") != session:
+            raise ValueError("ZCode session ID does not match its database key")
+
+        messages = cls._read_records(connection, "message", session)
+        parts = cls._read_records(connection, "part", session)
+        entry_columns = cls._columns(connection, "session_entry") if cls._table_exists(connection, "session_entry") else set()
+        entries = cls._read_session_entries(connection, entry_columns, session)
+        snapshot = {
+            "format": cls._FORMAT,
+            "version": cls._VERSION,
+            "session": native_session,
+            "messages": messages,
+            "parts": parts,
+            "session_entries": entries,
+        }
+        raw = json.dumps(snapshot, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":")).encode("utf-8")
+        directory = native_session.get("directory") or native_session.get("path")
+        project = Path(directory) if isinstance(directory, str) and directory else None
+        title = native_session.get("title")
+        return raw, project, title if isinstance(title, str) else None
 
     @staticmethod
     def _columns(connection, table):
@@ -201,7 +217,11 @@ class ZCodeHistory:
                     text_fragments.append(message_content)
                 text = "\n".join(text_fragments)
                 if text.strip():
-                    records.append({"id": message_id, "kind": "message", "role": role, "text": text})
+                    if role == "assistant" and data.get("mindcoreCompact") is True and text.startswith(cls.SUMMARY):
+                        records.append({"id": message_id, "kind": "compact", "role": None,
+                                        "text": text[len(cls.SUMMARY):].removeprefix("\n")})
+                    else:
+                        records.append({"id": message_id, "kind": "message", "role": role, "text": text})
                 else:
                     opaque += 1
             except (ValueError, TypeError, AttributeError):

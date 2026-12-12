@@ -16,6 +16,7 @@ from test_transfer_matrix import (
     OPEN_CODE_MODEL, TARGET_ALIASES, canonical, safe_env, target_raw, run_cli,
     verify_repeat, verify_source_archive,
 )
+from test_zcode_store_fixture import init_zcode_home
 
 
 ROOT = Path(__file__).resolve().parent
@@ -98,6 +99,8 @@ class ReadonlyMatrixTests(unittest.TestCase):
                 self.assertEqual([row["role"] for row in expected], ["user", "assistant"] * 2)
             elif provider in ("zcode", "grok-app"):
                 self.assertEqual(source_title, "Fixture title" if provider == "zcode" else "Fixture app")
+                if provider == "zcode":
+                    self.assertEqual(source_project.as_posix(), "C:/synthetic/project")
                 self.assertEqual(canonical(expected), [
                     ("message", "user", "Synthetic question"),
                     ("message", "assistant", "Synthetic answer"),
@@ -118,6 +121,8 @@ class ReadonlyMatrixTests(unittest.TestCase):
                 with self.subTest(target=target):
                     case_root = root / "cases" / target
                     target_home = case_root / "target-home"
+                    if target == "zcode":
+                        init_zcode_home(target_home)
                     codex_home = case_root / "codex-home"
                     operations = case_root / "operations"
                     for directory in (target_home, codex_home, operations):

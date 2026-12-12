@@ -73,6 +73,21 @@ def test_no_implicit_billing_or_truncation(tmp_path):
         assert not (tmp_path / 'target.json').exists()
 
 
+def test_zcode_oversize_does_not_create_target_or_bill(tmp_path, capsys):
+    home, target = tmp_path / 'source', tmp_path / 'profile' / '.zcode'
+    sid, _ = ClaudeSession.import_rows(home, tmp_path, [SessionFlow.row('u', 'user', 'long' * 4000)],
+                                       'big', 'test')
+    argv = ['mindcore.py', 'transfer', '--from', 'claude-code', '--session', sid,
+            '--source-home', str(home), '--to', 'zcode', '--target-home', str(target),
+            '--project', str(tmp_path), '--context-window', '1024', '--reserve-tokens', '256',
+            '--backup-dir', str(tmp_path / 'backups')]
+    with patch.object(sys, 'argv', argv), patch.object(TextTurn, 'run') as turn:
+        assert Cli.main() == 1
+    assert '历史超过目标预算' in capsys.readouterr().err
+    turn.assert_not_called()
+    assert not target.exists()
+
+
 def cli(*args):
     with patch.object(sys, 'argv', ['mindcore.py', *map(str, args)]):
         assert Cli.main() == 0

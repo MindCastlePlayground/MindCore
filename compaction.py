@@ -61,8 +61,13 @@ class TextTurn:
     def run(cls, agent, model, prompt, timeout, home=None):
         if agent not in Runner.DEFAULTS or agent in ('aider', 'grok-app'):
             raise ValueError(f'{agent} 没有本地压缩接口，可显式指定 --compact-provider opencode-go 和 --compact-model')
-        profile = Runner.profile(agent, Runner.DEFAULTS[agent])
-        if home:
+        settings = Runner.DEFAULTS[agent]
+        if agent == 'zcode':
+            if not home or not model:
+                raise ValueError('ZCode 原生压缩需指定独立配置目录及 --compact-model provider/model')
+            settings = {**settings, 'home': str(home)}
+        profile = Runner.profile(agent, settings)
+        if home and agent != 'zcode':
             kind = SessionFlow.FORMATS[agent]
             variables = {'codex': 'CODEX_HOME', 'claude': 'CLAUDE_CONFIG_DIR', 'dsh': 'DSH_HOME',
                          'grok': 'GROK_HOME', 'kimi': 'KIMI_CODE_HOME', 'agy': 'AGY_HOME',

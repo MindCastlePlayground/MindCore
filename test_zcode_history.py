@@ -4,11 +4,13 @@ import base64
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
 
 from zcode_history import ZCodeHistory
+from test_zcode_store_fixture import init_zcode_home
 
 
 def build_fixture(home: Path, *, question="Synthetic question"):
@@ -57,6 +59,142 @@ def build_fixture(home: Path, *, question="Synthetic question"):
 
 
 class ZCodeHistoryTests(unittest.TestCase):
+    def assertProjection(self, actual, expected):
+        def fields(rows):
+            return [(r["kind"], r["role"], r["text"]) for r in rows]
+        self.assertEqual(fields(actual), fields(expected))
+
+    @staticmethod
+    def rows(*items):
+        return [dict(item) for item in items]
+
+    def test_import_reuses_identity_and_rejects_conflicting_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / ".zcode"
+            database = init_zcode_home(home)
+            project = Path(directory) / "project"
+            rows = self.rows(
+                {"id": "u1", "kind": "message", "role": "user", "text": "question"},
+                {"id": "a1", "kind": "message", "role": "assistant", "text": "answer"},
+            )
+            sid, first_path = ZCodeHistory.import_rows(home, project, rows, "stable-identity", "Fixture")
+            repeated_sid, repeated_path = ZCodeHistory.import_rows(
+                home, project, rows, "stable-identity", "Fixture")
+            self.assertEqual((repeated_sid, repeated_path), (sid, first_path))
+            changed = [*rows, {"id": "a2", "kind": "message", "role": "assistant", "text": "conflict"}]
+            with self.assertRaises((ValueError, RuntimeError)):
+                ZCodeHistory.import_rows(home, project, changed, "stable-identity", "Fixture")
+            raw, _, _ = ZCodeHistory.source(home, sid)
+            self.assertProjection(ZCodeHistory.parse(raw, sid)[1], rows)
+            self.assertEqual(first_path, database)
+
+    def test_does_not_replace_changed_model_or_edited_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / ".zcode"
+            db = init_zcode_home(home)
+            project = home.parent / "project"
+            rows = [dict(kind="message", role="user", text="original")]
+            args = (home, project, rows, "identity", "Synthetic", "local/test")
+            sid, _ = ZCodeHistory.import_rows(*args)
+            original = ZCodeHistory.source(home, sid)[0]
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("UPDATE session_entry SET data='{}' WHERE session_id=?", (sid,))
+                conn.execute("UPDATE part SET data=? WHERE session_id=?",
+                             (json.dumps({"type": "text", "text": "user edit"}), sid))
+            with self.assertRaisesRegex(ValueError, "模型"):
+                ZCodeHistory.import_rows(*args)
+            with self.assertRaisesRegex(ValueError, "历史"):
+                ZCodeHistory.return_rows(db, original, sid, rows, home.parent)
+            self.assertEqual(ZCodeHistory.parse(ZCodeHistory.source(home, sid)[0])[1][0]["text"], "user edit")
+
+    def test_return_is_idempotent_and_preserves_opaque_parts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / ".zcode"
+            database = init_zcode_home(home)
+            project = root / "project"
+            original_rows = self.rows(
+                {"id": "u1", "kind": "message", "role": "user", "text": "start"},
+                {"id": "a1", "kind": "message", "role": "assistant", "text": "reply"},
+            )
+            sid, db_path = ZCodeHistory.import_rows(home, project, original_rows, "return-id", "Return")
+            with closing(sqlite3.connect(database)) as connection, connection:
+                assistant_id = next(
+                    message_id for message_id, payload in connection.execute(
+                        "SELECT id,data FROM message WHERE session_id=?", (sid,))
+                    if json.loads(payload).get("role") == "assistant")
+                connection.execute(
+                    "INSERT INTO part (id,message_id,session_id,time_created,time_updated,data,sequence) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    ("opaque-tool", assistant_id, sid, 3, 3,
+                     json.dumps({"type": "tool", "tool": "kept"}), 2),
+                )
+            original_bytes = ZCodeHistory.source(home, sid)[0]
+            delta = self.rows(
+                {"id": "u2", "kind": "message", "role": "user", "text": "continue"},
+                {"id": "a2", "kind": "message", "role": "assistant", "text": "continued"},
+            )
+            run = root / "run"
+            run.mkdir()
+            ZCodeHistory.return_rows(db_path, original_bytes, sid, delta, run)
+            after_first = ZCodeHistory.source(home, sid)[0]
+            ZCodeHistory.return_rows(db_path, original_bytes, sid, delta, run)
+            after_repeat = ZCodeHistory.source(home, sid)[0]
+            self.assertEqual(after_repeat, after_first)
+            _, observed, opaque, invalid = ZCodeHistory.parse(after_repeat, sid)
+            self.assertProjection(observed, original_rows + delta)
+            self.assertGreaterEqual(opaque, 1)
+            self.assertEqual(invalid, [])
+            self.assertIn(b"opaque-tool", after_repeat)
+
+    def test_compaction_is_distinct_from_same_text_message(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / ".zcode"
+            init_zcode_home(home)
+            text = "same visible text"
+            rows = self.rows(
+                {"id": "u1", "kind": "message", "role": "user", "text": text},
+                {"id": "c1", "kind": "compact", "role": None, "text": text},
+                {"id": "a1", "kind": "message", "role": "assistant", "text": "after compact"},
+            )
+            sid, _ = ZCodeHistory.import_rows(home, root / "project", rows, "compact-id", "Compact")
+            raw, _, _ = ZCodeHistory.source(home, sid)
+            _, observed, _, invalid = ZCodeHistory.parse(raw, sid)
+            self.assertProjection(observed, rows)
+            self.assertEqual(observed[1]["kind"], "compact")
+            self.assertIsNone(observed[1]["role"])
+            self.assertEqual(invalid, [])
+
+    def test_import_refuses_residual_wal_without_changing_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / ".zcode"
+            database = init_zcode_home(home)
+            wal = Path(str(database) + "-wal")
+            wal.write_bytes(b"stale synthetic WAL")
+            before = hashlib.sha256(database.read_bytes()).digest()
+            rows = self.rows(
+                {"id": "u1", "kind": "message", "role": "user", "text": "question"},
+                {"id": "a1", "kind": "message", "role": "assistant", "text": "answer"},
+            )
+            with self.assertRaises((ValueError, RuntimeError)):
+                ZCodeHistory.import_rows(home, root / "project", rows, "wal-id", "WAL")
+            self.assertEqual(hashlib.sha256(database.read_bytes()).digest(), before)
+            self.assertEqual(wal.read_bytes(), b"stale synthetic WAL")
+
+    def test_old_schema_remains_read_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / ".zcode"
+            database = build_fixture(home)
+            before = hashlib.sha256(database.read_bytes()).digest()
+            raw, project, title = ZCodeHistory.source(home, "synthetic-session")
+            self.assertEqual(project.as_posix(), "C:/synthetic/project")
+            self.assertEqual(title, "Fixture title")
+            self.assertEqual(hashlib.sha256(database.read_bytes()).digest(), before)
+            self.assertEqual(ZCodeHistory.parse(raw, "synthetic-session")[0], "synthetic-session")
+            self.assertFalse(ZCodeHistory.supports_return(home))
+
     def test_read_only_exact_id_snapshot_and_portable_projection(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory) / ".zcode"

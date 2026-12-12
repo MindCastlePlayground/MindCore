@@ -38,7 +38,7 @@ def cli(action, *args):
 def turn(args, project, home, text, session=None):
     profile = Runner.profile(args.agent, Runner.DEFAULTS[args.agent])
     kind = SessionFlow.FORMATS[args.agent]
-    if home is not None:
+    if home is not None and kind != 'zcode':
         if kind == 'opencode':
             env = {k: v for k, v in OpenCodeSession._environment(home).items()
                    if k.startswith('XDG_') or k in {'OPENCODE_CONFIG_DIR', 'OPENCODE_DB', 'OPENCODE_DATA_DIR'}}
@@ -107,7 +107,11 @@ def test(args, folder):
     subprocess.run(['git', 'init', '-q', str(project)], check=True)
     home = folder / 'target' if (args.isolate or args.transfer and not args.registered_target
                                  or (args.model or '').startswith('opencode-go/')) else None
-    if home:
+    if args.agent == 'zcode':
+        if not args.model or not args.registered_target or args.isolate or args.model.startswith('opencode-go/'):
+            raise ValueError('ZCode needs --registered-target, MINDCORE_ZCODE_HOME and a configured --model provider/model. For Go use test_zcode_replay.py.')
+        home = Path(Runner.profile('zcode', Runner.DEFAULTS['zcode'])['home'])
+    elif home:
         home.mkdir()
     remember = f'The verification code is {marker}. Remember it and reply only OK. Do not use tools.'
     recall = 'Return only the exact verification code from our earlier conversation. Do not use tools.'
@@ -133,7 +137,7 @@ def test(args, folder):
                  '--keep-recent', 0, '--context-window', 16384, '--reserve-tokens', 4096]
         if args.compact_model:
             extra.extend(['--compact-model', args.compact_model])
-    if SessionFlow.FORMATS[args.agent] == 'opencode' or (args.model and SessionFlow.FORMATS[args.agent] == 'codex'):
+    if SessionFlow.FORMATS[args.agent] == 'opencode' or (args.model and SessionFlow.FORMATS[args.agent] in ('codex', 'zcode')):
         if not args.model:
             raise ValueError('OpenCode needs --model')
         extra.extend(['--model', args.model])
