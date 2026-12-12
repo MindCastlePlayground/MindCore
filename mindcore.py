@@ -626,7 +626,7 @@ class PortableMigration:
         if data.get('lineage'):
             identity_parts.append(cls.history_digest(data['lineage']))
             identity_parts.append(cls.history_digest(rows))
-        elif source_format in {'codex', 'kimi', 'claude'}:
+        elif source_format in {'codex', 'kimi', 'claude', 'dsh'}:
             wire = run / 'source' / data['raw_file']
             _, earlier_rows, _, _ = SessionFlow.parse(source_format, wire.read_bytes(), data['native_session_id'],
                                                       legacy=source_format != 'codex',

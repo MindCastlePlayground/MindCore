@@ -14,6 +14,15 @@ CLIENTS = (
     'agy', 'grok', 'gemini-cli', 'aider',
 )
 
+# Evidence belongs to a tested direction and version, not to every client that
+# shares the same storage. It does not attest to a currently open window.
+DESKTOP_REPLAYS = {
+    ('dsh', 'void'): '1.99.30044',
+    ('dsh', 'kimi-desktop'): '1.4.3',
+    ('kimi-code', 'dsh-desktop'): '0.2.3-alpha.2',
+    ('dsh', 'opencode-desktop'): '2.4.2',
+}
+
 
 FILE_ONLY = {'trae-ide': 'vscode-chat-export.chat.json',
              'gemini-app': 'takeout-myactivity.json-and-chat-id'}
@@ -59,6 +68,7 @@ def matrix(source=None, target=None, *, local=False):
             else:
                 relation = 'cross-storage'
             paired_desktops = src in LIVE_TARGETS and dst in LIVE_TARGETS and src != dst
+            tested_version = DESKTOP_REPLAYS.get((src, dst))
             runnable = dst in runtimes
             returning = relation != 'unverified' and src not in READ_ONLY
             aider_target = dst == 'aider'
@@ -98,7 +108,13 @@ def matrix(source=None, target=None, *, local=False):
                                            'explicit-enabled-model-id' if dst == 'workbuddy' else
                                            'explicit-matching-provider-model' if dst == 'zcode' else None),
                 'source_installation': clients[src], 'target_installation': clients[dst],
-                'desktop_visible': 'unverified',
+                'desktop_visible': 'tested-isolated' if tested_version else 'unverified',
+                'desktop_replay': {
+                    'tested_version': tested_version, 'date': '2026-12-13',
+                    'history': ['full', 'after-summary-only'], 'restart': True,
+                    'return_original': True, 'model': 'opencode-go/kimi-k3',
+                    'scope': 'synthetic-local-gateway',
+                } if tested_version else None,
                 'desktop_registration': ('workbuddy-index:same-project-owned-session'
                                          if dst == 'workbuddy' else None),
                 'caller_integration': 'requires-plugin-or-mcp',
@@ -115,8 +131,8 @@ def matrix(source=None, target=None, *, local=False):
 def render(rows):
     """Render a compact static capability table with aligned Chinese columns."""
     rows = list(rows)
-    lines = ['Agent 能力矩阵（静态代码能力。后台调用按目标运行时列出，桌面可见性与发起方授权另验）']
-    headers = ('来源', '目标', '迁移', '回迁', '新建', '续接', '原位', '双端协作', '后台协议')
+    lines = ['Agent 能力矩阵（静态代码能力。桌面复验列记录独立配置下的历史实测版本，不代表当前窗口在线）']
+    headers = ('来源', '目标', '迁移', '回迁', '新建', '续接', '原位', '双端协作', '后台协议', '桌面复验')
     relation_labels = {'clone': '克隆', 'shared-storage': '同格式', 'cross-storage': '跨存储',
                        'unverified': '待核', 'separate-homes': '分库存储'}
     data = [headers]
@@ -132,7 +148,8 @@ def render(rows):
                      (row['transport'] + '（仅 OpenCode Go）'
                       if row.get('resume_model_condition') == 'opencode-go-only' else
                       'workbuddy（独立配置，无工具）' if row['target'] == 'workbuddy' else
-                      'zcode（独立配置，指定模型）' if row['target'] == 'zcode' else row['transport'])))
+                      'zcode（独立配置，指定模型）' if row['target'] == 'zcode' else row['transport']),
+                     (row.get('desktop_replay') or {}).get('tested_version', '—')))
 
     def width(value):
         return sum(2 if unicodedata.east_asian_width(char) in 'FWA' else 1 for char in str(value))

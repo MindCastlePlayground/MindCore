@@ -9,6 +9,65 @@ from session_flow import SessionFlow
 
 
 class KimiCompactionImportTests(unittest.TestCase):
+    def test_context_message_count_folds_loop_steps_tools_and_compaction(self):
+        records = [
+            {"type": "context.append_message", "message": {"role": "user"}},
+            {"type": "context.append_message", "message": {"role": "assistant"}},
+            {"type": "context.append_loop_event", "event": {"type": "step.begin", "uuid": "step-1"}},
+            {"type": "context.append_loop_event", "event": {
+                "type": "content.part", "stepUuid": "step-1", "part": {"type": "text", "text": "one"},
+            }},
+            {"type": "context.append_loop_event", "event": {
+                "type": "content.part", "stepUuid": "step-1", "part": {"type": "text", "text": "two"},
+            }},
+            {"type": "context.append_loop_event", "event": {
+                "type": "tool.call", "stepUuid": "step-1", "toolCallId": "call-1",
+            }},
+            # Messages written while a tool is pending are deferred until all
+            # matching tool results have been recorded.
+            {"type": "context.append_message", "message": {"role": "user"}},
+            # Repeated calls with the same ID share one pending result slot.
+            {"type": "context.append_loop_event", "event": {
+                "type": "tool.call", "stepUuid": "step-1", "toolCallId": "call-1",
+            }},
+            {"type": "context.append_loop_event", "event": {
+                "type": "tool.result", "toolCallId": "call-1", "result": {"output": "ok"},
+            }},
+            # An already settled or unrelated result adds no history item.
+            {"type": "context.append_loop_event", "event": {
+                "type": "tool.result", "toolCallId": "call-1", "result": {"output": "duplicate"},
+            }},
+            {"type": "context.append_loop_event", "event": {"type": "step.end", "uuid": "step-1"}},
+            {"type": "context.append_loop_event", "event": {"type": "step.begin", "uuid": "step-2"}},
+            {"type": "context.append_loop_event", "event": {
+                "type": "tool.call", "stepUuid": "step-2", "toolCallId": "interrupted"}},
+            {"type": "context.append_loop_event", "event": {"type": "step.end", "uuid": "step-2"}},
+            # Starting another step closes the prior pending tool with one
+            # synthetic error result, then adds the new assistant step.
+            {"type": "context.append_loop_event", "event": {"type": "step.begin", "uuid": "step-3"}},
+            {"type": "context.append_loop_event", "event": {"type": "step.end", "uuid": "step-3"}},
+            {"type": "context.apply_compaction", "summary": "summary", "compactedCount": 8},
+            {"type": "context.append_loop_event", "event": {"type": "step.begin", "uuid": "step-4"}},
+            {"type": "context.append_loop_event", "event": {
+                "type": "tool.call", "stepUuid": "step-4", "toolCallId": "unfinished-at-end"}},
+            {"type": "context.append_loop_event", "event": {"type": "step.end", "uuid": "step-4"}},
+        ]
+
+        # Two legacy append_message entries + step-1, its tool result and the
+        # deferred message = 5.  Step-2 adds one; its interrupted call closes
+        # at step-3, which adds another result and assistant entry, reaching 8. Compaction
+        # leaves its summary, and replay finish closes the final pending tool.
+        self.assertEqual(KimiSession._context_message_count(records), 3)
+
+    def test_context_message_count_supports_legacy_compaction_count_field(self):
+        records = [
+            {"type": "context.append_message", "message": {"role": "user"}},
+            {"type": "context.append_message", "message": {"role": "assistant"}},
+            {"type": "context.apply_compaction", "summary": "summary", "count": 1},
+        ]
+
+        self.assertEqual(KimiSession._context_message_count(records), 2)
+
     def test_import_writes_native_checkpoint_at_source_position(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

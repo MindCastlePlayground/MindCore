@@ -33,7 +33,13 @@
 <div class="cols"><label>已用<input name="used" type="number" step="any" min="0" required></label><label>总额<input name="total" type="number" step="any" min="0.01" value="100" required></label></div>
 <div class="cols"><label>周期天数<input name="days" type="number" step="any" min="0.01" max="366" value="7" required></label><label>重置时间<input type="datetime-local" name="reset" required></label></div>
 <details open><summary>共用此额度的入口</summary><div id="choices" class="checks"></div></details><p class="note">同名保存会更新当前读数。预测按本周期已用量匀速推算。</p><button class="primary">保存读数</button></form></div></section>
-<section id="matrix" hidden><div class="panel stack"><h2>从指定入口查看全部去向</h2><label>发起方<select id="fromAgent"></select></label><p class="note">列出本地适配器能力。后台调用走对应运行时，原位投递需要已绑定的在线会话。桌面列表可见性需在客户端核对。</p><div class="table" id="routes"></div></div></section>
+<section id="matrix" hidden><div class="panel stack">
+<h2>从指定入口查看全部去向</h2>
+<label>发起方<select id="fromAgent"></select></label>
+<div class="route-info" id="desktopReplay" aria-live="polite" hidden></div>
+<p class="note">后台调用走对应运行时。原位投递需要已绑定的在线会话。</p>
+<div class="table" id="routes"></div>
+</div></section>
 <dialog id="back"><form class="stack" id="return"><h2>回迁增量</h2><p id="backInfo"></p><input name="name" type="hidden"><label>回迁位置<select name="destination"><option value="original">原会话</option><option value="new">新会话</option></select></label><div class="stack" id="branch" hidden><label class="check"><input type="checkbox" name="projection">允许只带正文和压缩段的新分支</label><label>OpenCode 或 ZCode 分支模型<input name="branch-model" placeholder="provider/model"></label></div><div class="row"><button type="button" id="dismiss">取消</button><button class="primary">执行回迁</button></div></form></dialog>
 </main>
 <script nonce="__NONCE__" src="console.js"></script></body></html>

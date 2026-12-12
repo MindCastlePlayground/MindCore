@@ -35,7 +35,7 @@ python mindcore.py console --project . --backup-dir .mindcore\backups
 
 浏览器打开 `http://127.0.0.1:8767/`，可按 ID 迁出、选择压缩端、从项目记录回迁、查看委派树和操作记录。任务按共用的 `--state` 数据库展示，流转记录按项目筛选。额度池由人填报，可关联多个入口。预期用量按周期进度计算，耗尽时间按本周期的平均消耗估算。未知读数单列。按 Ctrl+C 关闭中控台。
 
-`matrix --local` 读取本机运行时与 Windows 应用登记。每行只描述一个方向。后台列显示目标运行时的能力，发起者仍须配置技能或 MCP。桌面显示要在对应客户端核对。省略 `--local` 可查看全部内置适配器，包括本机没有安装的兼容入口。
+`matrix --local` 读取本机运行时与 Windows 应用登记。每行只描述一个方向。后台列显示目标运行时的能力，发起者仍须配置技能或 MCP。命令行的“桌面复验”列和中控台能力矩阵的“桌面实测”区按发起方列出实际打开、续聊、重启和回迁通过的客户端版本。JSON 的 `desktop_replay` 记录输入模式和计费渠道。它描述独立配置下的历史结果，当前客户端是否在线、能否向已开窗口投递要另查。省略 `--local` 可查看全部内置适配器，包括本机没有安装的兼容入口。
 
 ```powershell
 python mindcore.py call --mode new --to dsh --caller review --cwd . --text '检查本次修改，列出风险'
@@ -75,7 +75,7 @@ OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的�
 
 - **签名和加密思考随原会话保留。** Codex 和 Claude Code 回迁时保留源会话的原始加密或签名条目，并追加可迁移的正文和压缩信息。目标 Agent 无法复用其他提供方的签名，回迁时也无法从明文重建相应的加密内容。原生记录中已有的工具、图片引用等条目保存在原始归档内。独立附件、文件检查点、分支及目标新增非文本数据的完整往返未覆盖。每个方向的完整验收条件见[无损迁移与往返测试设计](LOSSLESS-ACCEPTANCE.md)。
 - **回迁原会话。** Claude Code、Claude Desktop Code、Codex、DSH v4、Kimi Code、Antigravity CLI / Desktop、Grok Build CLI、Void、ZCode、WorkBuddy 的独立配置和 Gemini CLI JSONL 支持将新增正文及压缩记录写回原 ID。Aider 按原历史文件回迁。OpenCode 2.x 将回迁内容放入原会话的持久输入队列。
-- **实测范围。** Antigravity CLI 和 Grok Build CLI 已从迁入的长会话分别完成真实续聊，续聊前后的历史均可再迁入 Codex。隔离环境还验证了五种运行时的 MCP 断连后续接回传，以及 Codex 加密思考、加密压缩及 Claude 签名思考的原 ID 往返。OpenCode Desktop 2.3.0 已在界面中打开迁入会话并续聊，2.4.1 的自带运行时已用旧 ID 打开、续聊并迁出。Kimi 2.3.1 经 Go 完成真实续聊，桌面界面仍须分别验收。OpenCode 2.4.2 的 CLI 已在真实续聊中消费回迁队列。详情见[本机验收与缺口](ACCEPTANCE.md#local-20261213)。
+- **实测范围。** Antigravity CLI 和 Grok Build CLI 已从迁入的长会话分别完成真实续聊，续聊前后的历史均可再迁入 Codex。隔离环境还验证了五种运行时的 MCP 断连后续接回传，以及 Codex 加密思考、加密压缩及 Claude 签名思考的原 ID 往返。OpenCode Desktop 2.3.0 已在界面中打开迁入会话并续聊，2.4.1 的自带运行时已用旧 ID 打开、续聊并迁出。Kimi CLI 2.3.1 经 Go 完成真实续聊。DSH 迁往 Kimi Desktop 1.4.3、OpenCode Desktop 2.4.2、Void 1.99.30044，以及 Kimi CLI 迁往 DSH Desktop 0.2.3-alpha.2，均已在独立窗口用完整历史和仅摘要两种输入续聊、重启并回迁。OpenCode 2.4.2 的 CLI 已在真实续聊中消费回迁队列。详情见[本机验收与缺口](ACCEPTANCE.md#local-20261213)。
 
 完整无损往返仍受各客户端原生格式限制。当前交付位于 MindCastlePlayground 的私有仓库。
 
@@ -200,9 +200,9 @@ python mindcore.py transfer --from trae-ide --source-file .\exports\demo.chat.js
 
 读取压缩的 DSH 日志和写入 DSH 目标都需要 PATH 上的 `zstd`。DSH Desktop 和 CLI 共享 `DSH_HOME`，默认使用 `~/.dsh`。导入后可在 Desktop 中选择对应项目和会话，也可用 DSH SDK 的 `session/resume` 恢复。试迁移时，从设置了同一个 `DSH_HOME` 的终端启动已退出的 Desktop。无文件头的 DSH JSONL 和脱离 `state.json` 的 Kimi wire 需要加 `--native-session`。[DeepSeek Harness Desktop 说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)
 
-旧版 MindCore 导入的 DSH 会话在第一次续聊后可能无法再次打开，原生错误为 `system/message requires a protected first surface head`。用当前版本重跑原迁移会生成新的 DSH 会话。如需保留旧会话里的新增正文，可用 `transfer --from dsh --source-file <旧日志> --to dsh --project <项目>` 迁入新会话。原日志会留在原位，操作目录也会保留一份备份。
+旧版 MindCore 导入的 DSH 会话在第一次续聊后可能无法再次打开，原生错误为 `system/message requires a protected first surface head`。DSH Desktop 0.2.3-alpha.2 打开缺少回合结束原因的旧记录时也可能报 `Cannot read properties of undefined (reading 'kind')`。用当前版本重跑原迁移会生成新的 DSH 会话，旧 ID 保持可用。如需保留旧会话里的新增正文，可用 `transfer --from dsh --source-file <旧日志> --to dsh --project <项目>` 迁入新会话。原日志会留在原位，操作目录也会保留一份备份。
 
-Kimi Code CLI 和 Desktop 共享本地会话。在 CLI 用 `kimi session list` 查找导入记录，也可以在 Desktop 打开对应项目后从侧栏选择会话。如果迁移指定了隔离目录，客户端须使用同一个 `KIMI_CODE_HOME`。迁出时，同一用户输入只保留一份，压缩段保留摘要正文。迁入 Kimi 时，压缩点写成原生上下文事件。源压缩点只有边界时，保留边界以及压缩前的模型上下文。含旧版占位气泡的会话可以重跑原迁移，生成一个修正后的 ID，原会话和回执仍可用。[Kimi Code 会话共享文档](https://www.kimi.com/code/docs/en/kimi-code-desktop/project-and-session-management.html#sharing-sessions-with-the-cli)
+Kimi Code CLI 和 Desktop 共享本地会话。在 CLI 用 `kimi session list` 查找导入记录，也可以在 Desktop 打开对应项目后从侧栏选择会话。如果迁移指定了隔离目录，客户端须使用同一个 `KIMI_CODE_HOME`。迁出时，同一用户输入只保留一份，桌面分段保存的回答按步骤合并，压缩段保留摘要正文。迁入 Kimi 时，压缩点写成原生上下文事件。源压缩点只有边界时，保留边界以及压缩前的模型上下文。仅摘要的会话用标题填充侧栏预览，不增加用户发言。旧会话有占位气泡或因预览为空未显示时，可以重跑原迁移，生成一个修正后的 ID，原会话和回执仍可用。[Kimi Code 会话共享文档](https://www.kimi.com/code/docs/en/kimi-code-desktop/project-and-session-management.html#sharing-sessions-with-the-cli)
 
 已安装 Kimi CLI 且目标目录的 `config.toml` 配有 `default_model` 时，迁移会通过本地 ACP 绑定默认模型，无需发起推理。也可以在 `transfer` 中加 `--model <模型别名>` 指定模型。绑定后可直接运行 `kimi -S <会话ID> -p "继续原任务"`。离线导入后，可以在首次续聊时加 `-m <模型别名>` 绑定模型。[Kimi Code 配置说明](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/config-files.html)
 

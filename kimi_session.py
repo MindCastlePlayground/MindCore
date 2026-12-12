@@ -220,7 +220,13 @@ class KimiSession:
             raise TypeError("rows must be a list")
         canonical = json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-        session_id = "ses_" + uuid.uuid5(cls._NAMESPACE, str(identity)).hex
+        last_prompt = next((str(r["text"])[:200] for r in reversed(rows) if isinstance(r, dict)
+                            and r.get("kind") == "message" and r.get("role") == "user"
+                            and str(r.get("text") or "").strip()), "")
+        # Desktop 1.4.3 hides sessions whose lastPrompt is empty. Use the title
+        # for the index only. Do not invent a user turn or edit an earlier import.
+        seed = str(identity) if last_prompt else f"{identity}\nKimi Code indexed preview v1"
+        session_id = "ses_" + uuid.uuid5(cls._NAMESPACE, seed).hex
         bucket = cls._workdir_bucket(str(project))
         session_dir = home / "sessions" / bucket / session_id
         wire_path = session_dir / "agents" / "main" / "wire.jsonl"
@@ -255,7 +261,7 @@ class KimiSession:
         state = {
             "id": session_id, "version": 2, "cwd": str(project), "createdAt": stamp_ms, "updatedAt": stamp_ms,
             "archived": False, "title": title, "titleKind": "generated", "isCustomTitle": False,
-            "lastPrompt": next((str(r.get("text") or "")[:200] for r in reversed(rows) if r.get("kind") == "message" and r.get("role") == "user"), ""),
+            "lastPrompt": last_prompt or (str(title or "").strip() or "MindCore")[:200],
             "lastTurnReason": "completed",
             "agents": {"main": {"homedir": str(session_dir / "agents" / "main"), "type": "main", "parentAgentId": None}},
             "custom": {"imported_from": "mindcore", **marker},
@@ -405,13 +411,67 @@ class KimiSession:
     @staticmethod
     def _context_message_count(records):
         count = 0
+        pending_tool_results = set()
+        deferred_messages = 0
+
+        def flush_deferred_messages():
+            nonlocal count, deferred_messages
+            if not pending_tool_results and deferred_messages:
+                count += deferred_messages
+                deferred_messages = 0
+
+        def close_pending_tool_results():
+            nonlocal count
+            if not pending_tool_results:
+                return
+            count += len(pending_tool_results)
+            pending_tool_results.clear()
+            flush_deferred_messages()
+
         for record in records:
+            if not isinstance(record, dict):
+                continue
             if record.get("type") == "context.append_message":
-                count += 1
+                if pending_tool_results:
+                    deferred_messages += 1
+                else:
+                    count += 1
+            elif record.get("type") == "context.append_loop_event":
+                event = record.get("event")
+                if not isinstance(event, dict):
+                    continue
+                event_type = event.get("type")
+                if event_type == "step.begin":
+                    close_pending_tool_results()
+                    count += 1
+                elif event_type == "step.end":
+                    flush_deferred_messages()
+                elif event_type == "tool.call":
+                    tool_call_id = event.get("toolCallId")
+                    if isinstance(tool_call_id, str) and tool_call_id:
+                        pending_tool_results.add(tool_call_id)
+                elif event_type == "tool.result":
+                    tool_call_id = event.get("toolCallId")
+                    if isinstance(tool_call_id, str) and tool_call_id in pending_tool_results:
+                        pending_tool_results.remove(tool_call_id)
+                        count += 1
+                        flush_deferred_messages()
             elif record.get("type") == "context.apply_compaction":
                 compacted = record.get("compactedCount")
-                if isinstance(compacted, int) and not isinstance(compacted, bool) and compacted >= 0:
-                    count = 1 + max(0, count - compacted)
+                if compacted is None:
+                    compacted = record.get("count", 0)
+                if not isinstance(compacted, int) or isinstance(compacted, bool) or compacted < 0:
+                    compacted = 0
+                count = 1 + max(0, count - compacted)
+                pending_tool_results.clear()
+                deferred_messages = 0
+            elif record.get("type") == "context.clear":
+                count = 0
+                pending_tool_results.clear()
+                deferred_messages = 0
+        # Session replay calls finish() after loading the wire and records a
+        # synthetic failed tool result for every call that never got a result.
+        close_pending_tool_results()
         return count
 
     @staticmethod

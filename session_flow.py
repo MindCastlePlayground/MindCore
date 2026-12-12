@@ -17,6 +17,49 @@ from gemini_session import GeminiSession
 from grok_session import GrokSession
 
 
+class _KimiLoop:
+    """Fold 1.4.3 Desktop text blocks, preferring CLI's duplicate committed message."""
+
+    def __init__(self):
+        self.open_steps = {}
+        self.last = None
+
+    def project(self, event, line, row, records):
+        kind = event.get('type')
+        if kind == 'context.append_loop_event':
+            loop = event['event']
+            if loop['type'] == 'step.begin':
+                self.last = None
+                self.open_steps[loop['uuid']] = None
+            elif loop['type'] == 'content.part':
+                part = loop['part']
+                if part.get('type') != 'text' or SessionFlow.sealed(part):
+                    return None
+                text = part['text']
+                key = loop['stepUuid']
+                if not isinstance(text, str) or key not in self.open_steps:
+                    raise ValueError('Kimi 文本片段缺少有效的原生步骤')
+                # Text received before an interruption is also visible on replay.
+                existing = self.open_steps[key]
+                if existing is None:
+                    if text.strip():
+                        row = SessionFlow.row(f'line:{line}', 'assistant', text)
+                        self.open_steps[key] = row
+                else:
+                    existing['text'] += '\n' + text
+            elif loop['type'] == 'step.end':
+                self.last = self.open_steps.pop(loop['uuid'], None)
+        elif kind in {'turn.prompt', 'turn.ended', 'context.clear', 'context.apply_compaction'}:
+            self.open_steps.clear()
+            self.last = None
+        elif row is not None:
+            if (self.last and records[-1] is self.last and row['role'] == 'assistant'
+                    and self.last['text'] == row['text']):
+                records.pop()
+            self.last = None
+        return row
+
+
 class SessionFlow:
     FORMATS = {'claude-code': 'claude', 'claude-desktop': 'claude', 'claude-chat': 'claude-chat',
                'codex': 'codex', 'codex-desktop': 'codex',
@@ -172,7 +215,7 @@ class SessionFlow:
         return session, rows, opaque, []
 
     @classmethod
-    def dsh(cls, event, line):
+    def dsh(cls, event, line, *, filter_context=True):
         data = event.get('data') or {}
         identity = f"seq:{event.get('seq', line)}"
         match event.get('type'):
@@ -184,6 +227,10 @@ class SessionFlow:
                 message = data.get('message', data)
                 if 'mindcoreCompact' in message:
                     return cls.row(identity, None, message['mindcoreCompact'], 'compact')
+                if (filter_context and message.get('role') == 'user' and
+                        (message.get('source') or {}).get('kind') in {
+                            'runtime-context', 'skill-catalog', 'time-context', 'agent-instructions'}):
+                    return None
                 text = cls.texts(message.get('content'), {'text'})
                 if text.strip() and message.get('role') in {'user', 'assistant'}:
                     return cls.row(identity, message['role'], text)
@@ -224,7 +271,8 @@ class SessionFlow:
         return None
 
     @classmethod
-    def parse(cls, source_format, raw, native_hint=None, *, legacy=False, codex_version=CODEX_PROJECTION):
+    def parse(cls, source_format, raw, native_hint=None, *, legacy=False, codex_version=CODEX_PROJECTION,
+              desktop_events=True):
         if source_format == 'aider':
             return AiderSession.parse(raw, native_hint)
         if source_format == 'cursor':
@@ -273,9 +321,12 @@ class SessionFlow:
                 raise ValueError('DSH Zstandard 日志解压失败')
             raw = result.stdout
         seen_users = None if legacy else set()
-        projectors = {'claude': cls.claude, 'dsh': cls.dsh,
+        current_desktop = desktop_events and not legacy
+        projectors = {'claude': cls.claude, 'dsh': lambda event, line: cls.dsh(
+                          event, line, filter_context=current_desktop),
                       'kimi': lambda event, line: cls.kimi(event, line, seen_users)}
         records, bad, native, opaque = [], [], native_hint, 0
+        kimi_loop = _KimiLoop() if source_format == 'kimi' and current_desktop else None
         last_compact = None
         codex_assistant = None
         claude_boundary = None
@@ -298,6 +349,8 @@ class SessionFlow:
                 opaque += cls.sealed(event)
                 row = (cls.codex(event, line_no, legacy, codex_version) if source_format == 'codex'
                        else projectors[source_format](event, line_no))
+                if kimi_loop:
+                    row = kimi_loop.project(event, line_no, row, records)
                 if source_format == 'claude' and not legacy and row is not None:
                     if event.get('type') == 'system' and event.get('subtype') == 'compact_boundary':
                         claude_boundary = event.get('uuid')
@@ -495,6 +548,10 @@ class SessionFlow:
                 identity, records, opaque, bad = cls.parse(source_format, raw, hint, codex_version=version)
                 previous = cls.portable_rows(source_format, records)
                 accepted = (records, previous)
+        if source_format in {'kimi', 'dsh'} and snapshot['records'] not in accepted:
+            identity, records, opaque, bad = cls.parse(source_format, raw, hint, desktop_events=False)
+            previous = cls.portable_rows(source_format, records)
+            accepted = (records, previous)
         if source_format in {'codex', 'claude', 'kimi'} and snapshot['records'] not in accepted:
             # An existing transfer still needs the row count from its verified receipt.
             identity, records, opaque, bad = cls.parse(source_format, raw, hint, legacy=True)

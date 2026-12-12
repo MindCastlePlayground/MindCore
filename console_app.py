@@ -104,7 +104,7 @@ class Console:
                 'records': self.transfers(), 'routes': [
                     {k: r[k] for k in ('source','target','relation','return_mode','new','resume','live',
                                         'new_branch','transport','native_resume_by_id','resume_model_condition',
-                                        'compact_before','compact_after','source_file_condition')}
+                                        'compact_before','compact_after','source_file_condition','desktop_replay')}
                     for r in self.routes]}
 
     def quota(self, data):

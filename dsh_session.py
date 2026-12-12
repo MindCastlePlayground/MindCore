@@ -14,7 +14,7 @@ from pathlib import Path
 
 class DshSession:
     VERSION = 4
-    IMPORT_REVISION = 2
+    IMPORT_REVISION = 3
     LOG_NAME = "session.v4.jsonl.zstd"
     NAMESPACE = uuid.UUID("c539e638-9a04-4c65-9df0-a15f3c462d48")
 
@@ -60,7 +60,8 @@ class DshSession:
         pre-existing valid prefix is retained, including later native events.
         """
         home, project = Path(home).resolve(), Path(project).resolve()
-        # Older imports can no longer be restored after DSH writes a system prompt to them.
+        # Older imports may lack the system head or Desktop's turn/end reason.
+        # Reimport into a fresh ID, leaving existing sessions and receipts intact.
         fingerprint = json.dumps(
             {"identity": str(identity), "project": str(project), "importRevision": cls.IMPORT_REVISION},
             ensure_ascii=False, sort_keys=True, separators=(",", ":"),
@@ -184,7 +185,7 @@ class DshSession:
                 if open_step:
                     event("step/end", {"turn": turn, "step": step})
                     open_step = False
-                event("turn/end", {"turn": turn})
+                event("turn/end", {"turn": turn, "reason": {"kind": "completed"}})
                 open_turn = False
             if not open_turn:
                 turn += 1
@@ -223,7 +224,7 @@ class DshSession:
         if open_turn and open_step:
             event("step/end", {"turn": turn, "step": step})
         if open_turn:
-            event("turn/end", {"turn": turn})
+            event("turn/end", {"turn": turn, "reason": {"kind": "completed"}})
         return desired
 
     @staticmethod
@@ -272,6 +273,9 @@ class DshSession:
         result = dict(record)
         result.pop("time", None)
         result.pop("createdAt", None)
+        if result.get("type") == "turn/end" and "reason" not in result["data"]:
+            # A return written by revision 2 must still be recognized on retry.
+            result["data"] = {**result["data"], "reason": {"kind": "completed"}}
         if result.get('type') == 'session/title':
             result['data'] = {key: value for key, value in result['data'].items() if key != 'title'}
         return result

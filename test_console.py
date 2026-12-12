@@ -26,6 +26,16 @@ def test_fixed_cycle():
         forecast({**sample, 'total': float('inf')}, now)
 
 
+def test_desktop_evidence_follows_the_source_and_does_not_open_an_unconfigured_route(tmp_path):
+    jobs = Jobs(tmp_path / 'jobs.db')
+    with patch('agent_matrix.inventory', return_value={'dsh': {}, 'kimi-code': {}, 'void': {}}):
+        routes = Console(jobs, tmp_path, tmp_path / 'backup').state()['routes']
+    to_void = {r['source']: r for r in routes if r['target'] == 'void'}
+    assert to_void['dsh']['desktop_replay']['tested_version'] == '1.99.30044'
+    assert to_void['dsh']['relation'] == 'unverified' and not to_void['dsh']['live']
+    assert to_void['kimi-code']['desktop_replay'] is None
+
+
 @pytest.mark.parametrize('target', ['void', 'workbuddy'])
 def test_offline_console_uses_only_configured_profile(tmp_path, target):
     jobs = Jobs(tmp_path / 'jobs.db')

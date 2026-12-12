@@ -18,7 +18,7 @@ from pathlib import Path
 from opencode_session import OpenCodeSession
 from test_roundtrip_matrix import CANONICAL, DELTA, append_target, original, read_rows
 from test_transfer_matrix import (
-    OPEN_CODE_MODEL, ROOT, STORAGE, canonical, fixture_rows, run_cli,
+    OPEN_CODE_MODEL, ROOT, STORAGE, canonical, fixture_rows, matrix_run, run_cli,
     safe_env, seed_sources, source_options, target_raw, write_json,
 )
 from test_zcode_store_fixture import init_zcode_home
@@ -182,8 +182,7 @@ def main():
     if args.workers < 1:
         parser.error("--workers must be positive")
     cli = Path(OpenCodeSession.executable(None, desktop=True)).resolve(strict=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    run_root = BRANCH_ROOT / f"run-{stamp}"
+    run_root = matrix_run(BRANCH_ROOT)
     project = BRANCH_ROOT / "p"
     project.mkdir(parents=True, exist_ok=True)
     rows = fixture_rows()

@@ -27,6 +27,16 @@ PROMPT = "Which checkpoint code did I ask you to remember? Reply with just the c
 ACK = "I will remember it."
 
 
+def matches_history(order, expected, allow_context=False):
+    # Kimi inserts environment reminders as separate user messages.
+    if allow_context:
+        order = [(role, body) for role, body in order if role != "user" or
+                 any(role == r and json.dumps(t)[1:-1] in body for r, t in expected)]
+    return len(order) >= len(expected) and all(
+        a == b and json.dumps(text)[1:-1] in content
+        for (a, content), (b, text) in zip(order[-len(expected):], expected))
+
+
 class Chat(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -42,16 +52,16 @@ class Chat(BaseHTTPRequestHandler):
         messages = request["messages"]
         order = [(m["role"], json.dumps(m.get("content"))) for m in messages if m["role"] != "system"]
         expected = state.history + [("user", PROMPT)]
-        if (request.get("model") != state.model or not request.get("stream") or len(order) < len(expected) or
-                not all(a == b and json.dumps(text)[1:-1] in content
-                        for (a, content), (b, text) in zip(order[-len(expected):], expected))):
-            print("Rejected request, roles", [a for a, _ in order], flush=True)
+        if (request.get("model") != state.model or not request.get("stream") or
+                not matches_history(order, expected, getattr(state, "allow_context", False))):
+            print("Rejected request", request.get("model") == state.model, bool(request.get("stream")),
+                  [(a, [t in content for _, t in expected]) for a, content in order], flush=True)
             return self.send_error(422)
         with state.lock:
             if state.called:
                 return self.send_error(409)
             state.called = True
-        print("Void submitted the imported history and the new question", flush=True)
+        print("Desktop submitted the imported history and the new question", flush=True)
         try:
             response = go_provider.complete("\n".join(f"{r}: {s}" for r, s in expected),
                                             model=state.model, session_id=state.session, max_tokens=512)

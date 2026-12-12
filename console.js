@@ -87,6 +87,12 @@ function preview() {
 }
 function renderMatrix() {
   const rows=state.routes.filter(r=>r.source===$('fromAgent').value)
+  const verified=rows.filter(r=>r.desktop_replay)
+  const replay=$('desktopReplay')
+  replay.hidden=!verified.length
+  replay.innerHTML=verified.length?'<strong>桌面实测</strong> · '+verified.map(r=>
+    esc(r.target)+' '+esc(r.desktop_replay.tested_version)+(r.relation==='unverified'?'（本机待配置）':'')).join('、')+
+    '<br>完整历史和仅摘要两种模式均在独立配置下通过续聊、重启和回迁。':''
   $('routes').innerHTML=tbl(['接收方','流转','回原会话','新建','续接','原位投递','后台通道'],rows.map(r=>[
     r.target,r.source_file_condition&&r.relation!=='unverified'?(r.source==='gemini-app'?'Takeout 及聊天 ID':'仅导出文件'):relation[r.relation],r.return_mode==='append'?'追加':r.return_mode?'排队':'—',r.new?'支持':'—',
     r.native_resume_by_id?'按 ID':r.resume?'按文件':'—',r.live?'需绑定':'—',

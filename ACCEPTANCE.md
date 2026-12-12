@@ -15,7 +15,7 @@
 | 回新会话 | 本机独立存储 144/144，加上 Gemini CLI 格式为 169/169。核对新 ID 或文件、重复执行、完整 24 项再迁出、原件和中转会话不变 | Codex 用原生 fork，Claude 复制历史及已归档资产，其他存储要求 `--allow-projection`。这组用例不调用模型 |
 | 扩展兼容测试 | 加上本机未安装的 Gemini CLI 格式，正向 324/324、只读迁出 90/90、原会话回迁 169/169 | 包含上述本机子集。合成存储能读写不代表原生应用能显示 |
 | 中控台 | Chrome 桌面宽 1400、移动宽 390。完成合成 Claude → DSH → 原 Claude 增量回迁、Void → Aider、Void → ZCode → DSH、Void → WorkBuddy → DSH、会话 ID 错误提示、ZCode 模型格式错误提示、TRAE 项目内文件迁出和越界路径拦截、Gemini Takeout → DSH 单聊迁出和无效 ID 拦截。检查键盘交换方向、只读来源、委派树、审计、矩阵与额度 | 周期过 3/7 时预期为 42.86%，手填 55%。未获取各厂商的实时账单 |
-| 自动化 | `python -B -m pytest -q --tb=short -rs --ignore=test_readonly_matrix.py` 按末次结果通过 167 项。`test_readonly_matrix.py` 分批通过 8 组共 144 个方向，含 Void、旧结构 ZCode 和 WorkBuddy 各 18 个方向，与上面矩阵交叉 | 未配置 `MINDCORE_GEMINI_ENTRYPOINT`，跳过 Gemini 原生回环 1 项。合成格式测试独立执行 |
+| 自动化 | `python -B -m pytest -q --tb=short -rs --ignore=test_readonly_matrix.py` 在本次桌面修复前通过 167 项。`test_readonly_matrix.py` 分批通过 8 组共 144 个方向，含 Void、旧结构 ZCode 和 WorkBuddy 各 18 个方向，与上面矩阵交叉 | 未配置 `MINDCORE_GEMINI_ENTRYPOINT`，跳过 Gemini 原生回环 1 项。合成格式测试独立执行 |
 
 **委派并发。** 6 个线程同时向同一任务库申请不同目录，默认只接受 4 个任务，释放名额后允许再派。用 `MINDCORE_MAX_JOBS=6` 单独测试，5 个目录已占用时，同一目录、父目录和子目录仍拒绝新建，第 6 个独立目录可以执行。测试只核对任务库的登记与领取，不启动模型。
 
@@ -42,7 +42,8 @@ WorkBuddy 以 ID 和文件作为来源合成验证，分别迁往 18 个目标�
 | Codex 0.177.1、Antigravity CLI 1.5.10、DSH、Grok Build CLI 1.0.92 | 原生模型通过迁入、同 ID 续聊和回迁。Grok 当前会话使用 `grok-4.7`，另一次调用超时 | 不推断桌面侧边栏和重启结果 |
 | OpenCode 2.4.2 | 默认模型通过新建和续接。Go `kimi-k3` 通过迁入续聊与回迁。以 OpenCode 为来源另测 DSH 回迁，原 ID 下一轮答对只出现在回迁增量里的口令，重导出角色和顺序正确，重复回迁后队列为空 | CLI 已消费。另在中控台中分别复查“已入队”和“已载入原会话历史”。未重启当前桌面 |
 | Codex、Kimi Code 2.3.1、Aider 0.86.2 | 分别使用 Go `gpt-6-luna`、`kimi-k3`、`kimi-k3` 通过迁入、续聊和回迁。Kimi 原生请求被拒。Aider 通过原历史文件恢复 | Go 额度单列。Aider 不提供原生会话 ID |
-| Codex Desktop 26.1209.2770.0、DSH Desktop 0.2.3-alpha.2、Kimi Desktop 1.4.3、OpenCode Desktop 2.4.2 | 四个桌面对应的运行时分别通过迁入、续聊和回迁。DSH 走原生，其余三项按上行或 OpenCode 行显式选择 Go | Codex 官方应用工具另通过读取、向同一迁入线程投递和获得新轮次回复。旧 Bridge 管道报 `Codex pipe I/O failed`，两条路径分列 |
+| Codex Desktop 26.1209.2770.0 | 官方应用工具通过读取、向同一迁入线程投递和获得新轮次回复 | 旧 Bridge 管道报 `Codex pipe I/O failed`。未验证日常窗口重启 |
+| Kimi Desktop 1.4.3、DSH Desktop 0.2.3-alpha.2、OpenCode Desktop 2.4.2 | 三条迁入路径均通过[原生窗口续聊、重启与回迁](#desktop-replay)。每条各验完整历史和仅摘要 | 仅对应已测方向和独立配置。桌面使用 Go，CLI 原生计费结果另列 |
 | Claude Code 2.1.284、Claude Desktop Code 6.28899.6.0、Antigravity Desktop 2.40.0 | 三者的迁入材料均通过 Go 单独核验。Claude CLI 另以 `--model claude-opus-5-5 --effort medium` 接本地测试回环，恢复同一 ID，回环只向 Go 提交合成口令，答复写回原文件 | 原生 Claude 模型请求返回 400。回环仅作测试，参见 [Claude 网关的协议限制](https://code.claude.com/docs/en/llm-gateway-protocol)。材料验证不证明桌面接入、原生推理或生产网关可用 |
 | Void 1.99.30044 | 合成 DSH → Void 在普通历史和只保留摘要两种模式下均通过。OpenAI 兼容测试服务核对完整的历史和问题，只把已核实的合成文字交给 Go `kimi-k3`。重启后答案仍在，返回 DSH 原 ID 仅追加一问一答，重复回迁原文件不变 | Void 使用独立配置。只有摘要时，历史标题在首次提问前显示 `""`。使用默认自定义模型设置曾出现截断，复测条件见下方 |
 | ZCode Desktop 3.14.5 自带运行时 0.16.9 | 合成 DSH → ZCode → DSH 完整历史、接收端仅摘要两种模式均按原生 ID 续聊并返回一问一答。回环只把核对过的合成文字交给 Go `kimi-k3`。后台新建、按任务 ID 续接原会话、收件与确认也通过 | 日常库只读，测试使用隔离配置。桌面启动日志两次提示最低版本 3.15.1，主窗口未能打开，侧栏显示、重启与原位投递均未通过验收 |
@@ -50,6 +51,28 @@ WorkBuddy 以 ID 和文件作为来源合成验证，分别迁往 18 个目标�
 | 五种只读来源及旧结构 ZCode | 用合成历史分别迁至 Aider，Go `kimi-k3` 六次均答对口令。另测 Grok Agents 口令只在压缩前的归档中，答复正确 | 验证接手端能使用历史。本项仅调用 Aider 接手端的模型 |
 | Grok App 0.2.50 | 本地 API 回环通过新建、续接、项目匹配、排队、超时和拒用旧预览 | 本机宿主未联调。[独立目录仍可能使用 CLI 认证](https://github.com/RongleCat/grok-app/blob/v0.2.50/src-tauri/src/agent_proc_home.rs)，未用日常账号测试 |
 | 后台任务 | Codex 显式 Go 新建、按任务 ID 续接同一线程、收件和确认。委派按主控和上级任务归档 | 插件包生成经过验证，未在各宿主启用。其余仅识别安装的桌面见[需求矩阵](REQUIREMENTS.md#matrix) |
+
+<a id="desktop-replay"></a>
+
+**独立窗口续聊。** 下表三条路径各执行两次。第一次迁入完整的合成对话，第二次用 `--compact after --compact-provider opencode-go --compact-model kimi-k3 --keep-recent 0` 迁入，接收端只见摘要。每次都在原生窗口提问，问题中没有口令。回环服务核对桌面提交的完整历史或摘要、角色、顺序和问题，只向 Go 发送指定的合成正文。答对后关闭并重开应用，核对同一会话、项目和回答。回到原 ID 只增加一问一答，原字节前缀不变，再次回迁没有重复写入。
+
+| 迁出入口 → 目标桌面 | 完整历史续聊 | 仅摘要时的压缩 + 续聊 | 本机 `.mindcore/` 下的证据目录，依次为完整历史和仅摘要 |
+| --- | ---: | ---: | --- |
+| DSH → Kimi Code 1.4.3 | 192 | 445 + 214 | `ki-window-srz7exy_`、`ki-window-0381863_` |
+| Kimi Code CLI → DeepSeek Harness 0.2.3-alpha.2 | 183 | 519 + 288 | `ds-window-dnneluw6`、`ds-window-8520_xty` |
+| DSH → OpenCode 2.4.2 | 189 | 700 + 267 | `oc-window-kw_sqwom`、`oc-window-vsr4z6cz` |
+
+计量单位为 Go `kimi-k3` 返回的 token。六组共 2,997，另一次 Kimi 仅摘要迁入在窗口显示前失败，压缩已用 572（`ki-window-sbcj6jwt`），合计 3,569。各成功目录下的 `reopened.png` 记录重启结果。两次完整历史测试在 Kimi、DSH 窗口回答后发现回迁内容有误，修复后用已落盘的同一批记录复验回迁。独立配置不涉及日常账号的模型额度，也未验证向已打开会话直接投递。
+
+- **Kimi。** 仅摘要且 `lastPrompt` 为空时，侧栏显示“暂无项目”。现在使用标题作为索引预览，原生压缩区显示“查看摘要”，正文没有虚构提问。读取桌面分段回答时保留文本，跳过签名思考，与 CLI 重复落盘的同一回答只计一次。
+- **DSH。** 旧记录缺少 `turn/end` 的结束原因时，CLI 可读但窗口加载失败。新迁入生成修正版 ID，旧记录和回执保留。首次打开前列表可能显示“未命名”。回迁时排除运行环境、技能目录、时间和指令注入，原始快照仍保存这些记录。
+- **OpenCode。** 使用[独立测试目录](https://github.com/anomalyco/opencode/blob/v2.4.2/packages/desktop/src/main/lifecycle/configure.ts)，只允许测试代理转发至指定本机服务端口。完整历史的搜索结果显示上级仓库名 `MindCore`，按 ID 检查原生目录仍为 `mc-demo`。本组通过窗口搜索和原生导出核对，以下桌面脚本仅覆盖 Kimi 与 DSH。
+
+**中控台复验。** 在 1400 和 390 两种宽度下切换发起方。DSH 显示三条桌面实测结果，未指定 Void 配置时单独标明。用方向键切换到 Kimi Code 时仅显示 DSH Desktop，切到 OpenCode 则清空提示。每次仍有 24 条方向。截图在本机 `.mindcore/ui-dregodoy/replay-*.png`。
+
+桌面历史、压缩、快照兼容、分支、矩阵和中控台定向用例共通过 46 项。并发执行的回迁测试曾因时间戳相同共用目录，改为每次独占目录后，DSH 与 Kimi 双向回原会话均通过（`roundtrip-20261212T224844891576Z`、`roundtrip-20261212T224845052617Z`），另测回新会话 4/4（`run-20261212T224722833876Z`）。
+
+**其他桌面。** 本机 Claude Code 2.1.284 低于[官方 `--desktop --resume` 入口](https://code.claude.com/docs/en/desktop#coming-from-the-cli)要求的 2.1.285。链接打开和桌面内恢复另验，独立配置还需要[桌面进程使用同一目录](https://code.claude.com/docs/en/desktop#environment-variables-in-local-sessions)。Antigravity 独立配置还需[登录](https://antigravity.google/docs/install/)和[定位会话](https://antigravity.google/docs/search/)。把 CLI 会话导入为副本不能证明桌面打开了原 ID。
 
 **Gemini App 只读迁出。** 用两条交错的合成聊天验证 `MyActivity.json`，选中的活动保留对象原文，源文件字节不变。另一条的标记未进入快照、迁入内容或压缩材料。迁出前和接收后两次真实 Go 摘要分别消耗 474 和 679 个 token，常规测试改用模拟响应逐项检查发送内容。另用 `python -B test_readonly_replay.py --run-go --go-model kimi-k3 --source gemini-app` 验证 Aider 续聊，单独计费。桌面和手机宽度的中控台截图在 `.mindcore/ui-dregodoy/takeout*.png`。未访问实际账号或验证 Gemini App 写回。
 
@@ -74,6 +97,9 @@ python -B test_branch_matrix.py --all --workers 6
 python -B live_acceptance.py opencode --transfer --model opencode-go/kimi-k3 --compact after --compact-provider opencode-go --compact-model kimi-k3 --long
 python -B live_acceptance.py opencode --consume-queue --model opencode-go/kimi-k3
 python -B test_claude_replay.py --run-go --go-model kimi-k3
+# 中文桌面、Playwright、Git 和 zstd。另加 --summary-only 会多调用一次 Go 生成摘要。
+python -B test_native_desktop.py --target kimi-desktop --exe 'D:\Code\soft\KimiCode\Desktop\Kimi Code.exe' --go-model kimi-k3
+python -B test_native_desktop.py --target dsh-desktop --exe "$env:LOCALAPPDATA\Programs\DeepSeek Harness\DeepSeek Harness.exe" --go-model kimi-k3
 python -B test_readonly_replay.py --run-go --go-model kimi-k3
 python -B test_zcode_replay.py --run-go --go-model kimi-k3
 python -B test_zcode_replay.py --run-go --go-model kimi-k3 --summary-only
@@ -171,7 +197,7 @@ python -m pytest -q test_mcp_reconnect.py
 | DeepSeek Harness Desktop 0.2.1-rc.5 → 0.2.3-alpha.2 | 新版自带 ACP 在旧会话的隔离副本中按原 ID 续聊，本地模拟模型应答持久化，原有的单个无摘要压缩点仍可读取。另用含摘要的样本核对了模型请求、MCP 重连和回迁。 |
 | Codex 旧版迁移回执与快照 | 当前版本可验证旧投影，使用旧回执检查原会话增量，并识别混合版本快照间的新增历史。按新规则重新迁入时移除重复压缩摘要，旧 ID 与原始日志保留。 |
 | Kimi Code 旧版压缩气泡 | 旧日志和回执仍可读取，重新迁移生成稳定的修复版 ID。修复版写入原生压缩事件，保留压缩前后的历史。原生 CLI 能载入。 |
-| Kimi Desktop 1.4.2.0 → 1.4.3.0 | 正式签名的安装包覆盖安装成功。新版桌面打开旧迁入 ID `ses_fb53af650f9d53499717a80ca37fa609`，多轮历史可读。桌面提交新问题后报模型请求失败。原生压缩记录已在存储中验收，桌面没有独立压缩区块的通过证据，线上回答和重开后的持久化尚未通过。 |
+| Kimi Desktop 1.4.2.0 → 1.4.3.0 | 正式签名的安装包覆盖安装成功。新版桌面打开旧迁入 ID `ses_fb53af650f9d53499717a80ca37fa609`，多轮历史可读。桌面提交新问题后报模型请求失败。该次升级只验证到历史显示。另用隔离配置和 Go 通过[桌面压缩区、续聊与重启复验](#desktop-replay)。 |
 | Kimi Code CLI 2.3.1 | 同一迁入会话的隔离副本以原 ID 接回环模型续聊，记录从 18 项增至 20 项，压缩点仍为一个。模型请求含压缩前后的已知事实，原会话日志保持原样。 |
 | Codex Desktop 26.1117.4957.0 → 26.1120.5083.0（Windows 包版本） | Windows 已部署新包。旧进程运行期间延迟注册，新版桌面续聊及兼容验收须在重启完成后执行。 |
 | Gemini CLI 0.71.1 | 原生 `--list-sessions` 和 `--resume` 打开迁入 ID `ebb15e6b-cc48-5e20-88f1-b58c808b72b5`。本地回环请求携带压缩摘要一次，回答写回同一 ID。随后将 Gemini 实际生成的两条消息回迁到隔离的原 Claude 会话 `3e0d87b5-7a13-5a39-8b0b-1d9dfcf7d4b4`。 |

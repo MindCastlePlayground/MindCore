@@ -4,7 +4,6 @@ import argparse
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
 from itertools import product
 from pathlib import Path
 from shutil import copytree
@@ -16,7 +15,7 @@ from session_flow import SessionFlow
 from acceptance_cases import STORAGE_ALIAS
 from test_transfer_matrix import (
     ARTIFACT_ROOT, OPEN_CODE_MODEL, ROOT, STORAGE, canonical, fixture_rows, safe_env,
-    run_cli, seed_codex, seed_sources, source_options, target_raw,
+    matrix_run, run_cli, seed_codex, seed_sources, source_options, target_raw,
 )
 from test_zcode_store_fixture import init_zcode_home
 
@@ -248,8 +247,7 @@ def main():
                              (args.target,) if args.target else CANONICAL))
     else:
         pairs = list(zip(CANONICAL, (*CANONICAL[1:], CANONICAL[0])))
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    root = ARTIFACT_ROOT / f"roundtrip-{stamp}"
+    root = matrix_run(ARTIFACT_ROOT, "roundtrip")
     project = ARTIFACT_ROOT / "p"
     project.mkdir(parents=True, exist_ok=True)
     rows = fixture_rows()

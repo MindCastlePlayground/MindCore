@@ -110,6 +110,16 @@ def test_directional_fields_and_filters():
     assert '仅 OpenCode Go' in render(matrix(source='agy', target='aider'))
 
 
+def test_desktop_replay_is_for_a_specific_direction_and_does_not_enable_live_dispatch():
+    rows = [r for r in matrix() if r['desktop_replay']]
+    assert {(r['source'], r['target']) for r in rows} == {
+        ('dsh', 'void'), ('dsh', 'kimi-desktop'), ('kimi-code', 'dsh-desktop'), ('dsh', 'opencode-desktop')}
+    assert all(r['desktop_visible'] == 'tested-isolated' and not r['live'] for r in rows)
+    assert '0.2.3-alpha.2' in render(rows)
+    assert matrix('dsh-desktop', 'kimi-desktop')[0]['desktop_visible'] == 'unverified'
+    assert matrix('kimi-desktop', 'dsh')[0]['desktop_replay'] is None
+
+
 def test_invalid_aliases_raise_value_error():
     for kwargs in ({'source': 'not-registered'}, {'target': 'not-registered'}):
         try:

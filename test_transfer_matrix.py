@@ -145,6 +145,19 @@ def seed_codex(codex_seed_root, project, claude_home, claude_id):
     return codex_seed_target, codex_id
 
 
+def matrix_run(root, prefix="run"):
+    # Two Windows workers can observe the same timestamp. Reserve the
+    # directory before spawning clients that populate the fixture stores.
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    path = root / f"{prefix}-{stamp}"
+    try:
+        path.mkdir(parents=True)
+    except FileExistsError:
+        path = root / f"{prefix}-{stamp}-{os.getpid()}"
+        path.mkdir()
+    return path
+
+
 def seed_sources(run_root, project, rows, opencode_cli):
     homes = {name: run_root / "source-homes" / name
              for name in set(STORAGE.values()) - {"codex"}}
@@ -431,8 +444,7 @@ def main():
         parser.error("workers, timeout, and limit must be positive")
     opencode_cli = Path(OpenCodeSession.executable(None, desktop=True)).resolve(strict=True)
     opencode_cli_alias = Path(OpenCodeSession.executable(None, desktop=False)).resolve(strict=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    run_root = ARTIFACT_ROOT / f"run-{stamp}"
+    run_root = matrix_run(ARTIFACT_ROOT)
     # Grok and Kimi encode the project path inside one directory segment. Keep
     # this stable workdir short to stay within Windows' native path limit.
     project = ARTIFACT_ROOT / "p"
