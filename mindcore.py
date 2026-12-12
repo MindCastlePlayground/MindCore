@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from uuid import UUID
 
-from agent_matrix import CLIENTS, READ_ONLY, matrix, render
+from agent_matrix import CLIENTS, PROFILE_TARGETS, READ_ONLY, matrix, render
 from agent_runner import AgentError, MINDCORE_VERSION, Runner
 from agy_session import AgySession
 from aider_session import AiderSession
@@ -25,6 +25,7 @@ from gemini_session import GeminiSession
 from kimi_session import KimiSession
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
+from void_history import VoidHistory
 
 
 class RpcError(RuntimeError):
@@ -457,10 +458,10 @@ class Migration:
 
 
 class PortableMigration:
-    TARGETS = (*CLIENTS, 'agy-desktop')
+    TARGETS = (*CLIENTS, *PROFILE_TARGETS)
     SOURCES = (*TARGETS, *READ_ONLY)
     RETURN_ADAPTERS = {'dsh': DshSession, 'kimi': KimiSession, 'agy': AgySession, 'grok': GrokSession,
-                       'gemini': GeminiSession, 'aider': AiderSession}
+                       'gemini': GeminiSession, 'aider': AiderSession, 'void': VoidHistory}
     FILE_ADAPTERS = RETURN_ADAPTERS
     SESSION_HOMES = {'aider': ('MINDCORE_AIDER_HOME', '.mindcore/aider'),
                      'dsh': ('DSH_HOME', '.dsh'), 'kimi': ('KIMI_CODE_HOME', '.kimi-code'),
@@ -468,6 +469,10 @@ class PortableMigration:
 
     @classmethod
     def session_home(cls, kind, override):
+        if kind == 'void':
+            if not override:
+                raise ValueError('写入 Void 需要用 --target-home 指定已关闭的独立配置目录')
+            return VoidHistory.writable_home(override)
         if kind == 'agy-desktop':
             return (override or Path.home() / '.gemini' / 'antigravity').resolve()
         if kind == 'gemini':
@@ -486,6 +491,8 @@ class PortableMigration:
     @classmethod
     def source(cls, args):
         provider = SessionFlow.FORMATS[args.provider]
+        if provider == 'trae-export' and (not args.source_file or not args.source_file.name.lower().endswith('.chat.json')):
+            raise ValueError('TRAE IDE 仅支持 --source-file 指定的 VS Code Chat 导出文件（*.chat.json）')
         if args.source_file:
             if args.provider == 'claude-desktop' and args.source_file.suffix.lower() == '.json':
                 return ClaudeSession.desktop_source(args.source_file, args.claude_home)
@@ -500,8 +507,16 @@ class PortableMigration:
             from cursor_history import CursorHistory
             return CursorHistory.source(home or Path(os.environ['APPDATA']) / 'Cursor', session)
         if provider == 'void':
-            from void_history import VoidHistory
             return VoidHistory.source(home or Path(os.environ['APPDATA']) / 'Void', session)
+        if provider == 'zcode':
+            from zcode_history import ZCodeHistory
+            return ZCodeHistory.source(home or Path.home() / '.zcode', session)
+        if provider == 'grok-app':
+            from grok_app import GrokAppHistory
+            return GrokAppHistory.source(home or GrokAppHistory.default_home(), session)
+        if provider == 'grok-agents':
+            from grok_agents_history import GrokAgentsHistory
+            return GrokAgentsHistory.source(cls.session_home('grok', home), session)
         if args.provider == 'agy-desktop':
             return AgySession.source(cls.session_home('agy-desktop', home), session)
         if provider == 'codex':
@@ -542,6 +557,9 @@ class PortableMigration:
                             if isinstance(meta.get(key), list):
                                 roots.extend(Path(p) for p in meta[key] if isinstance(p, str) and p)
                         break
+        elif args.provider == 'grok-agents':
+            from grok_agents_history import GrokAgentsHistory
+            roots.extend(GrokAgentsHistory.workspace_paths(run / 'source' / data['raw_file']))
         roots.extend(getattr(args, 'root', None) or [])
         if source_project:
             roots.insert(0, source_project)
@@ -560,6 +578,8 @@ class PortableMigration:
 
     @classmethod
     def send(cls, args):
+        if args.target == 'void':
+            cls.session_home('void', args.target_home)
         opencode_modes = ('opencode', 'opencode-desktop')
         if args.target in opencode_modes or (args.provider in opencode_modes and not args.source_file):
             desktop = 'opencode-desktop' in (args.provider, args.target)
@@ -640,6 +660,11 @@ class PortableMigration:
                 print(f'Claude Code 会话 {session}，{len(rows)} 项正文及压缩记录')
         receipt = {**result, 'provider': args.target, 'projectMapping': mapping,
                    'sourceProvider': args.provider, 'sourceSessionId': data['native_session_id']}
+        if args.target == 'void':
+            print('自定义模型请在 Void 高级设置中核实上下文窗口和输出预留，以免历史被截断')
+            if not any(row['kind'] == 'message' and row.get('role') == 'user' for row in rows):
+                receipt['voidUntitled'] = True
+                print('在 Void 历史中打开 ""，首次提问后会显示问题标题')
         if args.model:
             receipt['requestedModel'] = args.model
         if compaction:
@@ -685,7 +710,10 @@ class PortableMigration:
         kind = SessionFlow.FORMATS[provider]
         session = receipt.get('sessionId') or receipt['threadId']
         home = Path(locator['targetHome']) if locator.get('targetHome') else None
-        if kind == 'opencode' and not initial:
+        if kind == 'void':
+            raw, _, _ = VoidHistory.source(home, session)
+            hint = session
+        elif kind == 'opencode' and not initial:
             executable = opencode_cli or (Path(locator['opencodeCli']) if locator.get('opencodeCli') else None)
             raw = OpenCodeSession.export_session(home, Path(locator['project']), session, executable,
                                                  locator.get('targetOpenCodeDb')).encode('utf-8')
@@ -707,6 +735,8 @@ class PortableMigration:
     def save_return_point(cls, args, receipt, data, source, home, project, projected=None):
         kind = SessionFlow.FORMATS[data['provider']]
         if kind not in ('codex', 'claude', 'opencode') and kind not in cls.RETURN_ADAPTERS:
+            return
+        if kind == 'void' and (args.source_file or not args.source_home or VoidHistory.is_default(args.source_home)):
             return
         projected = data['records'] if projected is None else projected
         locator = {'project': str(project), 'rowCount': len(projected),
@@ -733,7 +763,11 @@ class PortableMigration:
             if (not args.source_file or desktop_index
                     or source.resolve().parent.parent == claude_home / 'projects'):
                 locator['originalFile'] = str(source.resolve())
-        if kind in cls.RETURN_ADAPTERS:
+        if kind == 'void':
+            source_home = args.source_home.resolve()
+            locator['originalVoidHome'] = str(source_home)
+            locator['originalFile'] = str(source_home / 'User' / 'globalStorage' / 'state.vscdb')
+        elif kind in cls.RETURN_ADAPTERS:
             folder = {'agy': 'conversations', 'gemini': 'tmp', 'aider': 'projects'}.get(kind, 'sessions')
             source_home = cls.session_home('agy-desktop' if args.provider == 'agy-desktop' else kind, args.source_home)
             root = source_home / folder
@@ -790,7 +824,7 @@ class PortableMigration:
         source = SessionFlow.verify(args.original)
         provider = SessionFlow.FORMATS[source['provider']]
         if provider not in ('codex', 'claude', 'opencode') and provider not in cls.RETURN_ADAPTERS:
-            raise ValueError('回迁原会话支持 Codex、Claude Code、OpenCode 2.x、DSH v4、Kimi Code、Antigravity、Grok CLI、Aider 和 Gemini CLI JSONL')
+            raise ValueError('回迁原会话支持 Codex、Claude Code、OpenCode 2.x、DSH v4、Kimi Code、Antigravity、Grok CLI、Aider、Void 和 Gemini CLI JSONL')
         if source['invalid_lines']:
             raise ValueError('来源存在无法解析的记录，请检查快照')
         if args.migration:
@@ -1073,6 +1107,7 @@ class Cli:
         console.add_argument('--project', type=Path, default=Path.cwd())
         console.add_argument('--backup-dir', type=Path, default=Path('.mindcore/migrations'))
         console.add_argument('--port', type=int, default=8767)
+        console.add_argument('--void-home', type=Path, help='启用 Void 写入，指定关闭窗口后的独立用户数据目录')
         capabilities.add_argument('--json', action='store_true')
         bridge = BridgeCLI(commands.add_parser('bridge', help='绑定桌面会话、诊断、问答和双端协作'))
         TaskCLI.register(commands)

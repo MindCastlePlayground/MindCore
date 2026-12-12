@@ -33,6 +33,7 @@ from kimi_session import KimiSession
 from mindcore import Codex, PortableMigration
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
+from void_history import VoidHistory
 
 
 ROOT = Path(__file__).resolve().parent
@@ -40,13 +41,13 @@ ARTIFACT_ROOT = ROOT / ".mindcore" / "transfer-matrix"
 SOURCE_ALIASES = (
     "claude-code", "claude-desktop", "codex", "codex-desktop",
     "opencode", "opencode-desktop", "dsh", "dsh-desktop",
-    "kimi-code", "kimi-desktop", "agy", "agy-desktop", "grok", "gemini-cli", "aider",
+    "kimi-code", "kimi-desktop", "agy", "agy-desktop", "grok", "gemini-cli", "aider", "void",
 )
 TARGET_ALIASES = (
     "claude-code", "claude-desktop", "codex", "codex-desktop",
     "opencode", "opencode-desktop", "kimi-code", "kimi-desktop",
     "dsh", "dsh-desktop", "agy", "grok", "gemini-cli",
-    "agy-desktop", "aider",
+    "agy-desktop", "aider", "void",
 )
 STORAGE = {
     "claude-code": "claude", "claude-desktop": "claude",
@@ -55,7 +56,7 @@ STORAGE = {
     "dsh": "dsh", "dsh-desktop": "dsh",
     "kimi-code": "kimi", "kimi-desktop": "kimi",
     "agy": "agy", "agy-desktop": "agy-desktop", "grok": "grok", "gemini-cli": "gemini",
-    "aider": "aider",
+    "aider": "aider", "void": "void",
 }
 OPEN_CODE_MODEL = "local/fixture"
 TITLE = "MindCore offline transfer matrix"
@@ -145,7 +146,7 @@ def seed_codex(codex_seed_root, project, claude_home, claude_id):
 
 def seed_sources(run_root, project, rows, opencode_cli):
     homes = {name: run_root / "source-homes" / name
-             for name in ("claude", "opencode", "dsh", "kimi", "agy", "agy-desktop", "grok", "gemini", "aider")}
+             for name in set(STORAGE.values()) - {"codex"}}
     for home in homes.values():
         home.mkdir(parents=True, exist_ok=True)
 
@@ -167,6 +168,7 @@ def seed_sources(run_root, project, rows, opencode_cli):
     grok_id, _ = GrokSession.import_rows(homes["grok"], project, rows, "matrix-grok-source", TITLE)
     gemini_id, gemini_path = GeminiSession.import_rows(homes["gemini"], project, rows, "matrix-gemini-source", TITLE)
     aider_id, _ = AiderSession.import_rows(homes["aider"], project, rows, "matrix-aider-source", TITLE)
+    void_id, _ = VoidHistory.import_rows(homes["void"], project, rows, "matrix-void-source", TITLE)
 
     ids = {"claude-code": claude_id, "claude-desktop": claude_id,
            "codex": codex_id, "codex-desktop": codex_id,
@@ -174,7 +176,7 @@ def seed_sources(run_root, project, rows, opencode_cli):
            "dsh": dsh_id, "dsh-desktop": dsh_id,
            "kimi-code": kimi_id, "kimi-desktop": kimi_id,
            "agy": agy_id, "agy-desktop": agy_desktop_id, "grok": grok_id,
-           "gemini-cli": gemini_id, "aider": aider_id}
+           "gemini-cli": gemini_id, "aider": aider_id, "void": void_id}
     source_archives = {}
     # Ensure each seeded physical source really projects to the expected rows.
     for alias in SOURCE_ALIASES:
@@ -207,6 +209,8 @@ def seed_sources(run_root, project, rows, opencode_cli):
             raw, native_hint = path.read_bytes(), None
         elif source_format == "gemini":
             raw, native_hint = gemini_path.read_bytes(), None
+        elif source_format == "void":
+            raw, native_hint = VoidHistory.source(homes["void"], void_id)[0], void_id
         else:
             path, _, _ = GrokSession.source(homes["grok"], grok_id)
             raw, native_hint = path.read_bytes(), None
@@ -242,6 +246,8 @@ def target_raw(target, receipt, target_home, project, opencode_cli, timeout):
     provider = receipt["provider"]
     session = receipt.get("sessionId") or receipt.get("threadId")
     source_format = SessionFlow.FORMATS[provider]
+    if source_format == "void":
+        return VoidHistory.source(target_home, session)[0], session
     if source_format == "codex":
         path, _, _ = PortableMigration.codex_source(target_home, session, timeout)
         return path.read_bytes(), None

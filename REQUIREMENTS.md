@@ -123,7 +123,7 @@
 | 迁移前压缩 | 本端先生成摘要，消耗本端账号额度，再交给对端 | 摘要及预算内的最近原文 |
 | 迁移后压缩 | 对端接收材料后先暂存，由对端模型生成摘要，消耗对端账号额度 | 同上。正式会话在预算检查通过后才创建 |
 
-只对可以交接的正文和可读压缩段生成摘要。原生记录、签名和密文留在原端快照。选择 OpenCode Go 时单独指定摘要模型，使用 Go 额度。摘要模型与续聊模型分别记录，任何失败都不得静默切换。`matrix --local --json` 的 `compact_before` 和 `compact_after` 列出各端可用的计费渠道。当前 Aider、Antigravity Desktop、Grok IDE 和 Void 没有原生摘要通道，选择相应端压缩须显式使用 Go。回迁按实际导入的前缀核对，只追加接手后的新增内容。
+只对可以交接的正文和可读压缩段生成摘要。原生记录、签名和密文留在原端快照。选择 OpenCode Go 时单独指定摘要模型，使用 Go 额度。摘要模型与续聊模型分别记录，任何失败都不得静默切换。`matrix --local --json` 的 `compact_before` 和 `compact_after` 列出各端可用的计费渠道。当前 Aider、Antigravity Desktop、Void 和五个仅迁出的桌面入口没有独立的原生摘要通道，选择相应端压缩须显式使用 Go。回迁按实际导入的前缀核对，只追加接手后的新增内容。
 
 **避免对端无法自救。** 一次塞入全部原文可能使模型连“请压缩”这条指令也无法受理。接收区只接收数据，每一块交给独立的短请求处理。计算时分别考虑目标窗口与摘要模型窗口，为系统指令、工具、摘要输出和下一轮续聊留空。单条消息过长也须分块，保留字符边界。多份摘要仍过长就继续分批合并。摘要无效、合并没有缩短、服务拒绝或预算不够时，保留原件和已完成的分块，停止创建目标会话。
 
@@ -249,7 +249,7 @@ Codex 主控会话
 | [ChatGPT Work](https://learn.chatgpt.com/docs/plugins) / [Claude Cowork](https://support.claude.com/en/articles/14128542-let-claude-use-your-computer-in-cowork) | 按各自宿主评估插件、任务入口与授权 | 分别核对工作会话、代码会话和具体执行环境，不继承 Codex 或 Claude Code 的接收结论 |
 | [Gemini for Windows](https://blog.google/innovation-and-ai/products/gemini-app/gemini-app-now-on-windows/) | 本机有桌面应用，先核对可开放的外部工具和任务入口 | 没有证据表明它能直接恢复 Gemini CLI 的项目会话 |
 
-**历史兼容和继续发现。** 本机还发现 Void，原项目说明[开发暂停](https://github.com/voideditor/void)。[Roo Code](https://github.com/RooCodeInc/Roo-Code-Docs/blob/main/docs/sunset.md)和 [iFlow CLI](https://github.com/iflow-ai/iflow-cli/commits)有停服公告，优先考虑旧记录读取。[通义灵码旧入口](https://help.aliyun.com/zh/lingma/agent)先与 Qoder CN 核实对应关系。本机另有 ChatGPT、Gemini、Grok 通用客户端或网页应用登记，单凭名称无法认定与开发会话互通。账号登录记录、原生对话记录和跨端可续接关系也须分别判断。
+**历史兼容和继续发现。** 本机还发现 Void，原项目说明[开发暂停](https://github.com/voideditor/void)。[Roo Code](https://github.com/RooCodeInc/Roo-Code-Docs/blob/main/docs/sunset.md)和 [iFlow CLI](https://github.com/iflow-ai/iflow-cli/commits)有停服公告，优先考虑旧记录读取。[通义灵码旧入口](https://help.aliyun.com/zh/lingma/agent)先与 Qoder CN 核实对应关系。Windows 应用登记中还会出现浏览器应用快捷方式，盘点时按图标路径区分，避免把 Grok 网页快捷方式的版本记在 Grok App 上。账号登录记录、原生对话记录和跨端可续接关系也须分别判断。
 
 [ACP 注册目录](https://github.com/agentclientprotocol/registry)还包含或可用于追查 AgentPool、Autohand Code、Blackbox AI、DeepAgents、fast-agent、Poolside、Stakpak、VT Code 等长尾实现。进入候选表前逐项核实官方发行方、维护状态、接口方向和实际宿主。新增版本保留旧名称和旧记录的识别规则，避免因更名重复登记。
 
@@ -295,11 +295,22 @@ Codex 主控会话
 | Antigravity CLI、Grok Build CLI | 可双向交接 | ACP 新建和续接 |
 | Aider | 按 Markdown 历史文件交接 | 显式 Go 模型，按文件续接，无原生会话 ID |
 | Antigravity Desktop | 可双向交接，独立于 CLI 的本地库 | 桌面运行时未接通 |
-| Grok Build IDE | 按 Cursor composer ID 只读迁出 | 仅迁出，未接通调用 |
-| Void | 依据[原生线程存储](https://github.com/voideditor/void/blob/main/src/vs/workbench/contrib/void/browser/chatThreadService.ts)和[消息类型](https://github.com/voideditor/void/blob/main/src/vs/workbench/contrib/void/common/chatThreadServiceTypes.ts)，按线程 ID 只读迁出。单独归档所选线程，迁出时显式指定项目 | 未接通调用 |
-| Grok Agents Window、ZCode、TRAE IDE、TRAE SOLO、WorkBuddy、Grok Bot、Gemini App、Grok App | 仅识别安装，无法确认可安全读写的本地会话接口 | 待核实，不能用另一款 CLI 或同品牌模型冒充这些桌面 |
+| Void | 按[原生线程](https://github.com/voideditor/void/blob/main/src/vs/workbench/contrib/void/browser/chatThreadService.ts) ID 选取单个会话。默认配置只读，已关闭的独立配置可接收、回原线程、回新线程 | 普通和仅摘要两种历史均通过桌面续聊、重启及回迁。自定义模型须核实窗口和预留，否则界面显示的全文可能在模型请求中被截断。未提供无人值守委派 |
+| Grok Build IDE | 3.33.23 沿用 Cursor 目录。按 composer ID 和气泡引用只读迁出 | 不借用 Grok CLI 会话 ID |
+| Grok Build Agents Window | 按 Agent Host 会话 ID 读取专属 SQLite 和 JSON。先恢复历次归档中被压缩的消息，再读取当前消息，过滤已计入的摘要。多根项目需指定接手目录，未挂载的根写入回执。缺项或顺序不明时中止 | 与 IDE、Grok CLI 分开定位 |
+| Grok App | [RongleCat 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50) 是 Grok Build 的第三方桌面前端。用侧栏 ID 只读迁出，底层 CLI ID 另存 | 通过应用[本地接口](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md)新建、按 ID 续接。要求宿主在线且项目已信任。回环验证，不承诺活跃窗口原位投递 |
+| ZCode 3.14.5 | 按会话 ID 读取本机 `.zcode/cli/db/db.sqlite` 中该会话的消息、片段和索引 | 未验证独立 CLI、目标写入或其他托管 Agent 的续接 |
+| TRAE IDE 3.5.28 | 本机国际版仅核实了继承的 VS Code Chat 导出结构。手动选择 `*.chat.json` 迁出，按原字节摘要识别 | 无原生会话 ID。不可推定[国内版 Markdown 导出](https://developer.volcengine.com/articles/7622875956130414634)、国际版 Agent 和 SOLO 互通 |
+| TRAE SOLO、WorkBuddy、Grok Bot、Gemini App | 本机已登记，尚未验证可定位、导出并恢复单个会话的接口 | 以下按各自的产品能力保留缺口 |
 
-共有 16 个迁出入口和 14 个接收入口，覆盖 224 个迁出方向。196 个方向有回迁路径，其中 168 个可直接追加，28 个进入 OpenCode 队列。28 个来自 Grok IDE 和 Void 的方向只读，另有 352 个组合缺少可用来源或目标。13 个入口有后台运行方式，其中 12 个按原生 ID 续接，另 1 个按文件续接。这里的数量只统计接口，桌面可见性、真实模型应答和主控收到回调分开验收。
+**本机 24 个入口共有 576 个有向组合，含同端复制。** 15 个入口可双向读写，对应 225 个方向。其中 195 个可直接追加，30 个进入 OpenCode 原会话队列。另有 4 个按 ID 读取的来源和 1 个文件来源，只读迁出至这 15 个目标，共 75 个方向。其余 276 个组合至少缺少一端的适配器。后台支持 14 个入口，其中 13 个按原生 ID 续接，Aider 按文件续接。实际模型、桌面可见性和回调的证据分别记录。
+
+**剩余接口的判定依据**
+
+- TRAE SOLO 要求能证明会话归属与顺序的本机导出样本。现有 `*.chat.json` 文件缺少 SOLO 私有字段。
+- [WorkBuddy 开放接口](https://open.workbuddy.cn/docs/openapi)需单独的 OAuth 授权，按消息标识分页。要验证指定会话完整性和投递对象，须有授权的测试会话。
+- [Grok Bot](https://docs.grok.com/grok-bot/overview) 有独立云端环境。[MCP](https://docs.grok.com/grok-bot/mcp) 可接工具，尚未验证指定会话的迁入和恢复。
+- Gemini App 有 [Takeout 导出](https://support.google.com/gemini/answer/16920332)和[聊天归档导入](https://support.google.com/gemini/answer/16868299)。现有证据覆盖账号归档，缺少选定会话的原 ID 续接路径。本轮未操作整账户历史。
 
 **市场清单的规划口径如下。**
 
@@ -424,11 +435,11 @@ Codex 主控会话
 
 | 事项 | 现有依据 | 还缺什么 |
 | --- | --- | --- |
-| 历史迁移 | [本机验收记录](ACCEPTANCE.md#local-20261213)覆盖 225 个兼容入口组合、30 个只读方向及 100 个原会话回迁组合，包含未安装的 Gemini CLI 格式。OpenCode 2.4.2 已验证同 ID 下一轮消费队列 | 未接通的八个桌面、Grok IDE 与 Void 写回及当前版本各桌面的窗口重开 |
+| 历史迁移 | [本机验收记录](ACCEPTANCE.md#local-20261213)覆盖 256 个兼容读写组合、80 个只读方向及 121 个原会话回迁存储组合，包含未安装的 Gemini CLI 格式。OpenCode 2.4.2 已验证同 ID 下一轮消费队列 | 四个缺少单会话接口的桌面、五种只读来源的写回以及各客户端的独立验证 |
 | 压缩与私有字段 | 已实现源端、接收端压缩及显式 Go 计费。验证了超窗分块、原始前缀保留和重复回迁 | 加密字段换 ID 后能否继续使用，逐客户端核验 |
 | 后台委派 | [CLI 与 MCP](mindcore_mcp.py)共用任务、父子关系、收件与授权。可生成 Codex、Claude 插件包和 DSH 技能 | 宿主安装、反向发起、即时桌面回调须分别验证 |
 | 直接对话 | 已合入 [Bridge](bridge/cli.py)，可绑定单端或双端。本机 Codex 官方应用工具已验证同一迁入线程收发 | 原 Bridge 的 Codex 管道探测失败。旧版验收记录只说明当时版本的表现 |
-| 桌面显示 | 已区分桌面对应运行时、应用接口、可见窗口 | 原生窗口列表、重启后继续、跨项目定位按具体产品验收 |
+| 桌面显示 | Void 独立配置已实测原生窗口打开、续聊、重启和回迁。其他产品分开记录运行时和窗口证据 | 原生窗口列表、重启后继续、跨项目定位按具体产品验收 |
 | 额度 | 中控台支持手动登记共享额度和周期预测。Go 的直接注入、回环测试与会话材料测试分别记录 | 目前没有各厂商统一的自动采集，不能把 Go 消耗当作原订阅用量 |
 
 **留给审阅的选择**　主清单是否调整，第 6.4 节哪些候选追加，哪些现有授权允许自动再委派或唤醒主控，以及哪些只提供第三方桌面宿主的产品可接受这种展示方式。上述选择不改变三种调用方式分别标注、手动切换主控、保留原件和禁止静默替代的要求。

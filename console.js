@@ -40,9 +40,19 @@ function preview() {
   const a=tf.source.value,b=tf.target.value,m=tf.compact.value
   const route=state.routes.find(r=>r.source===a&&r.target===b)
   const allowed=route&&route.relation!=='unverified'
+  const fileOnly=!!route?.source_file_condition
+  $('addressMode').textContent=fileOnly?'按导出文件':a==='aider'?'按历史文件':'按会话 ID'
+  $('sessionLabel').textContent=fileOnly?'项目内的导出文件':a==='grok-app'?'Grok App 侧栏会话 ID':'原会话 ID'
+  tf.session.placeholder=fileOnly?'例如 exports/demo.chat.json':a==='grok-app'?'填写桌面会话 ID，和 CLI 的 ID 不同':'粘贴原生会话 ID 或 Aider 文件标识'
   $('ability').className='route-info'+(allowed?'':' notice')
   $('ability').textContent=!allowed?'此方向尚未接入。可在能力矩阵中查看已有接口。':
     relation[route.relation]+' · '+(!route.return_mode?'只读迁出，无法自动写回原会话':route.return_mode==='append'?'可回原会话，保留原件并追加增量':'回迁增量进入原会话输入队列')
+  if(b==='void'&&!state.voidProfile)
+    $('ability').textContent='写入 Void 需要独立配置。启动中控台时用 --void-home 指定该目录。'
+  else if(allowed&&(a==='void'||b==='void')&&state.voidProfile)
+    $('ability').textContent+='。请先关闭使用该独立配置的 Void 窗口。'
+  if(allowed&&fileOnly)
+    $('ability').textContent+='。仅支持 VS Code Chat 格式，TRAE Agent 和 SOLO 的历史尚未验证。'
   const open=b.startsWith('opencode')
   $('modelLabel').hidden=!open&&!b.startsWith('codex')
   tf.model.required=open
@@ -64,7 +74,7 @@ function preview() {
 function renderMatrix() {
   const rows=state.routes.filter(r=>r.source===$('fromAgent').value)
   $('routes').innerHTML=tbl(['接收方','流转','回原会话','新建','续接','原位投递','后台通道'],rows.map(r=>[
-    r.target,relation[r.relation],r.return_mode==='append'?'追加':r.return_mode?'排队':'—',r.new?'支持':'—',
+    r.target,r.source_file_condition&&r.relation!=='unverified'?'仅导出文件':relation[r.relation],r.return_mode==='append'?'追加':r.return_mode?'排队':'—',r.new?'支持':'—',
     r.native_resume_by_id?'按 ID':r.resume?'按文件':'—',r.live?'需绑定':'—',
     r.resume_model_condition==='opencode-go-only'?'Aider · 仅 Go':r.transport]))
 }
@@ -135,7 +145,11 @@ async function submit(event){
 }
 document.querySelectorAll('form').forEach(f=>f.onsubmit=submit)
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.tab))
-$('transfer').onchange=preview
+$('transfer').onchange=e=>{
+  if(e.target===tf.source) tf.session.value=''
+  if(e.target===tf.source||e.target===tf.target) notify('')
+  preview()
+}
 $('transfer').oninput=estimate
 $('refresh').onclick=()=>{notify('');refresh()}
 $('fromAgent').onchange=renderMatrix

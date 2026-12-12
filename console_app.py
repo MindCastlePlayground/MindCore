@@ -37,14 +37,21 @@ def forecast(row, now):
 
 
 class Console:
-    def __init__(self, store, project, backups):
+    def __init__(self, store, project, backups, void_home=None):
         self.store = store
+        from void_history import VoidHistory
+        self.void_home = VoidHistory.writable_home(void_home) if void_home else None
         self.project = project.resolve(strict=True)
         self.backups = backups.resolve()
         self.lock = threading.Lock()
         if not self.project.is_dir():
             raise ValueError('项目路径须为目录')
         self.routes = matrix(local=True)
+        for route in self.routes:
+            if route['source'] == 'void' and not self.void_home:
+                route.update(return_mode=None, new_branch=None)
+            if route['target'] == 'void' and not self.void_home:
+                route.update(relation='unverified', return_mode=None, new_branch=None)
         self.clients = {r['source']: r['source_installation'] for r in self.routes}
         with store.connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS pools(name TEXT PRIMARY KEY, data TEXT NOT NULL)')
@@ -80,10 +87,10 @@ class Console:
             ops = [dict(t) for t in db.execute('SELECT * FROM operations ORDER BY created DESC')]
             pools = [forecast(json.loads(p[0]), time.time()) for p in db.execute('SELECT data FROM pools ORDER BY name')]
         return {'project': str(self.project), 'clients': self.clients, 'jobs': jobs, 'ops': ops, 'pools': pools,
-                'records': self.transfers(), 'routes': [
+                'voidProfile': bool(self.void_home), 'records': self.transfers(), 'routes': [
                     {k: r[k] for k in ('source','target','relation','return_mode','new','resume','live',
                                         'new_branch','transport','native_resume_by_id','resume_model_condition',
-                                        'compact_before','compact_after')}
+                                        'compact_before','compact_after','source_file_condition')}
                     for r in self.routes]}
 
     def quota(self, data):
@@ -107,7 +114,21 @@ class Console:
             if not route or route['relation'] == 'unverified':
                 raise ValueError('这条路径暂无可用的迁移接口')
             args = ['transfer', '--from', source, '--to', target, '--project', str(self.project),
-                    '--session=' + data['session'], '--compact=' + data['compact']]
+                    '--compact=' + data['compact']]
+            if route.get('source_file_condition'):
+                name = Path(data['session'])
+                if name.anchor or '..' in name.parts or not name.name.lower().endswith('.chat.json'):
+                    raise ValueError('请填写当前项目下的 *.chat.json 相对路径')
+                path = self.project / name
+                if path.resolve() != path or not path.is_file():
+                    raise ValueError('项目中未找到指定的聊天导出文件')
+                args.extend(['--source-file', str(path)])
+            else:
+                args.append('--session=' + data['session'])
+            if source == 'void' and self.void_home:
+                args.extend(['--source-home', str(self.void_home)])
+            if target == 'void':
+                args.extend(['--target-home', str(self.void_home)])
             options = ('model', 'context-window', 'compact-provider', 'compact-model', 'reserve-tokens', 'keep-recent')
         elif op == 'return':
             item = next((r for r in self.transfers() if r['name'] == data['name'] and r['canReturn']), None)
@@ -150,6 +171,11 @@ class Console:
                 outcome = '完成' if receipt else '无增量'
                 if op == 'transfer' and not any(r['name'] == receipt and r['canReturn'] for r in self.transfers()):
                     outcome = '已迁出，自动回迁不可用'
+                if op == 'transfer' and target == 'void' and receipt:
+                    note = json.loads((self.backups / receipt / 'target.json').read_bytes())
+                    if note.get('voidUntitled'):
+                        outcome += '。在 Void 历史中打开 ""，首次提问后会显示问题标题'
+                    outcome += '。自定义模型请核实 Void 的上下文窗口和输出预留，以免历史被截断'
                 if op == 'return' and receipt and target in ('opencode', 'opencode-desktop') and data['destination'] == 'original':
                     delivery = json.loads((self.backups / receipt / 'target.json').read_bytes())['delivery']
                     outcome = {'queued': '已入队，原会话下次发言时载入',
@@ -222,7 +248,7 @@ def handler(console):
 
 
 def serve(args):
-    view = Console(Jobs(args.state or DEFAULT_STATE), args.project, args.backup_dir)
+    view = Console(Jobs(args.state or DEFAULT_STATE), args.project, args.backup_dir, args.void_home)
     with ThreadingHTTPServer(('127.0.0.1', args.port), handler(view)) as server:
         print(f'http://127.0.0.1:{server.server_port}/', flush=True)
         try:

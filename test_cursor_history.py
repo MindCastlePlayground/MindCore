@@ -11,7 +11,7 @@ from cursor_history import CursorHistory
 
 
 class CursorHistoryTests(unittest.TestCase):
-    def fixture(self, root, *, bubble_type=2, missing_bubble=False):
+    def fixture(self, root, *, bubble_type=2, missing_bubble=False, question="synthetic prompt"):
         home = root / 'Cursor'
         database = home / 'User' / 'globalStorage' / 'state.vscdb'
         database.parent.mkdir(parents=True)
@@ -29,6 +29,7 @@ class CursorHistoryTests(unittest.TestCase):
         composer_raw = (json.dumps(composer, ensure_ascii=False, indent=2) + '\n').encode()
         connection.execute('INSERT INTO cursorDiskKV VALUES (?, ?)', ('composerData:' + cid, composer_raw.decode()))
         user_raw = b'{ "bubbleId": "bubble-user", "type": 1, "text": "", "richText": "synthetic prompt" }\n'
+        user_raw = user_raw.replace(b'"synthetic prompt"', json.dumps(question).encode())
         assistant_raw = (json.dumps({'bubbleId': 'bubble-assistant', 'type': bubble_type,
                                      'text': 'synthetic answer',
                                      'allThinkingBlocks': [{'type': 'thinking', 'text': 'private fixture'}]},

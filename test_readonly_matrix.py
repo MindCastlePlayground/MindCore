@@ -29,6 +29,22 @@ class ReadonlyMatrixTests(unittest.TestCase):
         from void_history import VoidHistory
         self.verify_all("void", VoidHistory)
 
+    def test_zcode_source_to_every_target(self):
+        from zcode_history import ZCodeHistory
+        self.verify_all("zcode", ZCodeHistory)
+
+    def test_grok_app_source_to_every_target(self):
+        from grok_app import GrokAppHistory
+        self.verify_all("grok-app", GrokAppHistory)
+
+    def test_grok_agents_source_to_every_target(self):
+        from grok_agents_history import GrokAgentsHistory
+        self.verify_all("grok-agents", GrokAgentsHistory)
+
+    def test_trae_export_to_every_target(self):
+        from trae_history import TraeHistory
+        self.verify_all("trae-ide", TraeHistory)
+
     def verify_all(self, provider, adapter):
         if not all(shutil.which(name) for name in ("codex", "zstd")):
             self.skipTest("the native read-only matrix requires Codex and Zstandard")
@@ -40,7 +56,23 @@ class ReadonlyMatrixTests(unittest.TestCase):
             root = Path(temporary)
             project = root / "synthetic-project"
             project.mkdir()
-            if provider == "void":
+            if provider == "grok-agents":
+                from test_grok_agents_history import GrokAgentsHistoryTests
+                home, _, session, database, _, project, _ = GrokAgentsHistoryTests().fixture(root / "agents")
+            elif provider == "grok-app":
+                from test_grok_app import build_app_fixture
+                home = root / "app"
+                session, database = build_app_fixture(home, project)
+            elif provider == "trae-ide":
+                from test_trae_history import build_trae_export
+                home, database = root, project / "sample.chat.json"
+                database.write_bytes(build_trae_export())
+                session = adapter.parse(database.read_bytes())[0]
+            elif provider == "zcode":
+                from test_zcode_history import build_fixture
+                home, session = root / ".zcode", "synthetic-session"
+                database = build_fixture(home)
+            elif provider == "void":
                 from test_void_history import build_void_fixture
                 database = root / "Void" / "User" / "globalStorage" / "state.vscdb"
                 home, session, thread = build_void_fixture(database)
@@ -49,13 +81,28 @@ class ReadonlyMatrixTests(unittest.TestCase):
                 workspace = home / "User" / "workspaceStorage" / "workspace-fixture" / "workspace.json"
                 workspace.write_text(json.dumps({"folder": project.as_uri()}), encoding="utf-8")
             source_digest = hashlib.sha256(database.read_bytes()).digest()
-            source_raw, source_project, source_title = adapter.source(home, session)
+            def read():
+                if provider == "trae-ide":
+                    return database.read_bytes(), None, None
+                return adapter.source(home, session)
+            source_raw, source_project, source_title = read()
             kind = SessionFlow.FORMATS[provider]
             native_id, source_records, opaque, invalid = SessionFlow.parse(kind, source_raw, session)
             expected = SessionFlow.portable_rows(kind, source_records)
             self.assertEqual(native_id, session)
             self.assertEqual(invalid, [])
-            if provider == "void":
+            if provider == "grok-agents":
+                self.assertEqual(canonical(expected), [
+                    ("message", "user", "synthetic question"), ("message", "assistant", "synthetic answer")])
+            elif provider == "trae-ide":
+                self.assertEqual([row["role"] for row in expected], ["user", "assistant"] * 2)
+            elif provider in ("zcode", "grok-app"):
+                self.assertEqual(source_title, "Fixture title" if provider == "zcode" else "Fixture app")
+                self.assertEqual(canonical(expected), [
+                    ("message", "user", "Synthetic question"),
+                    ("message", "assistant", "Synthetic answer"),
+                ])
+            elif provider == "void":
                 self.assertEqual(source_raw, thread)
                 self.assertEqual({r["role"] for r in expected}, {"user", "assistant"})
             else:
@@ -75,8 +122,9 @@ class ReadonlyMatrixTests(unittest.TestCase):
                     operations = case_root / "operations"
                     for directory in (target_home, codex_home, operations):
                         directory.mkdir(parents=True, exist_ok=True)
-                    args = ["--from", provider, "--session", session,
-                            "--source-home", str(home), "--project", str(project),
+                    address = (["--source-file", str(database)] if provider == "trae-ide"
+                               else ["--session", session, "--source-home", str(home)])
+                    args = ["--from", provider, *address, "--project", str(project),
                             "--to", target, "--target-home", str(target_home),
                             "--codex-home", str(codex_home), "--backup-dir", str(operations),
                             "--timeout", "60"]
@@ -92,7 +140,10 @@ class ReadonlyMatrixTests(unittest.TestCase):
                     receipt_path = receipts[0]
                     receipt = json.loads(receipt_path.read_bytes())
                     self.assertEqual(receipt.get("provider"), target)
-                    self.assertNotIn("returnPoint", receipt)
+                    if provider == "void":
+                        self.assertEqual(Path(receipt["returnPoint"]["originalFile"]), database.resolve())
+                    else:
+                        self.assertNotIn("returnPoint", receipt)
                     self.assertEqual(verify_source_archive(receipt_path, provider, session), source_raw)
                     raw, hint = target_raw(target, receipt, target_home, project, cli, 60)
                     target_id, target_records, target_opaque, target_invalid = SessionFlow.parse(
@@ -103,7 +154,7 @@ class ReadonlyMatrixTests(unittest.TestCase):
                     self.assertEqual((target_opaque, target_invalid), (0, []))
                     verify_repeat(command, case_root, project, receipt, (raw, hint),
                                   lambda repeated: target_raw(target, repeated, target_home, project, cli, 60))
-                    repeated_raw, _, _ = adapter.source(home, session)
+                    repeated_raw, _, _ = read()
                     self.assertEqual(repeated_raw, source_raw)
                     self.assertEqual(hashlib.sha256(database.read_bytes()).digest(), source_digest)
 

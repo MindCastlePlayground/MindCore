@@ -28,6 +28,7 @@ class Runner:
                 '-c', 'model_providers.mindcore_go.wire_api="responses"',
                 '-c', 'model_providers.mindcore_go.env_key="OPENCODE_GO_API_KEY"']
     DEFAULTS = {
+        'grok-app': {'transport': 'grok-app', 'command': 'session-api.json'},
         'aider': {'transport': 'aider', 'command': 'aider'},
         'agy': {'transport': 'acp', 'command': 'agy', 'args': ['acp', '--sandbox']},
         'grok': {'transport': 'acp', 'command': 'grok', 'args': ['--no-auto-update', 'agent', '--no-leader', 'stdio'],
@@ -79,6 +80,8 @@ class Runner:
 
     @classmethod
     def profile(cls, name, profile):
+        if name == 'grok-app' and profile['transport'] == 'grok-app':
+            return dict(profile)
         command = profile['command']
         if name in ('opencode', 'opencode-desktop') and command == 'opencode':
             command = OpenCodeSession.executable(desktop=name == 'opencode-desktop')
@@ -138,6 +141,9 @@ class Runner:
         transport = profile['transport']
         if transport == 'live':
             return cls.run_live(job, store)
+        if transport == 'grok-app':
+            from grok_app_runner import run
+            return run(job, store)
         if transport == 'aider':
             from aider_runner import run
             return run(job, store)

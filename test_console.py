@@ -26,8 +26,40 @@ def test_fixed_cycle():
         forecast({**sample, 'total': float('inf')}, now)
 
 
+def test_void_console_uses_only_configured_profile(tmp_path):
+    jobs = Jobs(tmp_path / 'jobs.db')
+    profile = tmp_path / 'isolated-profile'
+    data = dict(source='dsh', target='void', compact='none', session='demo', **{'target-home': 'untrusted'})
+    with patch('agent_matrix.inventory', return_value={'dsh': {}, 'void': {}}):
+        view = Console(jobs, tmp_path, tmp_path / 'backup')
+        with pytest.raises(ValueError):
+            view.command('transfer', data)
+        assert not next(r for r in view.routes if r['source']=='void' and r['target']=='dsh')['return_mode']
+        view = Console(jobs, tmp_path, tmp_path / 'backup', profile)
+        cmd = view.command('transfer', data)[0]
+        assert cmd[cmd.index('--target-home')+1] == str(profile.resolve())
+        assert 'untrusted' not in cmd
+        cmd = view.command('transfer', dict(data, source='void', target='dsh'))[0]
+        assert cmd[cmd.index('--source-home')+1] == str(profile.resolve())
+
+
+def test_chat_export_is_scoped_to_project(tmp_path):
+    jobs = Jobs(tmp_path / 'jobs.db')
+    with patch('agent_matrix.inventory', return_value={'trae-ide': {}, 'dsh': {}}):
+        view = Console(jobs, tmp_path, tmp_path / 'backup')
+        path = tmp_path / 'sample.chat.json'
+        path.write_text('{}')
+        data = dict(source='trae-ide', target='dsh', compact='none', session=path.name)
+        cmd = view.command('transfer', data)[0]
+        assert cmd[cmd.index('--source-file') + 1] == str(path.resolve())
+        for invalid in ('../other.chat.json', str(path.resolve()), 'sample.txt', 'other.chat.json'):
+            with pytest.raises(ValueError):
+                view.command('transfer', dict(data, session=invalid))
+
+
 def test_tasks_are_linked_and_concurrency_is_bounded(tmp_path, monkeypatch):
-    monkeypatch.setenv('MINDCORE_MAX_JOBS','4')
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.delenv('MINDCORE_MAX_JOBS', raising=False)
     store = Jobs(tmp_path/'jobs.db')
     def create(idx, **attrs):
         return store.create(dict(cwd=str(tmp_path/str(idx)),caller='master',agent='dsh', **attrs))[0]
@@ -38,9 +70,18 @@ def test_tasks_are_linked_and_concurrency_is_bounded(tmp_path, monkeypatch):
     third = create(3,parent_job_id=sub)
     assert store.snapshot(third)['root_job_id']==root
     assert store.snapshot(third)['parent_job_id']==sub
-    create(4)
+    fourth = create(4)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        claimed = list(pool.map(store.claim, [root, sub, third, fourth]))
+    assert [state for state, job in claimed] == [store.RUNNING] * 4
     with pytest.raises(AgentError):
         create(5)
+    monkeypatch.setenv('MINDCORE_MAX_JOBS', '6')
+    store = Jobs(tmp_path/'jobs.db')
+    assert store.claim(create(5))[0] == store.RUNNING
+    assert store.claim(create(6))[0] == store.RUNNING
+    with pytest.raises(AgentError):
+        create(7)
 
 
 def test_local_console_boundary(tmp_path):

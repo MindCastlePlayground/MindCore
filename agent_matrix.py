@@ -15,8 +15,12 @@ CLIENTS = (
 )
 
 
-READ_ONLY = {'grok-ide': 'cursor-composer-id-in-state.vscdb',
-             'void': 'void-thread-id-in-state.vscdb'}
+FILE_ONLY = {'trae-ide': 'vscode-chat-export.chat.json'}
+READ_ONLY = {'grok-ide': 'cursor-composer-id-in-state.vscdb', 'zcode': 'zcode-session-id-in-db.sqlite',
+             'grok-app': 'grok-app-sidebar-id', 'grok-agents': 'agent-host-session-id',
+             **dict.fromkeys(FILE_ONLY)}
+PROFILE_TARGETS = ('agy-desktop', 'void')
+ID_CONDITIONS = {**READ_ONLY, 'void': 'void-thread-id-in-state.vscdb', 'aider': 'aider-file-path-handle'}
 DESKTOP_RUNTIME = {'codex-desktop': 'codex', 'claude-desktop': 'claude-code',
                    'dsh-desktop': 'dsh', 'kimi-desktop': 'kimi-code',
                    'opencode-desktop': 'opencode'}
@@ -24,11 +28,11 @@ DESKTOP_RUNTIME = {'codex-desktop': 'codex', 'claude-desktop': 'claude-code',
 
 def matrix(source=None, target=None, *, local=False):
     """Return directed source-to-target capabilities for registered clients."""
-    clients = inventory() if local else dict.fromkeys((*CLIENTS, 'agy-desktop', *READ_ONLY))
+    clients = inventory() if local else dict.fromkeys((*CLIENTS, *PROFILE_TARGETS, *READ_ONLY))
     runtimes = {name for name in clients if name in Runner.DEFAULTS
                 and DESKTOP_RUNTIME.get(name, name) in clients}
     def compact_options(name):
-        return ['native', 'opencode-go'] if name in runtimes and name != 'aider' else ['opencode-go']
+        return ['native', 'opencode-go'] if name in runtimes and name not in ('aider', 'grok-app') else ['opencode-go']
     for label, value in (('source', source), ('target', target)):
         if value is not None and value not in clients:
             raise ValueError(f'未知{label} Agent：{value}')
@@ -73,9 +77,12 @@ def matrix(source=None, target=None, *, local=False):
                 'dialogue': paired_desktops,
                 'transport': transport,
                 'inbox': runnable or dst in LIVE_TARGETS,
-                'source_by_id': bool(source_storage),
+                'source_by_id': bool(source_storage) and src not in FILE_ONLY,
                 'source_by_file': bool(source_storage),
-                'source_id_condition': ('aider-file-path-handle' if src == 'aider' else READ_ONLY.get(src)),
+                'source_file_condition': FILE_ONLY.get(src),
+                'source_id_condition': ID_CONDITIONS.get(src),
+                'return_condition': 'explicit-offline-source-home' if src == 'void' and returning else None,
+                'target_condition': 'explicit-offline-target-home' if dst == 'void' else None,
                 'source_read_only': src in READ_ONLY,
                 'compact_before': compact_options(src) if relation != 'unverified' else [],
                 'compact_after': compact_options(dst) if relation != 'unverified' else [],
@@ -89,6 +96,7 @@ def matrix(source=None, target=None, *, local=False):
                 'desktop_visible': 'unverified',
                 'caller_integration': 'requires-plugin-or-mcp',
                 'resume_condition': ('history-file-only' if dst == 'aider' else
+                    'running-app-trusted-project-sidebar-id' if dst == 'grok-app' else
                     Runner.DEFAULTS.get(dst, {}).get('resume_method', 'session/load')
                     if runnable and Runner.DEFAULTS[dst]['transport'] == 'acp' else None),
             })
@@ -104,7 +112,10 @@ def render(rows):
                        'unverified': '待核', 'separate-homes': '分库存储'}
     data = [headers]
     for row in rows:
-        data.append((row['source'], row['target'], relation_labels[row['relation']],
+        relation = relation_labels[row['relation']]
+        if row.get('source_file_condition') and row['relation'] != 'unverified':
+            relation = '仅导出文件'
+        data.append((row['source'], row['target'], relation,
                      {'opencode:queue': '排队', 'append': '追加', None: '—'}[row['return_mode']],
                      '是' if row['new'] else '否',
                      '是' if row['native_resume_by_id'] else '按文件' if row['resume'] else '否',

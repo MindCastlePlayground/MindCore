@@ -7,7 +7,7 @@ from test_transfer_matrix import SOURCE_ALIASES, STORAGE, TARGET_ALIASES
 
 
 CLIENTS = SOURCE_ALIASES
-DESKTOPS = tuple(alias for alias in CLIENTS if alias.endswith("-desktop"))
+DESKTOPS = tuple(alias for alias in CLIENTS if alias.endswith("-desktop") or alias == "void")
 DIRECTED = tuple(permutations(CLIENTS, 2))
 CLONES = tuple((alias, alias) for alias in TARGET_ALIASES)
 STORAGE_ALIAS = {}
@@ -35,6 +35,10 @@ class NativeFormat:
 # Aliases share a native store only when STORAGE maps them to the same key;
 # opening and continuing a conversation remain distinct client checks.
 NATIVE = {
+    "void": NativeFormat("从独立配置目录按线程 ID 读取单个 JSON 对象",
+                          "关闭该配置的窗口，写入新线程并核对其他线程原件",
+                          "在 Void 历史中重新打开同一线程并续聊",
+                          "按原 ID 追加增量，核对旧消息和相邻线程，重试无重复"),
     "codex": NativeFormat("通过 App Server 按线程 ID 取得原始 rollout",
                           "导入并读取目标线程，核对 rollout 和压缩兼容标记",
                           "按线程 ID 恢复并读取最早一页",

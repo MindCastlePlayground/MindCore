@@ -14,9 +14,9 @@
 <main><div class="row title"><div><h1 id="heading">会话流转</h1><p class="project" id="project">正在读取本机入口…</p></div><button class="subtle" id="refresh">↻　刷新</button></div>
 <div id="alert" role="status" class="route-info" hidden></div>
 <section id="move" hidden><div class="grid">
-<form class="panel stack" id="transfer"><div class="row"><h2>切换主控</h2><span class="chip">按会话 ID</span></div>
+<form class="panel stack" id="transfer"><div class="row"><h2>切换主控</h2><span class="chip" id="addressMode">按会话 ID</span></div>
 <div class="route"><label>来源<select name="source" id="source"></select></label><button type="button" class="switch" id="swap" aria-label="交换来源和目标">⇄</button><label>接收方<select name="target" id="target"></select></label></div>
-<label>原会话 ID<input name="session" required placeholder="粘贴原生会话 ID 或 Aider 文件标识" maxlength="256" autocomplete="off"></label>
+<label><span id="sessionLabel">原会话 ID</span><input name="session" required placeholder="粘贴原生会话 ID 或 Aider 文件标识" maxlength="256" autocomplete="off"></label>
 <div id="ability" class="route-info"></div>
 <label id="modelLabel">接收方模型<input name="model" placeholder="provider/model"></label>
 <div class="section stack"><h3>历史压缩</h3><div class="rail" role="radiogroup" aria-label="压缩时机">

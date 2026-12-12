@@ -59,6 +59,8 @@ def source_bytes(alias, home, session, project, cli, timeout):
         return path.read_bytes(), None
     adapter = PortableMigration.FILE_ADAPTERS[SessionFlow.FORMATS[alias]]
     path, _, _ = adapter.source(home, session)
+    if isinstance(path, bytes):
+        return path, session
     return SessionFlow.read(path, alias)
 
 

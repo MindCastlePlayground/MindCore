@@ -59,7 +59,7 @@ class TextTurn:
 
     @classmethod
     def run(cls, agent, model, prompt, timeout, home=None):
-        if agent not in Runner.DEFAULTS or agent == 'aider':
+        if agent not in Runner.DEFAULTS or agent in ('aider', 'grok-app'):
             raise ValueError(f'{agent} 没有本地压缩接口，可显式指定 --compact-provider opencode-go 和 --compact-model')
         profile = Runner.profile(agent, Runner.DEFAULTS[agent])
         if home:

@@ -52,6 +52,8 @@ def original(alias, home, session, project, cli, timeout):
         return OpenCodeSession.export_session(home, project, session, cli).encode("utf-8"), None
     adapter = ClaudeSession if alias == "claude-code" else PortableMigration.FILE_ADAPTERS[SessionFlow.FORMATS[alias]]
     path, _, _ = adapter.source(home, session)
+    if isinstance(path, bytes):
+        return path, session
     return SessionFlow.read(path, alias)
 
 

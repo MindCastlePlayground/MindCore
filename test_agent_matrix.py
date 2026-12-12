@@ -6,6 +6,12 @@ from mindcore import PortableMigration
 from session_flow import SessionFlow
 
 
+def test_desktop_discovery_distinguishes_browser_shortcut():
+    from local_agents import _web_shortcut
+    assert _web_shortcut(r'C:\Chrome\User Data\Default\Web Applications\_crx_123\Grok.ico')
+    assert not _web_shortcut(r'"C:\Apps\Grok\grok-app.exe"')
+
+
 def test_inventory_and_independent_registrations():
     assert set(CLIENTS) <= set(PortableMigration.TARGETS)
     assert all(client in SessionFlow.FORMATS for client in CLIENTS)
@@ -14,16 +20,28 @@ def test_inventory_and_independent_registrations():
 
 def test_matrix_counts_and_directed_relationships():
     rows = matrix()
-    assert len(rows) == 17 ** 2
+    sources = len(PortableMigration.SOURCES)
+    assert len(rows) == sources ** 2
     counts = {kind: sum(row['relation'] == kind for row in rows)
               for kind in ('cross-storage', 'shared-storage', 'clone')}
-    assert counts == {'cross-storage': 228, 'shared-storage': 10, 'clone': 15}
-    assert matrix('void', 'codex')[0]['source_read_only']
-    assert matrix('void', 'codex')[0]['return_mode'] is None
+    assert counts == {'cross-storage': sources * 16 - 28, 'shared-storage': 10, 'clone': 16}
+    assert matrix('zcode', 'dsh')[0]['source_read_only']
+    app = matrix('grok-app', 'grok-app')[0]
+    assert app['source_read_only'] and app['source_by_id']
+    assert app['new'] and app['native_resume_by_id'] and not app['live']
+    assert app['resume_condition'] == 'running-app-trusted-project-sidebar-id'
+    assert matrix('grok-app', 'codex')[0]['compact_before'] == ['opencode-go']
+    trae = matrix('trae-ide', 'codex')[0]
+    assert not trae['source_by_id'] and trae['source_by_file']
+    assert '仅导出文件' in render([trae])
+    assert not matrix('void', 'codex')[0]['source_read_only']
+    assert matrix('void', 'codex')[0]['return_condition'] == 'explicit-offline-source-home'
+    assert matrix('void', 'codex')[0]['return_mode'] == 'append'
     assert matrix('void', 'codex')[0]['compact_before'] == ['opencode-go']
     assert matrix('void', 'codex')[0]['compact_after'] == ['native', 'opencode-go']
     assert matrix('codex', 'agy-desktop')[0]['compact_after'] == ['opencode-go']
-    assert matrix('codex', 'void')[0]['relation'] == 'unverified'
+    assert matrix('codex', 'void')[0]['relation'] == 'cross-storage'
+    assert matrix('codex', 'void')[0]['target_condition'] == 'explicit-offline-target-home'
     assert sum(row['live'] for row in rows) == 2 * len(PortableMigration.SOURCES)
     assert matrix('grok-ide','agy-desktop')[0]['return_mode'] is None
     assert matrix('agy','agy-desktop')[0]['relation'] == 'separate-homes'
@@ -53,8 +71,8 @@ def test_directional_fields_and_filters():
     reverse = matrix(source='codex', target='opencode')[0]
     assert reverse['return_mode'] == 'append'
     assert row['resume'] == ('codex' in Runner.DEFAULTS)
-    assert len(matrix(source='codex')) == 17
-    assert len(matrix(target='codex')) == 17
+    assert len(matrix(source='codex')) == len(PortableMigration.SOURCES)
+    assert len(matrix(target='codex')) == len(PortableMigration.SOURCES)
     rendered = render(rows)
     assert '静态代码能力' in rendered
     assert [cell.strip() for cell in rendered.splitlines()[-1].split('|')][4:8] == ['是', '是', '否', '否']

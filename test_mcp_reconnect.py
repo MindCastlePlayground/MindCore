@@ -108,9 +108,9 @@ def test_stdio_dispatch_outlives_client_and_resumes_native_id(tmp_path):
 def test_runner_routes_include_all_native_aliases(tmp_path):
     result, = run_rpc(tmp_path / 'jobs.sqlite', tmp_path, [('agents', {})])
     routes = payload(result)
-    assert len(routes) == 14
+    assert len(routes) == 15
     assert {route['agent'] for route in routes} == {
-        'agy', 'grok', 'gemini-cli', 'dsh', 'dsh-desktop', 'kimi-code', 'kimi-desktop', 'aider',
+        'agy', 'grok', 'grok-app', 'gemini-cli', 'dsh', 'dsh-desktop', 'kimi-code', 'kimi-desktop', 'aider',
         'opencode', 'opencode-desktop', 'codex', 'codex-desktop', 'claude-code', 'claude-desktop',
     }
 

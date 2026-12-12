@@ -22,7 +22,9 @@ class SessionFlow:
                'codex': 'codex', 'codex-desktop': 'codex',
                'opencode': 'opencode', 'opencode-desktop': 'opencode', 'dsh': 'dsh', 'dsh-desktop': 'dsh',
                'kimi-code': 'kimi', 'kimi-desktop': 'kimi', 'agy': 'agy', 'grok': 'grok', 'gemini-cli': 'gemini',
-               'agy-desktop': 'agy', 'grok-ide': 'cursor', 'void': 'void', 'aider': 'aider'}
+               'agy-desktop': 'agy', 'grok-ide': 'cursor', 'void': 'void', 'aider': 'aider',
+               'zcode': 'zcode', 'grok-app': 'grok-app', 'trae-ide': 'trae-export',
+               'grok-agents': 'grok-agents'}
     FORMAT = 'mindcore-session-v1'
     HANDOFF = 'mindcore-handoff-v1'
     OPENCODE_RETURN = 'mindcore.return.v1'
@@ -231,6 +233,18 @@ class SessionFlow:
         if source_format == 'void':
             from void_history import VoidHistory
             return VoidHistory.parse(raw, native_hint)
+        if source_format == 'zcode':
+            from zcode_history import ZCodeHistory
+            return ZCodeHistory.parse(raw, native_hint)
+        if source_format == 'grok-app':
+            from grok_app import GrokAppHistory
+            return GrokAppHistory.parse(raw, native_hint)
+        if source_format == 'grok-agents':
+            from grok_agents_history import GrokAgentsHistory
+            return GrokAgentsHistory.parse(raw, native_hint)
+        if source_format == 'trae-export':
+            from trae_history import TraeHistory
+            return TraeHistory.parse(raw, native_hint)
         if source_format == 'gemini':
             return GeminiSession.parse(raw)
         if source_format == 'agy':
@@ -412,7 +426,8 @@ class SessionFlow:
         if prefixes:
             manifest['lineage'] = codex_lineage.archive(output, prefixes)
         filename = {'agy': 'native.sqlite3', 'opencode': 'native.json', 'claude-chat': 'native.json',
-                    'aider': 'native.md', 'void': 'native.json'}
+                    'aider': 'native.md', 'void': 'native.json', 'zcode': 'native.json',
+                    'grok-app': 'native.json', 'trae-export': 'native.json', 'grok-agents': 'native.zip'}
         raw_path = output / filename.get(source_format, 'native.jsonl')
         if source_format == 'dsh' and raw.startswith(cls.ZSTD):
             raw_path = raw_path.with_suffix('.jsonl.zstd')

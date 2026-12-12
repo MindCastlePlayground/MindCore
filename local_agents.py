@@ -17,6 +17,10 @@ DESKTOP = {
 }
 
 
+def _web_shortcut(icon):
+    return '\\web applications\\_crx_' in str(icon).lower().replace('/', '\\')
+
+
 def installations():
     if os.name != 'nt':
         return
@@ -43,6 +47,11 @@ def installations():
                             continue
                         with winreg.OpenKey(root, identifier) as app:
                             name = winreg.QueryValueEx(app, 'DisplayName')[0].lower()
+                            try:
+                                if _web_shortcut(winreg.QueryValueEx(app, 'DisplayIcon')[0]):
+                                    continue
+                            except OSError:
+                                pass
                             try:
                                 version = winreg.QueryValueEx(app, 'DisplayVersion')[0]
                             except OSError:
