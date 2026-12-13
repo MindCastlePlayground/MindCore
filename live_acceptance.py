@@ -155,6 +155,8 @@ def test(args, folder):
     subprocess.run(['git', 'init', '-q', str(project)], check=True)
     home = folder / 'target' if (args.isolate or args.transfer and not args.registered_target
                                  or (args.model or '').startswith('opencode-go/')) else None
+    if getattr(args, 'agy_desktop_store', False):
+        home = folder / 'antigravity'
     if args.agent == 'workbuddy':
         if not args.model or not args.registered_target or args.isolate or args.model.startswith('opencode-go/'):
             raise ValueError('WorkBuddy needs --registered-target, MINDCORE_WORKBUDDY_HOME and a configured --model. For Go use test_workbuddy_replay.py.')
@@ -207,6 +209,12 @@ def test(args, folder):
     if receipt['provider'] != transfer_target(args):
         raise ValueError('wrong migration destination')
     compaction = receipt.get('compaction')
+    if args.compact_provider == 'agy-acp':
+        if not compaction or compaction.get('executor') != 'agy' or compaction['agent'] != 'agy-desktop':
+            raise ValueError('Antigravity ACP summary binding mismatch')
+        if {p.stem for p in (home / 'conversations').glob('*.db')} != {session}:
+            raise ValueError('ACP summary polluted the desktop store')
+        emit(step='compact', executor='agy', desktopSessions=1)
     if args.long and args.compact != 'none':
         validate_long_compaction(compaction, args)
         projected = PortableMigration.target_history(receipt, receipt['returnPoint'], args.timeout)
@@ -241,11 +249,14 @@ def test(args, folder):
 
 def option_error(args):
     """Reject incompatible client, storage and isolation options."""
+    if getattr(args, 'compact_provider', None) == 'agy-acp' and not (
+            getattr(args, 'agy_desktop_store', False) and args.compact == 'after'):
+        return 'agy-acp requires --agy-desktop-store --compact after'
     if getattr(args, 'agy_desktop_store', False):
         if args.agent != 'agy' or not args.transfer or args.registered_target:
             return '--agy-desktop-store requires agy --transfer with an isolated destination'
-        if args.compact == 'after' and args.compact_provider != 'opencode-go':
-            return 'agy-desktop requires explicit --compact-provider opencode-go for --compact after'
+        if args.compact == 'after' and args.compact_provider not in ('opencode-go', 'agy-acp'):
+            return 'agy-desktop requires explicit --compact-provider agy-acp or opencode-go for --compact after'
         if (args.model or '').startswith(Runner.GO_PREFIX):
             return 'agy ACP requires a native continuation model'
     if args.agent != 'grok-app':
@@ -277,7 +288,7 @@ def main():
     parser.add_argument('--registered-target', action='store_true',
                         help='create a new synthetic session in the selected runtime’s registered home')
     parser.add_argument('--compact', choices=['before', 'after', 'none'], default='none')
-    parser.add_argument('--compact-provider', choices=['native', 'opencode-go'], default='native')
+    parser.add_argument('--compact-provider', choices=['native', 'opencode-go', 'agy-acp'], default='native')
     parser.add_argument('--compact-model')
     parser.add_argument('--long', action='store_true')
     parser.add_argument('--consume-queue', action='store_true',

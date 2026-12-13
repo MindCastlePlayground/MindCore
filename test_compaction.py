@@ -78,6 +78,37 @@ def test_native_agy_summary_uses_selected_store_and_separate_cache(tmp_path, mon
     assert Runner.DEFAULTS['agy']['args'] == default_args
 
 
+@pytest.mark.parametrize('mode', ['before', 'after'])
+def test_desktop_acp_requires_opt_in_and_keeps_summary_out_of_desktop(tmp_path, monkeypatch, mode):
+    args = options(tmp_path, '--compact', mode, '--compact-provider', 'agy-acp')
+    data = {'records': [SessionFlow.row('u', 'user', 'test')], 'raw_sha256': 'sha'}
+    with pytest.raises(ValueError, match='仅用于'):
+        Compaction(args, data, tmp_path)
+    setattr(args, 'provider' if mode == 'before' else 'target', 'agy-desktop')
+    monkeypatch.setenv('AGY_HOME', str(tmp_path / 'wrong'))
+    args.compact_provider = 'native'
+    with pytest.raises(ValueError, match='明确选择'):
+        Compaction(args, data, tmp_path)
+    args.compact_provider = 'agy-acp'
+    args.compact_model = 'opencode-go/kimi-k3'
+    with pytest.raises(ValueError, match='显式选择'):
+        Compaction(args, data, tmp_path)
+    args.compact_model = None
+    home = tmp_path / 'selected' / 'antigravity'
+    setattr(args, 'source_home' if mode == 'before' else 'target_home', home)
+    plan = Compaction(args, data, tmp_path)
+    assert plan.home == home
+    with patch.object(TextTurn, 'run', return_value={'text': 'summary'}) as run:
+        _, receipt = plan.execute(data['records'])
+        agent, _, _, _, store = run.call_args.args
+        assert agent == receipt['executor'] == 'agy'
+        assert receipt['agent'] == 'agy-desktop' and receipt['provider'] == 'agy-acp'
+        assert store.parent != home.parent and not store.parent.exists()
+        assert not home.exists()
+        _, repeated = Compaction(args, data, tmp_path).execute(data['records'])
+        assert repeated['calls'][0]['reused'] and run.call_count == 1
+
+
 def test_long_single_turn_and_cache(tmp_path):
     emoji = '😃测' * 5000
     assert ''.join(pieces(emoji, 13)) == emoji

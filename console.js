@@ -114,7 +114,12 @@ function preview() {
   tf.model.required=open
   tf.model.disabled=$('modelLabel').hidden
   tf.model.placeholder=open?'填写 provider/model':b==='zcode'?'可选，填写 provider/model':'可留空，使用默认服务'
-  const go=tf['compact-provider'].value==='opencode-go'
+  const channel=tf['compact-provider']
+  const acpOption=channel.querySelector('[value="agy-acp"]')
+  const acpAvailable=!!(context||route)?.['compact_'+m]?.includes('agy-acp')
+  const acp=channel.value==='agy-acp'
+  acpOption.hidden=acpOption.disabled=!acpAvailable&&!acp
+  const go=channel.value==='opencode-go'
   const hideBilling=m==='none'
   $('billing').hidden=hideBilling
   $('compactSettings').hidden=$('compactSettings').disabled=hideBilling
@@ -125,10 +130,13 @@ function preview() {
   const missing=m!=='none'&&allowed&&(!(context||route)['compact_'+m].includes(tf['compact-provider'].value)
     ||(!go&&payer==='zcode'&&!state.zcodeProfile)||(!go&&payer==='workbuddy'&&!state.workbuddyProfile))
   $('budgetHint').textContent=m==='none'?'不调用摘要模型。超过下方窗口预算时停止写入。':
+    missing&&acpAvailable?'请明确选择 agy ACP 或 OpenCode Go。':
+    missing&&acp?'当前压缩端无法使用 agy ACP，请重新选择推理渠道。':
     manual&&missing?'此端暂无原生压缩接口，请选择 OpenCode Go。':
     (m==='before'?'先在来源端生成摘要。':context?'先在本机暂存，再分块压缩成材料。':'接收后先暂存，再分块摘要。完整历史不会塞进新会话。')+
     (missing&&['grok-ide','grok-agents'].includes(payer)?(payer==='grok-ide'?'Grok Build IDE':'Agents Window')+' 暂无原生压缩接口，请选择 OpenCode Go。':
-     missing?'此端暂无原生压缩接口，请另选推理渠道。':go?'正文将发给 OpenCode Go，消耗 Go 额度。':'使用 '+payer+' 的原生账号计费。')
+     missing?'此端暂无原生压缩接口，请另选推理渠道。':go?'正文将发给 OpenCode Go，消耗 Go 额度。':
+     acp?'通过 agy ACP 压缩，使用本机 agy 登录账号的额度。':'使用 '+payer+' 的原生账号计费。')
   $('start').disabled=!estimate(manual&&m!=='none'?state.chatSummaryOverhead:context?.overhead)||!allowed||missing||busy
 }
 function renderMatrix() {
@@ -186,7 +194,7 @@ function renderQuota(){
 }
 function summaryInfo(s) {
   if(!s)return ''
-  const provider=s.provider==='opencode-go'?'OpenCode Go':s.agent
+  const provider=s.provider==='opencode-go'?'OpenCode Go':s.provider==='agy-acp'?'Antigravity · agy ACP':s.agent
   const title=[provider,s.model].filter(Boolean).map(esc).join(' · ')
   const lines=[]
   if(s.requests!=null){

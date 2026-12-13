@@ -14,6 +14,19 @@ from session_flow import SessionFlow
 import test_cursor_history
 
 
+def test_agy_desktop_summary_channel(tmp_path):
+    with patch('agent_matrix.inventory', return_value={'dsh': {}, 'agy': {}, 'agy-desktop': {}}):
+        view = Console(Jobs(tmp_path / 'jobs.db'), tmp_path, tmp_path / 'backup')
+    request = dict(source='agy-desktop', target='dsh', compact='before', session='example')
+    with pytest.raises(ValueError, match='明确选择'):
+        view.command('transfer', request)
+    request['compact-provider'] = 'agy-acp'
+    assert '--compact-provider=agy-acp' in view.command('transfer', request)[0]
+    request['compact'] = 'after'
+    with pytest.raises(ValueError, match='当前压缩端'):
+        view.command('transfer', request)
+
+
 def test_fixed_cycle():
     now = 10 * 86400
     sample = dict(total=100, used=55, days=7, reset=now+4*86400, updated=now)

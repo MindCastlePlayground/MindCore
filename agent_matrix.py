@@ -173,6 +173,8 @@ def matrix(source=None, target=None, *, local=False):
                 and DESKTOP_RUNTIME.get(name, name) in clients}
 
     def compact_options(name):
+        if name == 'agy-desktop' and 'agy' in runtimes:
+            return ['agy-acp', 'opencode-go']
         return ['native', 'opencode-go'] if name in runtimes and name not in ('aider', 'grok-app') else ['opencode-go']
 
     def compact_conditions(name, options, side):
@@ -390,9 +392,12 @@ def render(rows):
                       'target-read-only': '目标只读'}
 
     def compact_label(options):
-        return '/'.join('原生' if key == 'native' else 'Go' for key in options) or '—'
+        labels = {'native': '原生', 'opencode-go': 'Go', 'agy-acp': 'agy ACP'}
+        return '/'.join(labels[key] for key in options) or '—'
 
     notes = {}
+    if any('agy-acp' in r['compact_before'] or 'agy-acp' in r['compact_after'] for r in rows):
+        notes['Antigravity Desktop 使用本机 agy 账号压缩'] = '--compact-provider agy-acp'
     for row in rows:
         for phase, endpoint in (('before', 'source'), ('after', 'target')):
             for provider, flags in (row.get('manual_context') or row)['compact_' + phase + '_conditions'].items():

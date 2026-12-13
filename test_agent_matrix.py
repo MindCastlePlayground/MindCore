@@ -117,7 +117,7 @@ def test_matrix_counts_and_directed_relationships():
     assert matrix('void', 'codex')[0]['return_mode'] == 'append'
     assert matrix('void', 'codex')[0]['compact_before'] == ['opencode-go']
     assert matrix('void', 'codex')[0]['compact_after'] == ['native', 'opencode-go']
-    assert matrix('codex', 'agy-desktop')[0]['compact_after'] == ['opencode-go']
+    assert matrix('codex', 'agy-desktop')[0]['compact_after'] == ['agy-acp', 'opencode-go']
     assert matrix('codex', 'void')[0]['relation'] == 'cross-storage'
     assert matrix('codex', 'void')[0]['target_condition'] == 'explicit-offline-target-home'
     assert matrix('codex', 'zcode')[0]['target_condition'] == 'explicit-offline-target-home'
@@ -172,7 +172,12 @@ def test_matrix_counts_and_directed_relationships():
     assert inbound['relation'] == 'cross-storage'
     assert inbound['target_condition'] == 'explicit-offline-target-home+registered-project+optional-leading-summary+complete-text-turns'
     assert not inbound['new'] and not inbound['resume'] and not inbound['live']
-    assert inbound['compact_before'] == inbound['compact_after'] == ['opencode-go']
+    assert inbound['compact_before'] == ['agy-acp', 'opencode-go']
+    assert inbound['compact_after'] == ['opencode-go']
+    assert ide['compact_after'] == ['agy-acp', 'opencode-go']
+    assert 'agy ACP' in render([ide])
+    with patch('agent_matrix.inventory', return_value={'agy-desktop': {}, 'dsh': {}}):
+        assert matrix('dsh', 'agy-desktop', local=True)[0]['compact_after'] == ['opencode-go']
     assert matrix('dsh', 'grok-ide')[0]['compact_before'] == ['native', 'opencode-go']
     assert '可带首条摘要' in render([inbound])
     assert matrix('agy','agy-desktop')[0]['relation'] == 'separate-homes'

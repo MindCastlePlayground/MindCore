@@ -12,6 +12,10 @@ from uuid import UUID, uuid5
 class AgySession:
     """Antigravity CLI 1.5 SQLite conversation storage."""
 
+    @staticmethod
+    def desktop_home(override=None):
+        return (override or Path.home() / '.gemini' / 'antigravity').resolve()
+
     NAMESPACE = UUID('be51b26f-ae70-4104-af1a-e60b55a98dd3')
     USER, ASSISTANT, CHECKPOINT = 14, 15, 23
     DONE, CLI_SOURCE, CASCADE = 3, 17, 4

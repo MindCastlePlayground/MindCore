@@ -120,7 +120,9 @@ python mindcore.py transfer --from dsh --session $dshId --to codex --model openc
 python mindcore.py call --mode resume --to codex --session $codexId --model opencode-go/gpt-6-luna --text '继续此前任务'
 ```
 
-OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的运行时会拒绝这种调用。`--compact-provider` 独立选择摘要计费渠道。用 `matrix --local --from <来源> --to <目标>` 查看迁前、迁后的可选渠道和参数。Aider、Antigravity Desktop、Void、Grok App、Grok Build IDE、Agents Window 和仅迁出的桌面入口在发送侧压缩时须显式选择 Go。Grok Build IDE 和 Agents Window 可接收一条开头摘要、完整问答或两者。TRAE 手动交接文件也支持这三种内容，接收后压缩须显式选择 Go。
+OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的运行时会拒绝这种调用。`--compact-provider` 独立选择摘要计费渠道。用 `matrix --local --from <来源> --to <目标>` 查看迁前、迁后的可选渠道和参数。Aider、Void、Grok App、Grok Build IDE、Agents Window 和仅迁出的桌面入口在发送侧压缩时须显式选择 Go。Grok Build IDE 和 Agents Window 可接收一条开头摘要、完整问答或两者。TRAE 手动交接文件也支持这三种内容，接收后压缩须显式选择 Go。
+
+**Antigravity Desktop** 作为来源时可用 `--compact before --compact-provider agy-acp`，作为接收方时可用 `--compact after --compact-provider agy-acp`。中控台选择「Antigravity · agy ACP」。这会使用本机 agy 登录账号，若与桌面账号不同，额度归 agy 账号。每个摘要请求都在临时库中运行，不在桌面历史中创建分块对话。需要 Go 时另选 `--compact-provider opencode-go --compact-model kimi-k3`。两种渠道均须明确选择，失败后不会自行切换。见[压缩、续聊和回迁实测](ACCEPTANCE.md#agy-acp)。
 
 例如从 WorkBuddy 迁到 ZCode，选 `before` 时原生摘要读来源配置，选 `after` 时读目标配置。选择 Go 时两种时机都使用 Go 额度。
 

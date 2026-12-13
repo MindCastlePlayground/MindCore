@@ -346,6 +346,21 @@ Aider 通过 Go 续聊，首次提问未给答案，答对项目名和工单号�
 
 **原厂 CLI 能读取桌面格式库，在同一 ID 上继续并把增量带回原会话。** 明确选择 `agy` 驱动，目标存储为 `agy-desktop`。桌面程序未参与本次续答。
 
+**2026-12-13 · 显式选择 agy ACP 压缩。** 本机 agy 1.5.10 生成摘要并以原厂模型续聊，未返回可核对的 token 总数。回执的压缩端为 `agy-desktop`，渠道为 `agy-acp`，执行程序为 `agy`。仅隔离应用子目录时，同级的 `antigravity` 数据库文件头曾改变。现为每次摘要创建临时 Gemini 根目录。测试只用独立目录和合成会话。
+
+| 方向 | 核对结果 |
+|---|---|
+| Antigravity Desktop → agy，迁出前 | 桌面源库只含原会话。目标仅有摘要，先凭回执再凭任务号连续两轮答对口令。每次回迁只增加一问一答，重复执行内容不变 |
+| Claude Code → Antigravity Desktop，接收后 | 原历史估值 38,284，目标预算 12,288。分 4 块再合并，最大单次输入 10,708 字节，预算 10,752。最终一条摘要估值 743。桌面库只有一个会话。原 ID 续聊正确，回到 Claude 后保留原始前缀，重复回迁无新增。记录在 `.mindcore/live/agy-94n2z6yg` |
+| 中控台双向操作 | Chrome 1400 和 390 像素宽，键盘选择渠道、切换压缩时机、交换方向、提交并查看回执。桌面库迁前压缩到 DSH、DSH 迁后压缩到桌面库均通过。两次源文件逐字节未变，目标只含带口令的摘要。证据分别在 `.mindcore/acp-ui-8ujpyqxo`、`.mindcore/acp-ui-eo1envr7`。沿用 [Free UI Kits](https://www.pinterest.com/pin/866239309608227504/) 的设置分组，在同一区域显示渠道、模型和计费账号，手机宽度下分行展示 |
+
+复测命令会使用本机 agy 额度。
+
+```powershell
+python -B test_receipt_replay.py --run-billable --source agy-desktop --target agy --compact before --compact-provider agy-acp
+python -B live_acceptance.py agy --transfer --agy-desktop-store --compact after --compact-provider agy-acp --long --timeout 120
+```
+
 - **选对库。** 本机 `agy acp --help` 提供 `--gemini-dir` 和 `--app-data-dir`。后者只接受相对路径。将绝对父目录与末级目录名分别传入这两个参数。只设置 `AGY_HOME` 时，原厂进程仍可能读取默认库。在两份隔离库放入相同 ID 和不同随机值，CLI 与桌面格式各测一次。原厂 `session/load` 均只读到所选库的值。打开 `MINDCORE_TEST_AGY=1` 运行 `test_agy_acp_profile.py` 可复测，两例都不发出模型请求。
 - **摘要加最后一轮。** DSH 迁到独立桌面库，原文估值 3,191，目标可用 2,048，实际导入估值 577。ACP 加载事件只回放最后一轮问答，未展示摘要。原厂模型仍答出只在摘要里的口令。目标从 3 条变成 5 条，DSH 从 4 条变成 6 条，重试后文件不变。生成摘要消耗 Go 982 个 token。首次检查误把“事件中没有摘要”判为失败，在提问前停止，另消耗 961 个 Go token。
 - **超窗后仅凭摘要续聊。** Claude Code 合成历史估值 38,284，目标可用 12,288。先暂存，再分 4 块并合并 1 次，最大单次输入 10,708 字节，低于预算 10,752。最终只写入估值 694 的一条摘要。Go 报告 9,334 个 token。原厂模型答对随机口令，回原 Claude 会话只追加一轮。另用 `mindcore.py call --mode resume --to agy` 指向该独立库，后台在同一 ID 再次答对，第二批回迁只追加新一轮。

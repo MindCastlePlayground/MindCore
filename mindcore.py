@@ -496,7 +496,7 @@ class PortableMigration:
                 raise ValueError('写入 Void 需要用 --target-home 指定已关闭的独立配置目录')
             return VoidHistory.writable_home(override)
         if kind == 'agy-desktop':
-            return (override or Path.home() / '.gemini' / 'antigravity').resolve()
+            return AgySession.desktop_home(override)
         if kind == 'gemini':
             return (override or Path(os.environ.get('GEMINI_CLI_HOME') or Path.home()) / '.gemini').resolve()
         variable, folder = cls.SESSION_HOMES[kind]

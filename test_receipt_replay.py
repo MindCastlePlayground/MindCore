@@ -83,7 +83,7 @@ def queued(root, project, migration, agent, model, previous, config=None, extra_
 
 
 def writable_fixture(source, root, project, remember):
-    home = root / 'origin'
+    home = root / ('source-profile/antigravity' if source == 'agy-desktop' else 'origin')
     rows = [SessionFlow.row('u', 'user', remember), SessionFlow.row('a', 'assistant', 'OK')]
 
     def inspect(session):
@@ -110,8 +110,9 @@ def writable_fixture(source, root, project, remember):
         sid, _ = import_rows(home, project, rows, str(root), CALLER)
     else:
         from agy_session import AgySession
-        adapter = AgySession if source == 'agy' else ClaudeSession
-        sid, path = adapter.import_rows(home, project, rows, str(root), CALLER)
+        adapter = AgySession if source in ('agy', 'agy-desktop') else ClaudeSession
+        options = {'desktop': True} if source == 'agy-desktop' else {}
+        sid, path = adapter.import_rows(home, project, rows, str(root), CALLER, **options)
     return home, sid, inspect
 
 
@@ -186,9 +187,11 @@ def exercise(root, source, target, mode, provider, model, project, home, marker,
         emit(step='compact', agent=compact['agent'], provider=provider,
              tokens=[call['usage'].get('total_tokens') for call in compact['calls']])
     latest = inspect(sid)[0] if writable else path.read_bytes()
-    if source == 'agy':
+    if source in ('agy', 'agy-desktop'):
         from agy_session import AgySession
         assert AgySession.same_snapshot(before, latest)
+        if source == 'agy-desktop' and mode == 'before' and provider == 'agy-acp':
+            assert before == latest and {p.stem for p in (origin / 'conversations').glob('*.db')} == {sid}
         emit(step='source', unchangedExceptSQLiteHeader=True, byteIdentical=before == latest)
     else:
         assert latest == before
@@ -269,18 +272,20 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run-billable', action='store_true', required=True)
     parser.add_argument('--source', choices=['claude-code', 'gemini-app', 'trae-ide', 'agy',
-                                             'grok-ide', 'grok-agents'], required=True)
+                                             'agy-desktop', 'grok-ide', 'grok-agents'], required=True)
     parser.add_argument('--target', choices=['aider', 'agy', 'agy-desktop', 'kimi-code',
                                              'opencode', 'codex', 'kimi-desktop', 'codex-desktop',
                                              'opencode-desktop', *GATEWAYS, *CLAUDE], required=True)
     parser.add_argument('--compact', choices=['none', 'before', 'after'], default='none')
-    parser.add_argument('--compact-provider', choices=['native', 'opencode-go'])
+    parser.add_argument('--compact-provider', choices=['native', 'opencode-go', 'agy-acp'])
     args = parser.parse_args()
     if (args.compact == 'none') != (args.compact_provider is None):
         parser.error('Choose a compaction provider only when compacting.')
     payer = args.source if args.compact == 'before' else args.target
     if args.compact_provider == 'native' and payer != 'agy':
         parser.error('This isolated fixture supports native compaction on the agy CLI.')
+    if args.compact_provider == 'agy-acp' and payer != 'agy-desktop':
+        parser.error('agy-acp requires an Antigravity Desktop store on the selected side.')
     model = {'agy': None, 'agy-desktop': None, 'codex': 'opencode-go/gpt-6-luna',
              'codex-desktop': 'opencode-go/gpt-6-luna'}.get(
         args.target, 'opencode-go/kimi-k3')

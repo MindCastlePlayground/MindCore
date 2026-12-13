@@ -56,6 +56,8 @@ def test_desktop_store_requires_isolated_agy_and_explicit_summary_provider():
     args.compact = 'after'
     args.compact_provider = 'native'
     assert '--compact-provider' in option_error(args)
+    args.compact_provider = 'agy-acp'
+    assert option_error(args) is None
     args.compact_provider = 'opencode-go'
     assert option_error(args) is None
     assert transfer_target(args) == 'agy-desktop' and args.agent == 'agy'

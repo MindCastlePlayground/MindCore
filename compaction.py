@@ -124,7 +124,8 @@ class Compaction:
     def arguments(parser):
         parser.add_argument('--compact', choices=('none', 'before', 'after'), default='none',
                             help='不压缩、迁出端压缩、交接暂存后在接收端压缩')
-        parser.add_argument('--compact-provider', choices=('native', 'opencode-go'), default='native')
+        parser.add_argument('--compact-provider', choices=('native', 'opencode-go', 'agy-acp'), default='native',
+                            help='agy-acp 仅用于 Antigravity Desktop 端，使用本机 agy 登录账号生成摘要')
         parser.add_argument('--compact-model', help='所选端的模型 ID。使用 Go 时必填，不含提供商前缀')
         parser.add_argument('--context-window', type=int, help='接收端可用的上下文总量，压缩时默认按 32768 规划')
         parser.add_argument('--compact-window', type=int, help='摘要模型的上下文上限，默认同接收端')
@@ -174,9 +175,13 @@ class Compaction:
         self.agent = args.provider if self.mode == 'before' else args.target
         self.model = args.compact_model
         self.provider = args.compact_provider
+        if self.provider == 'agy-acp' and self.agent != 'agy-desktop':
+            raise ValueError('agy-acp 仅用于 Antigravity Desktop 作为压缩端的迁移')
+        if self.agent == 'agy-desktop' and self.provider == 'native':
+            raise ValueError('Antigravity Desktop 压缩请明确选择 --compact-provider agy-acp 或 opencode-go')
         if self.provider == 'opencode-go' and (not self.model or '/' in self.model):
             raise ValueError('使用 OpenCode Go 必须明确指定 --compact-model <模型 ID>')
-        if self.provider == 'native' and (self.model or '').startswith('opencode-go/'):
+        if self.provider != 'opencode-go' and (self.model or '').startswith('opencode-go/'):
             raise ValueError('请用 --compact-provider opencode-go 显式选择 Go')
         window = args.context_window if args.context_window is not None else 32768
         model_window = args.compact_window if args.compact_window is not None else window
@@ -200,6 +205,9 @@ class Compaction:
         self.header = self.INSTRUCTION.format(self.summary)
         self.chunk = self.input - measure(self.header) - 64
         self.home = args.source_home if self.mode == 'before' else args.target_home
+        if self.provider == 'agy-acp':
+            from agy_session import AgySession
+            self.home = AgySession.desktop_home(self.home)
         if self.mode == 'before' and self.agent in ('claude-code', 'claude-desktop'):
             # Desktop local_ IDs and JSON indexes use the Desktop directory
             # for lookup only. A plain UUID uses the CLI transcript profile.
@@ -218,6 +226,8 @@ class Compaction:
                      'compactWindow': model_window, 'reserved': args.reserve_tokens,
                      'maxOutput': self.output, 'keepRecent': args.keep_recent,
                      'sourceSha256': data['raw_sha256'], 'target': args.target}
+        if self.provider == 'agy-acp':
+            self.plan['executor'] = 'agy'
         # Preserve keys for earlier runs, including an explicit equivalent default.
         if self.model_reserve != args.reserve_tokens:
             self.plan['compactReserved'] = self.model_reserve
@@ -232,7 +242,7 @@ class Compaction:
         known = stats['tokens']
         amount = f"已报告 {known} 个 token" if stats['requests'] > stats['unknown'] else "暂无已报告用量"
         stage = "迁移前" if self.mode == "before" else "迁移后"
-        account = "OpenCode Go" if self.provider == "opencode-go" else self.agent
+        account = {'opencode-go': 'OpenCode Go', 'agy-acp': 'agy ACP'}.get(self.provider, self.agent)
         detail = (f"。{stage}压缩由 {self.agent} 发起，使用 {account} 额度（{self.model or '默认模型'}）。"
                   f"本次尝试 {self.attempted_calls} 次，完成 {stats['requests']} 次，复用 {stats['reused']} 次。{amount}")
         if missing:
@@ -256,6 +266,12 @@ class Compaction:
                 from go_provider import complete
                 result = complete(prompt, model=self.model, session_id='mindcore-' + key[:32],
                                   max_tokens=self.output, timeout=self.args.timeout)
+            elif self.provider == 'agy-acp':
+                # A sibling app-data-dir can still cause ACP to open the Desktop
+                # store named "antigravity". Isolate the entire Gemini root.
+                with tempfile.TemporaryDirectory(prefix='mc-compact-') as root:
+                    store = Path(root).resolve() / 'antigravity-cli'
+                    result = TextTurn.run('agy', self.model, prompt, self.args.timeout, store)
             else:
                 result = TextTurn.run(self.agent, self.model, prompt, self.args.timeout, self.home)
         self.calls.append({'level': level, 'index': index, 'promptBytes': measure(prompt),

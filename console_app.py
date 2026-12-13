@@ -224,6 +224,13 @@ class Console:
             context = route and route.get('manual_context')
             if not route or (route['relation'] == 'unverified' and not context):
                 raise ValueError('这条路径暂无可用的迁移接口')
+            if data['compact'] in ('before', 'after'):
+                channels = (context or route)['compact_' + data['compact']]
+                selected = data.get('compact-provider', 'native')
+                if selected == 'agy-acp' and selected not in channels:
+                    raise ValueError('当前压缩端无法使用 agy ACP，请重新选择推理渠道')
+                if selected not in channels and 'agy-acp' in channels:
+                    raise ValueError('Antigravity Desktop 请明确选择 agy ACP 或 OpenCode Go')
             args = ['transfer', '--from', source, '--to', target, '--project', str(self.project),
                     '--compact=' + data['compact']]
             if context:
