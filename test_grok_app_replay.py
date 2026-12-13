@@ -66,7 +66,7 @@ def dispatch_pair(root, project, home, gateway, code):
     return other["session_id"]
 
 
-def via_aider(root, project, home, sid, history, code, gateway):
+def via_aider(root, project, home, sid, history, code, gateway, incremental=False):
     """Send only the summary to Aider and test a fresh fact on return."""
     import aider_runner
     from agent_runner import Runner
@@ -97,9 +97,25 @@ def via_aider(root, project, home, sid, history, code, gateway):
     assert rows[:-2] == history and rows[-1]["text"].strip() == code and second in rows[-2]["text"]
     cli("return", "--migration", receipt.parent)
     assert GrokAppHistory.source(home, sid)[0] == raw
+    ordinal = "SECOND"
+    if incremental:
+        third = "LAST" + secrets.token_hex(4).upper()
+        prompt = f"The third checkpoint code is {third}. Remember it and reply with only the SECOND code."
+        status, reply, _ = aider_runner.run(
+            dict(profile=profile, job_id=str(uuid4()), cwd=str(project), prompt=prompt, timeout=90,
+                 model="opencode-go/" + gateway.model, resume_session=info["sessionId"]), Store())
+        assert status == "completed" and reply.strip() == second
+        cli("return", "--migration", receipt.parent)
+        latest = GrokAppHistory.source(home, sid)[0]
+        extended = GrokAppHistory.parse(latest, sid)[1]
+        assert extended[:-2] == rows and third in extended[-2]["text"] and extended[-1]["text"].strip() == second
+        cli("return", "--migration", receipt.parent)
+        assert GrokAppHistory.source(home, sid)[0] == latest
+        rows, second, ordinal = extended, third, "THIRD"
+        print("PASS two cumulative Aider returns and both retries", flush=True)
     gateway.session = sid
     gateway.history = [(r["role"], r["text"].removeprefix(Runner.EXECUTOR)) for r in rows]
-    gateway.prompt = "What is the SECOND checkpoint code I just gave you? Reply with only that second code."
+    gateway.prompt = f"What is the {ordinal} checkpoint code I just gave you? Reply with only that code."
     gateway.called, gateway.reply = False, None
     return rows, second
 
@@ -130,7 +146,7 @@ def verify_window(root, title, code):
         print("PASS sidebar session and exact reply in the re-opened window", flush=True)
 
 
-def run(summary=False, dispatch=False, window=False, reverse=False):
+def run(summary=False, dispatch=False, window=False, reverse=False, incremental=False):
     exe = Path(os.environ["LOCALAPPDATA"]) / "Grok/grok-app.exe"
     ensure_app_closed(exe)
     (ROOT / ".mindcore").mkdir(exist_ok=True)
@@ -243,7 +259,7 @@ def run(summary=False, dispatch=False, window=False, reverse=False):
                     print("PASS both delegated turns are available for paired migration", flush=True)
                     if not reverse:
                         return
-                    start, code = via_aider(root, p, h, s, records, code, gateway)
+                    start, code = via_aider(root, p, h, s, records, code, gateway, incremental)
                 if attempt == 1 and window:
                     env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] += " --remote-debugging-port=0"
                 proc = subprocess.Popen(
@@ -350,7 +366,10 @@ if __name__ == "__main__":
                        help="delegate twice, compact before handoff to Aider, return and resume Grok App")
     modes.add_argument("--summary", action="store_true")
     parser.add_argument("--window", action="store_true", help="also check the native WebView after restart")
+    parser.add_argument("--incremental", action="store_true", help="add a second billed Aider turn and return")
     args = parser.parse_args()
+    if args.incremental and not args.via_aider:
+        parser.error("--incremental requires --via-aider")
     if args.window and (args.dispatch or args.via_aider):
         parser.error("--window requires a migration replay")
-    run(args.summary, args.dispatch or args.via_aider, args.window, args.via_aider)
+    run(args.summary, args.dispatch or args.via_aider, args.window, args.via_aider, args.incremental)

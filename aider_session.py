@@ -266,34 +266,48 @@ class AiderSession:
             backup = Path(backup)
             backup.mkdir(parents=True, exist_ok=True)
             saved = backup / "original-aider-history.md"
-            if saved.exists() and saved.read_bytes() != original:
+            if saved.exists() and saved.read_bytes() != current:
                 raise ValueError("backup contains different Aider history bytes")
             if not saved.exists():
                 with saved.open("xb") as stream:
-                    stream.write(original)
-        suffix_lines = []
-        for i, row in enumerate(normalized):
-            encoded = base64.urlsafe_b64encode(json.dumps(row, ensure_ascii=False,
-                separators=(",", ":")).encode("utf-8")).decode("ascii").rstrip("=")
-            suffix_lines.append(cls._ROW_PREFIX + encoded)
-            if row["kind"] == "message" and row["role"] == "user":
-                suffix_lines.extend(("#### " + part) if part else "####" for part in row["text"].split("\n"))
-            else:
-                if row["kind"] == "compact":
-                    suffix_lines.append("#### [MindCore returned summary]")
-                elif i == 0 or normalized[i - 1].get("role") != "user":
-                    suffix_lines.append("#### [MindCore returned assistant response]")
-                suffix_lines.extend(row["text"].split("\n"))
-            suffix_lines.append("")
-        separator = b"" if original.endswith((b"\n", b"\r")) or not original else b"\n"
-        suffix = "\n".join(suffix_lines).encode("utf-8")
-        expected = original + separator + suffix
+                    stream.write(current)
+
+        def returned_bytes(delta):
+            parts, boundaries = [], []
+            rendered_length = 0
+            for i, row in enumerate(delta):
+                row_lines = []
+                encoded = base64.urlsafe_b64encode(json.dumps(row, ensure_ascii=False,
+                    separators=(",", ":")).encode("utf-8")).decode("ascii").rstrip("=")
+                row_lines.append(cls._ROW_PREFIX + encoded)
+                if row["kind"] == "message" and row["role"] == "user":
+                    row_lines.extend(("#### " + part) if part else "####" for part in row["text"].split("\n"))
+                else:
+                    if row["kind"] == "compact":
+                        row_lines.append("#### [MindCore returned summary]")
+                    elif i == 0 or delta[i - 1].get("role") != "user":
+                        row_lines.append("#### [MindCore returned assistant response]")
+                    row_lines.extend(row["text"].split("\n"))
+                if parts:
+                    parts.append(b"\n")
+                    rendered_length += 1
+                row_bytes = ("\n".join([*row_lines, ""])).encode("utf-8")
+                parts.append(row_bytes)
+                rendered_length += len(row_bytes)
+                boundaries.append(rendered_length)
+            separator = b"" if original.endswith((b"\n", b"\r")) or not original else b"\n"
+            base = original + separator
+            expected = base + b"".join(parts)
+            return expected, [len(base) + offset for offset in boundaries]
+
+        expected, boundaries = returned_bytes(normalized)
         if current == expected:
             return path
         if current != original:
-            raise ValueError("Aider history changed since snapshot; refusing to append")
+            if len(current) not in boundaries or not expected.startswith(current):
+                raise ValueError("Aider history changed since snapshot; refusing to append")
         with path.open("ab") as stream:
-            if path.read_bytes() != original:
+            if path.read_bytes() != current:
                 raise ValueError("Aider history changed before append")
-            stream.write(separator + suffix)
+            stream.write(expected[len(current):])
         return path

@@ -10,6 +10,7 @@ from pathlib import Path
 from shutil import copytree
 
 from claude_session import ClaudeSession
+from local_agents import inventory
 from mindcore import Codex, PortableMigration
 from opencode_session import OpenCodeSession
 from grok_app import GrokAppHistory
@@ -109,7 +110,7 @@ def append_opencode(target_home, project, target_before, backup, cli, delta):
     prefix = original["messages"].copy()
     backup.mkdir(parents=True)
     _, delta_file = OpenCodeSession.import_rows(backup / "delta-home", project, delta,
-                                                "matrix-target-delta", "MindCore target delta",
+                                                f"matrix-target-delta-{len(prefix)}", "MindCore target delta",
                                                 OPEN_CODE_MODEL, backup, cli)
     added = json.loads(delta_file.read_bytes())["messages"]
     last = max(message["time"]["created"] for message in prefix)
@@ -167,23 +168,24 @@ def append_target(alias, target_home, target_receipt, target_id, project, target
     return f"{SessionFlow.FORMATS[alias]}-native-adapter-fixture"
 
 
-def verify_opencode_queue(home, session, before, cli, project, timeout):
+def verify_opencode_queue(home, session, before, cli, project, timeout, batches=(DELTA,)):
     env = OpenCodeSession._environment(home)
     with OpenCodeSession._server(str(cli), env, project, timeout) as server:
         inbox = OpenCodeSession._request(server, timeout, f"/api/session/{session}/inbox")
         current = OpenCodeSession._request(server, timeout, f"/api/experimental/session/{session}/export?sanitize=false")
     if current["info"]["id"] != session or current["messages"] != json.loads(before)["messages"]:
         raise ValueError("OpenCode original ID or settled history changed on enqueue")
-    if len(inbox) != 1 or inbox[0]["type"] != "synthetic":
-        raise ValueError("OpenCode did not persist exactly one synthetic input")
-    payload = inbox[0].get("payload", inbox[0])
-    if (payload["metadata"].get("source") != SessionFlow.OPENCODE_RETURN or
-            [tuple(row) for row in payload["metadata"]["rows"]] != canonical(DELTA)):
-        raise ValueError("OpenCode persisted unexpected queued history")
-    return inbox[0]["id"]
+    if len(inbox) != len(batches):
+        raise ValueError("Unexpected number of queued OpenCode inputs")
+    for message, batch in zip(inbox, batches):
+        payload = message.get("payload", message)
+        if (message["type"] != "synthetic" or payload["metadata"].get("source") != SessionFlow.OPENCODE_RETURN
+                or [tuple(row) for row in payload["metadata"]["rows"]] != canonical(batch)):
+            raise ValueError("OpenCode persisted unexpected queued history")
+    return inbox[-1]["id"]
 
 
-def run_case(a, b, item, root, home, session, project, cli, rows, timeout):
+def run_case(a, b, item, root, home, session, project, cli, rows, timeout, *, incremental=False):
     def read_origin():
         return original(a, home, session, project, cli, timeout)
 
@@ -259,6 +261,38 @@ def run_case(a, b, item, root, home, session, project, cli, rows, timeout):
     if read_target() != target_with_delta:
         raise ValueError("return changed target history")
     item["assertions"]["target-unchanged"] = True
+    if not incremental:
+        return
+    more = [SessionFlow.row("later-q", "user", "第二次交接号是什么？"),
+            SessionFlow.row("later-a", "assistant", "第二次交接号为 R-8002。")]
+    append_target(b, target_home, target_receipt, target_id, project, target_with_delta[0],
+                  root / "target-second", timeout, cli, delta=more)
+    extended = read_target()
+    expected = canonical(rows + DELTA + more)
+    if read_rows(b, *extended, target_id) != expected:
+        raise ValueError("second target fixture has unexpected content")
+    previous = None
+    for label in ("second", "repeat-second"):
+        _, log = run_return(receipt_path.parent, root / label, project, timeout)
+        item["reverse"][label] = str(log)
+        _, result = receipt(root / label / "operations", "return")
+        current = read_origin()
+        if (result.get("sessionId") or result.get("threadId")) != session or read_target() != extended:
+            raise ValueError("second return changed the original ID or target")
+        if a == "opencode":
+            second_id = verify_opencode_queue(home, session, baseline[0], cli, project, timeout, (DELTA, more))
+            if second_id == queue_id or result["delivery"] != {"state": "queued", "messageId": second_id}:
+                raise ValueError("second queued batch has wrong ID or delivery state")
+        elif read_rows(a, *current, session) != expected:
+            raise ValueError("second return lost or duplicated rows")
+        if a == "grok-app":
+            verify_grok_app_pair(home, session, rows + DELTA + more)
+        if a in {"codex", "claude-code", "dsh", "kimi-code", "aider", "workbuddy"} and not current[0].startswith(after[0]):
+            raise ValueError("second return rewrote previous bytes")
+        if previous is not None and current != previous:
+            raise ValueError("repeating second return changed original history")
+        previous = current
+        item["assertions"][label] = True
 
 
 def main():
@@ -266,6 +300,8 @@ def main():
     parser.add_argument("--all", action="store_true", help="include all canonical storage pairs, including clones")
     parser.add_argument("--source", choices=CANONICAL)
     parser.add_argument("--target", choices=CANONICAL)
+    parser.add_argument("--local", action="store_true", help="only exercise locally installed storage pairs")
+    parser.add_argument("--incremental", action="store_true", help="continue again and repeat the cumulative return")
     parser.add_argument("--timeout", type=int, default=60)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--output", type=Path)
@@ -277,6 +313,11 @@ def main():
                              (args.target,) if args.target else CANONICAL))
     else:
         pairs = list(zip(CANONICAL, (*CANONICAL[1:], CANONICAL[0])))
+    if args.local:
+        installed = inventory()
+        pairs = [(a, b) for a, b in pairs if a in installed and b in installed]
+        if not pairs:
+            parser.error("no installed pair in the selection")
     root = matrix_run(ARTIFACT_ROOT, "roundtrip")
     project = ARTIFACT_ROOT / "p"
     project.mkdir(parents=True, exist_ok=True)
@@ -300,7 +341,8 @@ def main():
                 else:
                     home = case / "origin"
                     copytree(homes[STORAGE[a]], home)
-                run_case(a, b, item, case, home, session, project, cli, rows, args.timeout)
+                run_case(a, b, item, case, home, session, project, cli, rows, args.timeout,
+                         incremental=args.incremental)
             except Exception as error:
                 item.update(status="FAIL", error=f"{type(error).__name__}: {error}")
         print(f"{item['status']} {a} -> {b}: {', '.join(item['assertions'])}", flush=True)

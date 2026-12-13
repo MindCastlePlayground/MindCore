@@ -184,7 +184,7 @@ def cli(*args):
 
 
 @pytest.mark.parametrize('mode', ['before', 'after'])
-def test_roundtrip_smaller_new_prefix_and_original_bytes(tmp_path, mode):
+def test_roundtrip_smaller_new_prefix_and_original_bytes(tmp_path, mode, capsys):
     project = tmp_path / 'project'
     project.mkdir()
     rows = [SessionFlow.row(str(i), 'user' if i % 2 == 0 else 'assistant', f'old-{i}') for i in range(8)]
@@ -213,3 +213,21 @@ def test_roundtrip_smaller_new_prefix_and_original_bytes(tmp_path, mode):
         after = path.read_bytes()
         assert after.startswith(before) and after.count(b'returned question') == 1 and b'carry marker' not in after
     assert (migration / 'source' / 'native.jsonl').read_bytes() == before
+    first_tip = ClaudeSession.tip(after, original)
+    tip = ClaudeSession.tip(target.read_bytes(), session)
+    more = [SessionFlow.row('answer', 'assistant', 'follow-up answer')]
+    with target.open('ab') as stream:
+        stream.write(ClaudeSession.encode(ClaudeSession.entries(more, session, project, tip)))
+    cli('return', '--migration', migration, '--backup-dir', tmp_path)
+    extended = path.read_bytes()
+    assert extended.startswith(after) and extended.count(b'follow-up answer') == 1
+    assert ClaudeSession.tip(extended, original)['parentUuid'] == first_tip['uuid']
+    assert any(backup.read_bytes() == after for backup in tmp_path.glob('return-*/' + path.name))
+    cli('return', '--migration', migration, '--backup-dir', tmp_path)
+    assert path.read_bytes() == extended
+    path.write_bytes(after.replace(b'returned question', b'local edit'))
+    with patch.object(sys, 'argv', ['mindcore.py', 'return', '--migration', str(migration),
+                                    '--backup-dir', str(tmp_path)]):
+        assert Cli.main() != 0
+    assert '其他新增内容' in capsys.readouterr().err
+    assert b'local edit' in path.read_bytes() and b'follow-up answer' not in path.read_bytes()

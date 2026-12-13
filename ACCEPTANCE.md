@@ -56,6 +56,34 @@ WorkBuddy 以 ID 和文件作为来源合成验证，分别迁往 18 个目标�
 | Grok App 0.2.50 | [真实宿主本地 API](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md) 新建、按任务 ID 续接同一侧栏会话、收件和确认均通过。回环另测项目不符、排队、超时和拒用旧预览 | [独立目录仍可能使用 CLI 认证](https://github.com/RongleCat/grok-app/blob/v0.2.50/src-tauri/src/agent_proc_home.rs)，未用日常账号测试 |
 | 后台任务 | Codex 显式 Go 新建、按任务 ID 续接同一线程、收件和确认。委派按主控和上级任务归档 | 插件包生成经过验证，未在各宿主启用。其余仅识别安装的桌面见[需求矩阵](REQUIREMENTS.md#matrix) |
 
+<a id="successive-returns"></a>
+
+### 连续回迁和两端预算
+
+**13 种存储连续回迁。** 本机 18 个可读写入口共用 13 种会话存储。按存储逐对测试，含同端复制，169 个不同组合均通过。结果在 `.mindcore/transfer-matrix/incremental-mc-r73v7buj.json`。早期测试中，Grok 重放旧检查点时曾误报同一 ID 的内容冲突。现在复用原检查点，核对事件顺序、模型历史和摘要，再追加新内容。
+
+```powershell
+python -B -u test_roundtrip_matrix.py --local --all --incremental --workers 8 --timeout 120
+```
+
+每个组合都在独立目录中用合成数据调用正式迁移和回迁命令。先确认没有新增内容时原端保持不变，再追加包含非空和空压缩记录的 6 项，回原 ID 并重试。接手端再增加一问一答，仍用第一次的回执，回原 ID 后再重试。检查历史内容、目标不变、原 ID 不变及重试不重复写入。Grok App 同时核对侧栏和配对的 CLI 记录。OpenCode 检查两次入队及顺序，实际消费另测。这 169 个组合不消耗模型额度。
+
+**冲突与兼容。** 用真实格式的合成记录核对旧 Kimi、WorkBuddy 批次再追加、Grok 写完事件但尚未写完摘要时恢复、Claude 父消息链和原文前缀。模拟 OpenCode 在备份期间由另一个客户端插入发言，投递前复查拦截了写入。其他客户端仍可在复查和写入的间隙发言，回迁期间应暂停原端发言。
+
+**定向测试。** 19 个测试文件分组执行，去重后共 153 项通过，包含 `MINDCORE_TEST_OPENCODE=1` 的真实运行时队列检查。另用 Chrome 验证中控台，真实计费的续聊单独记录。
+
+**Grok App 0.2.50 两次回迁。** 用 `python -B test_grok_app_replay.py --via-aider --incremental` 在独立配置验证。首轮 `.mindcore/gaui-kcd0nlxd/` 中，重启后应用已答对新口令，收件却超时。对比重启前后的原生记录，客户端保存时会去掉附加的 `mindcoreReturn` 字段。改为按原生消息 ID、角色和完整内容核对，保留对原端改写的拦截。修复后重新从 Grok App 迁出到 13 种存储、从 13 种存储迁入 Grok App，各通过 13/13。两份结果为 `incremental-mc-hd7bb8h5.json` 和 `incremental-mc-ulnvs_v4.json`，位于同一矩阵目录。
+
+新目录 `.mindcore/gaui-kjhprn_d/` 的真实宿主复验通过。新建委派、按任务 ID 续接、收件确认后，用 Go `kimi-k3` 迁前压缩，Aider 只收到一条摘要。Aider 两次分别答对上一轮的口令，向 Grok App 原会话累计回迁 2 项、4 项，每次再执行均保持原样。重开后再次提问，问题中不含答案。Grok App 答对了仅在第二批带回的新口令，MindCore 收件成功，再次迁出时侧栏及 CLI 的 ID 仍配对。新建、续接和摘要分别实报 165、204 和 700 个 Go token。末轮及两次 Aider 调用的用量未计入这三个数。这次检查了宿主接口、实际提交的上下文和重启后的答复，未重复检查侧栏画面。
+
+**浏览器实测。** Chrome 宽度 1,400 和 390。本机 `.mindcore/ui-budget-msdmjyzt/` 记录 Claude Code → Aider → Claude Code。接收窗口 8,192，续聊预留 4,096。原文估值 10,998，未压缩时拒绝写入。改为接收后压缩，指定不存在的第 2 项关键文字时在调用前拦截。改回正确的两项后，摘要窗口 6,144，系统预留和输出上限各 1,024，单次输入上限 4,096。三次分块与一次合并最大输入为 4,052 字节，Go `kimi-k3` 合计实报 4,941 token。目标只含估值 673 的摘要，保留原文 0 条。再次执行复用 4 次，同一目标文件，新增摘要用量为 0。
+
+Aider 通过 Go 续聊，首次提问未给答案，答对项目名和工单号。回原 Claude 后又在 Aider 引入新批号，第二次回迁仅追加 2 项，重复执行追加 0 项。原始 JSONL 字节前缀不变。回新 Claude 分支时两轮问答均在，重复创建返回同一 UUID。两次 Aider 对话的用量未单列。`desktop.png`、`mobile.png`、`error-mobile.png`、`new-id-mobile.png`、`matrix.png` 和 `final-audit.png` 分别留存预算、错误、回迁去向、矩阵和审计结果。
+
+**OpenCode 2.4.2 的两批回迁。** 在同一隔离库调用两次 `synthetic`，均设置 `resume: false`，重开服务后两条消息仍按序排队。原生 [OpenCode 接口](https://opencode.ai/docs/build/api) 的消息列表当时还没有它们。`test_opencode_incremental.py` 另核对待处理批次、重复及冲突。真实消费时，运行时会在合成记录前加入 `model-switched`。首次复验已答对，但该事件使重试误报冲突。修复后用原会话复验，队列为空、历史未重复。全新隔离目录 `.mindcore/live/opencode-desktop-xym4u1_k/` 中，两批分别携带随机值，随包运行时经 Go `kimi-k3` 在原 ID 上一次答对两项。核对导出顺序、重复回迁和空队列均通过。此项验证随包运行时，未检查已打开窗口的实时显示。
+
+**桌面接手的条件。** [Claude 官方说明](https://code.claude.com/docs/en/desktop)中的 `claude --desktop --resume <ID>` 需要 CLI 2.1.285 或更高。本机 PATH 中的 2.1.284 未提供这个参数。桌面本地会话另有 `/resume` 入口，需核对账号、配置目录和桌面实际运行时。[Antigravity 官方导入](https://antigravity.google/docs/cli/commands/resume/)在 CLI 的 `/resume` 中通过 Other 选择桌面会话并复制内容。本机 App 2.40.0、CLI 1.5.10 使用独立目录。隔离合成库可分别写入并解析，未验证这两种桌面的列表显示与续聊。
+
 <a id="codex-host"></a>
 
 **Codex Desktop 宿主续聊和原位投递。** 本机 26.1209.2770.0 的官方应用工具能按 ID 读取迁入历史。首次读取状态为 `notLoaded`，在宿主里按 ID 续聊，问题不含口令。首次答对后，另外两次原位委派均先查到 `idle`，再通过 `call --mode live --codex-app-turn` 登记。官方 `send_message_to_thread` 发送要求小写回答的原文，MindCore 按主控线程、目标项目、迁入线程和新增轮次收件。`job status` 的轮次和答复与应用读取结果一致，`inbox` 各有一条，`ack` 后均为空。
@@ -142,6 +170,7 @@ python -B test_branch_matrix.py --all --workers 6
 ```powershell
 python -B live_acceptance.py opencode --transfer --model opencode-go/kimi-k3 --compact after --compact-provider opencode-go --compact-model kimi-k3 --long
 python -B live_acceptance.py opencode --consume-queue --model opencode-go/kimi-k3
+python -B live_acceptance.py opencode-desktop --isolate --consume-queue --model opencode-go/kimi-k3 --timeout 150
 python -B test_claude_replay.py --run-go --go-model kimi-k3
 # 中文桌面、Playwright、Git 和 zstd。另加 --summary-only 会多调用一次 Go 生成摘要。
 python -B test_native_desktop.py --target kimi-desktop --exe 'D:\Code\soft\KimiCode\Desktop\Kimi Code.exe' --go-model kimi-k3

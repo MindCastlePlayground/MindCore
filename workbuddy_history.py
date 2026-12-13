@@ -1,6 +1,7 @@
 """WorkBuddy's project-scoped JSONL history, including the packaged CodeBuddy runtime."""
 
 import hashlib
+from itertools import groupby
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -174,7 +175,7 @@ class WorkBuddyHistory:
         return re.sub(r"[-/\\:]+", "-", path).strip("-")
 
     @classmethod
-    def _encode(cls, session, project, rows, seed, tip=None, latest=0):
+    def _encode(cls, session, project, rows, seed, tip=None, latest=0, *, returning=False):
         if not rows:
             raise ValueError("WorkBuddy 需要至少一条记录")
         start = max(latest + 1, int(time.time() * 1000) - len(rows))
@@ -186,6 +187,8 @@ class WorkBuddyHistory:
                 raise ValueError("WorkBuddy 仅接收用户、助手和摘要记录")
             text = row["text"]
             data = {"mindcoreProjection": True}
+            if returning:
+                data["mindcoreReturn"] = seed
             if compact:
                 text = ClaudeSession.COMPACT_MARKER + ("\n" + text if text else "")
                 data["mindcoreCompact"] = True
@@ -239,32 +242,71 @@ class WorkBuddyHistory:
         if cls.path(home, session) != path or path.stat().st_nlink != 1:
             raise ValueError("WorkBuddy 原会话位置不一致或存在链接")
         _, prior, _, project, tip, latest = cls._decode(original, session)
-        seed = hashlib.sha256(original + json.dumps(
-            [(r["kind"], r["role"], r["text"]) for r in rows], ensure_ascii=False).encode()).hexdigest()
-        suffix = cls._encode(session, project, rows, seed, tip, latest)
-        combined = original + (b"" if original.endswith(b"\n") else b"\n") + suffix
-        _, expected, _, _ = cls.parse(combined, session)
-        if not cls._same(expected, prior + rows):
-            raise ValueError("WorkBuddy 回迁正文校验失败")
+        def batch_seed(digest, batch):
+            value = digest.copy()
+            value.update(json.dumps([(r["kind"], r["role"], r["text"]) for r in batch],
+                                    ensure_ascii=False).encode())
+            return value.hexdigest()
+
         with path.open("r+b", buffering=0) as stream:
             # Lock the original prefix and planned suffix through the final readback.
             # Closing the descriptor releases the lock, including on any error.
             if os.name == "nt":
                 import msvcrt
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, min(len(combined) + 1, 2**31 - 1))
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 2**31 - 1)
             else:
                 import fcntl
                 fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             current = stream.read()
+            offset = 0
+            digest = hashlib.sha256(original)
+            separator = b"" if original.endswith(b"\n") else b"\n"
             if current != original:
-                if current.startswith(original) and cls.parse(current, session)[1][:len(expected)] == expected:
+                if not current.startswith(original + separator):
+                    raise ValueError("WorkBuddy 原会话在迁出后发生变化")
+                _, _, _, _, current_tip, latest = cls._decode(current, session)
+                lines = current[len(original + separator):].splitlines(keepends=True)
+                if not lines or any(not line.strip() for line in lines):
+                    raise ValueError("WorkBuddy 原会话在迁出后发生变化")
+                events = [json.loads(line) for line in lines]
+                # Earlier versions returned a single untagged deterministic batch.
+                for tag, group in groupby(events, lambda e: (e.get("providerData") or {}).get("mindcoreReturn")):
+                    actual = list(group)
+                    end = offset + len(actual)
+                    batch = rows[offset:end]
+                    seed = batch_seed(digest, batch)
+                    if (end > len(rows) or (tag is None and offset) or
+                            (tag is not None and tag != seed)):
+                        raise ValueError("WorkBuddy 原会话在迁出后发生变化")
+                    encoded = cls._encode(session, project, batch, seed, tip, returning=tag is not None)
+                    for item, raw in zip(actual, encoded.splitlines(), strict=True):
+                        expected = json.loads(raw)
+                        expected["timestamp"] = item.get("timestamp")
+                        if item != expected:
+                            raise ValueError("WorkBuddy 原会话在迁出后发生变化")
+                    if not offset:
+                        digest.update(separator)
+                    digest.update(b"".join(lines[offset:end]))
+                    offset, tip = end, actual[-1]["id"]
+                if offset == len(rows):
                     return path
-                raise ValueError("WorkBuddy 原会话在迁出后发生变化")
-            with (Path(run) / path.name).open("xb") as backup:
-                backup.write(original)
-            if stream.seek(0, os.SEEK_END) != len(original):
+                tip = current_tip
+            missing = rows[offset:]
+            added = (b"" if current.endswith(b"\n") else b"\n") + cls._encode(
+                session, project, missing, batch_seed(digest, missing), tip, latest, returning=True)
+            combined = current + added
+            _, expected, _, _ = cls.parse(combined, session)
+            if not cls._same(expected, prior + rows):
+                raise ValueError("WorkBuddy 回迁正文校验失败")
+            backup_path = Path(run) / path.name
+            if backup_path.exists():
+                if backup_path.read_bytes() != current:
+                    raise ValueError("WorkBuddy 备份已包含不同原始快照")
+            else:
+                with backup_path.open("xb") as backup:
+                    backup.write(current)
+            if stream.seek(0, os.SEEK_END) != len(current):
                 raise ValueError("WorkBuddy 原会话正在写入")
-            added = combined[len(original):]
             if stream.write(added) != len(added):
                 raise ValueError("WorkBuddy 回迁未能写完整，请保留备份")
             os.fsync(stream.fileno())

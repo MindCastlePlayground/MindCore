@@ -47,6 +47,19 @@ class GrokSessionTests(unittest.TestCase):
             self.assertEqual((backup / 'original-grok-snapshot.bin').read_bytes(), snapshot)
             returned = GrokSession.snapshot(source, source.read_bytes())
             self.assertEqual(GrokSession.parse(returned)[1][-1]['text'], 'follow-up marker')
+            second = home / 'second'
+            second.mkdir()
+            more = added + [SessionFlow.row('summary', None, 'checkpoint', 'compact'),
+                            SessionFlow.row('later', 'assistant', 'second response')]
+            GrokSession.return_rows(source, snapshot, sid, more, second)
+            self.assertEqual((second / 'original-grok-snapshot.bin').read_bytes(), returned)
+            latest = GrokSession.snapshot(source, events_raw)
+            self.assertEqual([r['text'] for r in GrokSession.parse(latest)[1]], ['checkpoint', 'second response'])
+            GrokSession.return_rows(source, snapshot, sid, more, second)
+            self.assertEqual(GrokSession.snapshot(source, events_raw), latest)
+            with self.assertRaises(ValueError):
+                GrokSession.return_rows(source, snapshot, sid, [dict(added[0], text='edited'), *more[1:]], second)
+            self.assertEqual(source.read_bytes(), events_raw)
 
     def test_import_retries_transient_windows_rename_denial(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -176,6 +189,28 @@ class GrokSessionTests(unittest.TestCase):
             time.sleep(1.05)
             GrokSession.return_rows(source, original, sid, added, backup)
             self.assertEqual(len(list((source.parent / 'compaction_checkpoints').glob('*.json'))), 1)
+            second = root / 'second'
+            second.mkdir()
+            chat_path = source.with_name('chat_history.jsonl')
+            summary_path = source.with_name('summary.json')
+            first_chat, first_summary = chat_path.read_bytes(), summary_path.read_bytes()
+            updates = source.read_bytes()
+            more = added + [SessionFlow.row('new', 'user', 'after checkpoint')]
+            chat_path.write_bytes(first_chat + b'{"type":"user","content":"independent"}\n')
+            with self.assertRaises(ValueError):
+                GrokSession.return_rows(source, original, sid, more, second)
+            self.assertEqual(source.read_bytes(), updates)
+            self.assertIn(b'independent', chat_path.read_bytes())
+            chat_path.write_bytes(first_chat)
+            GrokSession.return_rows(source, original, sid, more, second)
+            completed = GrokSession.snapshot(source, source.read_bytes())
+            # Simulate an interruption after the events commit but before the two companion writes.
+            chat_path.write_bytes(first_chat)
+            summary_path.write_bytes(first_summary)
+            recovery = root / 'recovery'
+            recovery.mkdir()
+            GrokSession.return_rows(source, original, sid, more, recovery)
+            self.assertEqual(GrokSession.snapshot(source, source.read_bytes()), completed)
 
 
 if __name__ == '__main__':

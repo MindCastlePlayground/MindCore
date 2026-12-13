@@ -1016,15 +1016,19 @@ class PortableMigration:
         before = path.read_bytes()
         if not before.startswith(original):
             raise ValueError('Claude 原会话与迁出时的历史快照不匹配')
-        if not ClaudeSession.has_suffix(before[len(original):], entries):
-            if before != original:
+        suffix = before[len(original):]
+        previous = min(len(entries), sum(bool(line.strip()) for line in suffix.split(b'\n')))
+        if not ClaudeSession.has_suffix(suffix, entries[:previous]):
+            raise ValueError('Claude 原会话在迁出后已有其他新增内容')
+        if previous < len(entries):
+            if not previous and before != original:
                 raise ValueError('Claude 原会话在迁出后已有其他新增内容')
             Archive.clone(path, run / path.name)
-            separator = b'' if original.endswith(b'\n') else b'\n'
+            separator = b'' if before.endswith(b'\n') else b'\n'
             with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
                 stage = Path(file.name)
             try:
-                stage.write_bytes(original + separator + ClaudeSession.encode(entries))
+                stage.write_bytes(before + separator + ClaudeSession.encode(entries[previous:]))
                 shutil.copymode(path, stage)
                 if path.read_bytes() != before:
                     raise ValueError('Claude 原会话正在写入，请结束会话后重试')
@@ -1032,11 +1036,12 @@ class PortableMigration:
             finally:
                 stage.unlink(missing_ok=True)
         after = path.read_bytes()
-        if not after.startswith(original) or not ClaudeSession.has_suffix(after[len(original):], entries):
+        if not after.startswith(before) or not ClaudeSession.has_suffix(after[len(original):], entries):
             raise ValueError('Claude 回迁后的历史核对失败，详见迁回前的备份')
         Archive.json(run / 'target.json', {'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows),
+                                          'appendedRows': len(entries) - previous,
                                           'previousHistorySha256': hashlib.sha256(original).hexdigest()})
-        print(f'原 Claude 会话 {session} 已收到 {len(rows)} 项续聊记录')
+        print(f'原 Claude 会话 {session} 本次追加 {len(entries) - previous} 项，累计回迁 {len(rows)} 项续聊记录')
         return 0
 
     @classmethod

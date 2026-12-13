@@ -243,6 +243,49 @@ class OpenCodeSession:
             raise ValueError(f"OpenCode {path} 返回 HTTP {response.status}")
         return json.loads(raw)["data"]
 
+    @staticmethod
+    def _return_payload(rows):
+        return {
+            "text": SessionFlow.context({"format": SessionFlow.HANDOFF, "records": rows}),
+            "description": "MindCore 回迁的续聊记录",
+            "metadata": {"source": SessionFlow.OPENCODE_RETURN,
+                         "rows": [[row["kind"], row["role"], row["text"]] for row in rows]},
+        }
+
+    @classmethod
+    def _return_progress(cls, first_id, rows, settled, inbox):
+        """Validate whole, ordered batches including the original single-message format."""
+        offset, identity = 0, first_id
+        consumed = {item["id"] for item in settled}
+        other_changes = False
+        for state, entries in (("consumed", settled), ("queued", inbox)):
+            for item in entries:
+                # The inbox is read first. A consumer may since have moved an item into history.
+                if state == "queued" and item["id"] in consumed:
+                    continue
+                if item["id"] != identity:
+                    # A real turn can insert model-switched before the first synthetic item.
+                    # Allow confirming a completed return, but never append across other writes.
+                    other_changes = True
+                    continue
+                if item["type"] != "synthetic":
+                    raise ValueError("OpenCode 原会话已有不同的回迁内容")
+                entry = item.get("payload", item)
+                records = (entry.get("metadata") or {}).get("rows")
+                if not isinstance(records, list) or not records:
+                    raise ValueError("OpenCode 原会话缺少回迁内容")
+                end = offset + len(records)
+                expected = cls._return_payload(rows[offset:end])
+                if end > len(rows) or any(entry.get(k) != v for k, v in expected.items()):
+                    raise ValueError("OpenCode 原会话已有不同的回迁内容")
+                if end == len(rows):
+                    return end, identity, {"messageId": identity, "state": state}
+                offset = end
+                identity = cls._id("msg", f"{first_id}:{offset}")
+        if other_changes:
+            raise ValueError("OpenCode 原会话已有其他新增内容或排队输入")
+        return offset, identity, None
+
     @classmethod
     def return_rows(cls, data_home, original, session, rows, run, timeout, executable=None, database=None):
         cli = cls.executable(executable)
@@ -260,49 +303,40 @@ class OpenCodeSession:
         # The base history identifies the append slot. A competing delta for
         # that slot must conflict even if both callers read before either writes.
         seed = json.dumps([session, before], ensure_ascii=False, sort_keys=True)
-        identity = cls._id("msg", f"{SessionFlow.OPENCODE_RETURN}:{seed}")
-        records = [[row["kind"], row["role"], row["text"]] for row in rows]
-        payload = {
-            "text": SessionFlow.context({"format": SessionFlow.HANDOFF, "records": rows}),
-            "description": "MindCore 回迁的续聊记录",
-            "metadata": {"source": SessionFlow.OPENCODE_RETURN, "rows": records},
-        }
+        first_id = cls._id("msg", f"{SessionFlow.OPENCODE_RETURN}:{seed}")
         prefix = f"/api/session/{session}"
         export = f"/api/experimental/session/{session}/export?sanitize=false"
 
-        def delivery_state(messages, inbox):
-            # If a concurrent consumer advances between reads, its persisted
-            # history is newer evidence than the earlier inbox observation.
-            for state, entries in (("consumed", messages[len(before):]), ("queued", inbox)):
-                for item in entries:
-                    if item["id"] != identity:
-                        continue
-                    entry = item.get("payload", item)
-                    if item["type"] != "synthetic" or any(entry.get(key) != value for key, value in payload.items()):
-                        raise ValueError("OpenCode 原会话已有不同的回迁内容")
-                    return {"messageId": identity, "state": state}
-            return None
-
-        with cls._server(cli, env, project, timeout) as server:
+        def progress(server):
+            inbox = cls._request(server, timeout, prefix + "/inbox")
             current = cls._request(server, timeout, export)
             messages = current["messages"]
             if current["info"]["id"] != session or messages[:len(before)] != before:
                 raise ValueError("OpenCode 原会话与迁出时的历史快照不匹配")
-            inbox = cls._request(server, timeout, prefix + "/inbox")
-            existing = delivery_state(messages, inbox)
+            return current, inbox, cls._return_progress(first_id, rows, messages[len(before):], inbox)
+
+        with cls._server(cli, env, project, timeout) as server:
+            current, inbox, (offset, identity, existing) = progress(server)
             if existing:
                 return existing
             active = cls._request(server, timeout, "/api/session/active")
-            if len(messages) != len(before) or inbox or session in active or current["info"].get("revert"):
+            if session in active or current["info"].get("revert"):
                 raise ValueError("OpenCode 原会话已有新增内容、排队输入或正在运行")
             (run / "before.json").write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
+            if inbox:
+                (run / "before-inbox.json").write_text(json.dumps(inbox, ensure_ascii=False), encoding="utf-8")
+            payload = cls._return_payload(rows[offset:])
+            # /active is local to this server. Check the shared store again after
+            # the backup, as another client may have advanced the original ID.
+            latest, waiting, (_, _, existing) = progress(server)
+            if existing:
+                return existing
+            if (latest["info"].get("revert") or latest["messages"] != current["messages"]
+                    or waiting != inbox):
+                raise ValueError("OpenCode 回迁期间原会话或输入队列有变化，请核对后重试")
             cls._request(server, timeout, prefix + "/synthetic",
                          {**payload, "id": identity, "delivery": "steer", "resume": False})
-            # A running client may deliver the input while we verify. Read
-            # the inbox first, then check the projected history.
-            inbox = cls._request(server, timeout, prefix + "/inbox")
-            messages = cls._request(server, timeout, export)["messages"]
-            delivery = delivery_state(messages, inbox)
-            if messages[:len(before)] != before or not delivery:
+            _, _, (_, _, delivery) = progress(server)
+            if not delivery or delivery["messageId"] != identity:
                 raise ValueError("OpenCode 回迁后的历史核对失败，详见迁回前的备份")
             return delivery

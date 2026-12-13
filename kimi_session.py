@@ -71,31 +71,10 @@ class KimiSession:
         if not normalized:
             raise ValueError("no rows to append")
 
-        wire_backup = backup / "original-wire.jsonl"
-        state_backup = backup / "original-state.json"
-        if wire_backup.exists():
-            if wire_backup.read_bytes() != original:
-                raise ValueError("backup contains different original Kimi wire bytes")
-        else:
-            cls._write_exclusive(wire_backup, original)
-        if state_backup.exists():
-            try:
-                if json.loads(state_backup.read_bytes()).get("id") != sid:
-                    raise ValueError("backup contains a different Kimi session state")
-            except (OSError, ValueError) as exc:
-                raise ValueError("backup contains an invalid Kimi session state") from exc
-        else:
-            cls._write_exclusive(state_backup, current_state_bytes)
-
         current_wire = path.read_bytes()
-        appended_records: list[dict] = []
-        appended_bytes = b""
-        turn_offset = sum(record.get("type") == "turn.prompt" for record in existing_records)
         original_hash = hashlib.sha256(original).hexdigest()
-        rows_hash = hashlib.sha256(json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-        if current_wire == original:
-            stamp_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        else:
+        appended_records: list[dict] = []
+        if current_wire != original:
             if not current_wire.startswith(original):
                 raise ValueError("Kimi wire changed since snapshot; refusing to append")
             appended_bytes = current_wire[len(original):]
@@ -109,37 +88,146 @@ class KimiSession:
                 raise ValueError("Kimi wire has invalid appended JSONL") from exc
             if not appended_records:
                 raise ValueError("Kimi wire changed since snapshot; refusing to append")
-            stamp_ms = next((record.get("time") for record in appended_records if isinstance(record.get("time"), int)), 0)
+        def without_time(record):
+            result = dict(record)
+            result.pop("time", None)
+            return result
 
-        messages = []
-        for row_index, row in enumerate(normalized):
-            message_id = uuid.uuid5(cls._NAMESPACE, f"{sid}:{original_hash}:{rows_hash}:{row_index}").hex
-            if row["kind"] == "compact":
-                event = {"type": "context.apply_compaction", "summary": row["text"]}
-            else:
-                message = {"role": row["role"], "content": [{"type": "text", "text": row["text"]}], "toolCalls": [], "id": message_id}
-                event = {"type": "context.append_message", "message": message}
-            messages.append(event)
-        desired = list(cls._turn_records(
-            messages, stamp_ms, turn_offset, cls._context_message_count(existing_records)
-        ))
-        separator = b"" if original.endswith((b"\n", b"\r")) else b"\n"
-        suffix = b"".join(json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n" for record in desired)
-        expected_wire = original + separator + suffix
-        if current_wire == original:
-            if state_path.read_bytes() != current_state_bytes:
-                raise ValueError("Kimi session state changed after the supplied snapshot")
-            if path.read_bytes() != original:
-                raise ValueError("Kimi session changed before append")
-            cls._atomic_write(path, expected_wire)
-            current_wire = expected_wire
-        else:
-            def without_time(record):
-                result = dict(record)
-                result.pop("time", None)
-                return result
-            if len(appended_records) != len(desired) or [without_time(r) for r in appended_records] != [without_time(r) for r in desired]:
+        base_turn_offset = sum(record.get("type") == "turn.prompt" for record in existing_records)
+        base_message_count = cls._context_message_count(existing_records)
+
+        def batch_records(batch, stamp_ms, turn_offset, message_count, *, legacy_ids=False, row_offset=0):
+            rows_hash = None
+            if legacy_ids:
+                rows_hash = hashlib.sha256(json.dumps(batch, ensure_ascii=False, sort_keys=True,
+                    separators=(",", ":")).encode("utf-8")).hexdigest()
+            messages = []
+            for row_index, row in enumerate(batch):
+                if legacy_ids:
+                    message_id = uuid.uuid5(cls._NAMESPACE,
+                        f"{sid}:{original_hash}:{rows_hash}:{row_index}").hex
+                else:
+                    row_key = json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                    message_id = uuid.uuid5(cls._NAMESPACE,
+                        f"{sid}:{original_hash}:row:{row_offset + row_index}:{row_key}").hex
+                if row["kind"] == "compact":
+                    messages.append({"type": "context.apply_compaction", "summary": row["text"]})
+                else:
+                    message = {"role": row["role"], "content": [{"type": "text", "text": row["text"]}],
+                               "toolCalls": [], "id": message_id}
+                    messages.append({"type": "context.append_message", "message": message})
+            return list(cls._turn_records(messages, stamp_ms, turn_offset, message_count))
+
+        # New return IDs are stable per portable row, so repeated and
+        # incremental returns can be checked in one linear pass. Recognize a
+        # pre-upgrade single-batch suffix separately for backward compatibility.
+        matched_rows = 0
+        base_stamp = appended_records[0].get("time") if appended_records else 0
+        row_event_count = sum(record.get("type") in {
+            "context.append_message", "context.apply_compaction"} for record in appended_records)
+        if appended_records and isinstance(base_stamp, int) and 0 < row_event_count <= len(normalized):
+            stable = batch_records(normalized[:row_event_count], base_stamp,
+                                   base_turn_offset, base_message_count, row_offset=0)
+            if ([without_time(r) for r in appended_records] == [without_time(r) for r in stable]):
+                matched_rows = row_event_count
+
+        if appended_records and not matched_rows:
+            # Legacy compaction-only batches have no message UUID to identify
+            # their boundary; their leading native checkpoint count does.
+            leading_compacts = 0
+            for record in appended_records:
+                if record.get("type") != "context.apply_compaction":
+                    break
+                leading_compacts += 1
+            legacy_prefix = leading_compacts if leading_compacts and all(
+                row["kind"] == "compact" for row in normalized[:leading_compacts]) else 0
+
+            first_message = next((record.get("message", {}).get("id") for record in appended_records
+                                  if record.get("type") == "context.append_message"), None)
+            first_message_row = next((i for i, row in enumerate(normalized)
+                                      if row["kind"] == "message"), None)
+            if isinstance(first_message, str) and first_message_row is not None:
+                prefix_hash = hashlib.sha256()
+                prefix_hash.update(b"[")
+                for index, row in enumerate(normalized):
+                    if index:
+                        prefix_hash.update(b",")
+                    prefix_hash.update(json.dumps(row, ensure_ascii=False, sort_keys=True,
+                        separators=(",", ":")).encode("utf-8"))
+                    if index >= first_message_row:
+                        candidate = prefix_hash.copy()
+                        candidate.update(b"]")
+                        digest = candidate.hexdigest()
+                        candidate_id = uuid.uuid5(cls._NAMESPACE,
+                            f"{sid}:{original_hash}:{digest}:{first_message_row}").hex
+                        if candidate_id == first_message:
+                            legacy_prefix = index + 1
+                            break
+
+            matched_legacy = False
+            if legacy_prefix:
+                if not isinstance(base_stamp, int):
+                    raise ValueError("Kimi wire suffix does not match the requested rows")
+                legacy = batch_records(normalized[:legacy_prefix], base_stamp,
+                    base_turn_offset, base_message_count, legacy_ids=True)
+                if [without_time(r) for r in appended_records[:len(legacy)]] != [without_time(r) for r in legacy]:
+                    raise ValueError("Kimi wire suffix does not match the requested rows")
+                tail = appended_records[len(legacy):]
+                if legacy_prefix == len(normalized):
+                    if tail:
+                        raise ValueError("Kimi wire suffix does not match the requested rows")
+                    matched_rows, matched_legacy = legacy_prefix, True
+                elif not tail:
+                    matched_rows, matched_legacy = legacy_prefix, True
+                else:
+                    tail_stamp = tail[0].get("time")
+                    if not isinstance(tail_stamp, int):
+                        raise ValueError("Kimi wire suffix does not match the requested rows")
+                    tail_rows = sum(record.get("type") in {
+                        "context.append_message", "context.apply_compaction"} for record in tail)
+                    if tail_rows > len(normalized) - legacy_prefix:
+                        raise ValueError("Kimi wire suffix does not match the requested rows")
+                    prior_records = existing_records + appended_records[:len(legacy)]
+                    stable_tail = batch_records(normalized[legacy_prefix:legacy_prefix + tail_rows], tail_stamp,
+                        sum(record.get("type") == "turn.prompt" for record in prior_records),
+                        cls._context_message_count(prior_records), row_offset=legacy_prefix)
+                    if [without_time(r) for r in tail] != [without_time(r) for r in stable_tail]:
+                        raise ValueError("Kimi wire suffix does not match the requested rows")
+                    matched_rows, matched_legacy = legacy_prefix + tail_rows, True
+            if not matched_legacy:
                 raise ValueError("Kimi wire suffix does not match the requested rows")
+
+        stamp_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        desired = batch_records(normalized[matched_rows:], stamp_ms,
+            sum(record.get("type") == "turn.prompt" for record in existing_records + appended_records),
+            cls._context_message_count(existing_records + appended_records),
+            row_offset=matched_rows) if matched_rows < len(normalized) else []
+
+        wire_backup = backup / "original-wire.jsonl"
+        state_backup = backup / "original-state.json"
+        if wire_backup.exists():
+            if wire_backup.read_bytes() != current_wire:
+                raise ValueError("backup contains different Kimi wire bytes")
+        else:
+            cls._write_exclusive(wire_backup, current_wire)
+        if state_backup.exists():
+            try:
+                if state_backup.read_bytes() != current_state_bytes:
+                    raise ValueError("backup contains different Kimi session state")
+            except (OSError, ValueError) as exc:
+                raise ValueError("backup contains an invalid Kimi session state") from exc
+        else:
+            cls._write_exclusive(state_backup, current_state_bytes)
+
+        if desired:
+            separator = b"" if current_wire.endswith((b"\n", b"\r")) else b"\n"
+            suffix = b"".join(json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n" for record in desired)
+            updated_wire = current_wire + separator + suffix
+            if state_path.read_bytes() != current_state_bytes or path.read_bytes() != current_wire:
+                raise ValueError("Kimi session changed before append")
+            cls._atomic_write(path, updated_wire)
+            current_wire = updated_wire
+        stamp_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
 
         updated = dict(state)
         updated["updatedAt"] = stamp_ms

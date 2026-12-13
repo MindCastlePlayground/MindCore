@@ -310,55 +310,37 @@ class GrokSession:
                 raise ValueError(f"compact row at index {index} must have null role")
             normalized.append({"id": str(row.get("id", index)), "kind": row["kind"], "role": role, "text": text})
 
-        original_path = backup / "original-grok-snapshot.bin"
-        if original_path.exists():
-            if original_path.read_bytes() != original:
-                raise ValueError("backup contains different original Grok snapshot bytes")
-        else:
-            cls._write_exclusive(original_path, original)
-        for name, data in checkpoint_bytes.items():
-            target = backup / Path(name).name
-            if target.exists():
-                if target.read_bytes() != data:
-                    raise ValueError("backup contains different Grok checkpoint bytes")
-            else:
-                cls._write_exclusive(target, data)
-
         summary_path = path.parent / "summary.json"
         chat_path = path.parent / "chat_history.jsonl"
         if summary_path.is_symlink() or chat_path.is_symlink():
             raise ValueError("Grok companion files must be local to the session")
-        summary_backup = backup / "original-summary.json"
-        chat_backup = backup / "original-chat-history.jsonl"
-        if summary_backup.exists():
-            if summary_backup.read_bytes() != original_summary:
-                raise ValueError("backup contains different original Grok summary bytes")
-        else:
-            cls._write_exclusive(summary_backup, original_summary)
-        if original_chat is not None:
-            if chat_backup.exists():
-                if chat_backup.read_bytes() != original_chat:
-                    raise ValueError("backup contains different original Grok chat history")
-            else:
-                cls._write_exclusive(chat_backup, original_chat)
+        current = path.read_bytes()
+        if not current.startswith(original_updates):
+            raise ValueError("Grok session changed since snapshot; refusing to append")
+        existing = [json.loads(line) for line in current[len(original_updates):].splitlines() if line.strip()]
+        offset = len(existing)
+        if offset > len(normalized) or (not offset and current != original_updates):
+            raise ValueError("Grok session has unrelated new updates")
 
         digest = hashlib.sha256(original_updates).hexdigest()
         stamp = int(time.time())
         desired, new_checkpoints = [], []
+        users = sum(row["role"] == "user" for row in prior)
         for index, row in enumerate(normalized):
             event_id = str(uuid.uuid5(cls._NAMESPACE, f"{sid}:{digest}:{index}:{row['id']}"))
             if row["kind"] == "compact":
                 checkpoint_id = str(uuid.uuid5(cls._NAMESPACE, f"{event_id}:checkpoint"))
                 checkpoint_name = f"{cls._CHECKPOINT_DIR}/{checkpoint_id}.json"
                 checkpoint = {"checkpoint_id": checkpoint_id,
-                              "prompt_index_at_compaction": sum(r["kind"] == "message" and r["role"] == "user" for r in prior)
-                                                               + sum(r["kind"] == "message" and r["role"] == "user" for r in normalized[:index]),
+                              "prompt_index_at_compaction": users,
                               "compacted_history": ([{"type": "user", "content": [{"type": "text", "text": row["text"]}],
                                                       "synthetic_reason": "compaction_meta"}] if row["text"] else []),
                               "schema_version": 1,
                               "created_at": datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
                               "original_user_info": None, "reread_file_paths": []}
                 target = path.parent / checkpoint_name
+                if target.is_symlink() or (index < offset and not target.is_file()):
+                    raise ValueError("Grok checkpoint is missing or redirected")
                 if target.exists():
                     try:
                         existing_checkpoint = json.loads(target.read_bytes())
@@ -383,86 +365,125 @@ class GrokSession:
                 update = {"sessionUpdate": kind, "messageId": f"mindcore-{event_id}",
                           "content": {"type": "text", "text": row["text"]}}
                 method = "session/update"
+            users += row["role"] == "user"
+            meta = {"mindcore_row_id": row["id"], "mindcore_return": True}
+            if index == offset and offset:
+                # Remember the exact prior boundary if a companion write is interrupted.
+                meta["mindcore_batch_start"] = True
             desired.append({"method": method, "params": {"sessionId": sid, "update": update,
-                            "_meta": {"mindcore_row_id": row["id"], "mindcore_return": True}}, "timestamp": stamp})
+                            "_meta": meta}, "timestamp": stamp})
 
-        original_chat_items = []
-        if original_chat:
-            try:
-                original_chat_items = [json.loads(line) for line in original_chat.splitlines() if line.strip()]
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise ValueError("Grok snapshot chat_history.jsonl is invalid") from exc
-        chat_items = list(original_chat_items)
-        compacted = False
-        for row in normalized:
-            if row["kind"] == "compact":
-                if row["text"]:
-                    chat_items = [{"type": "user", "content": [{"type": "text", "text": row["text"]}],
-                                   "synthetic_reason": "compaction_meta"}]
-                    compacted = True
-            elif row["role"] == "user":
-                chat_items.append({"type": "user", "content": [{"type": "text", "text": row["text"]}]})
-            else:
-                chat_items.append({"type": "assistant", "content": row["text"]})
-        serialized_chat = b"".join(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
-                                     for item in chat_items)
-        if compacted:
-            # A non-empty checkpoint resets model history; updates.jsonl remains the complete event log.
-            expected_chat = serialized_chat
-        else:
-            appended_chat = b"".join(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
-                                       for item in chat_items[len(original_chat_items):])
-            separator = b"" if not original_chat or original_chat.endswith((b"\n", b"\r")) else b"\n"
-            expected_chat = (original_chat or b"") + (separator if appended_chat else b"") + appended_chat
-        current = path.read_bytes()
-        if current != original_updates:
-            if not current.startswith(original_updates):
-                raise ValueError("Grok session changed since snapshot; refusing to append")
-            try:
-                suffix = [json.loads(line) for line in current[len(original_updates):].splitlines() if line.strip()]
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise ValueError("Grok session has invalid appended JSONL") from exc
-            def clean(items):
-                result = []
-                for item in items:
-                    item = json.loads(json.dumps(item))
-                    item.pop("timestamp", None)
-                    result.append(item)
-                return result
-            if clean(suffix) != clean(desired):
+        # Regenerate the original deterministic IDs and all fields, not just visible text.
+        last_start = 0
+        for index, item in enumerate(existing):
+            if not isinstance(item, dict) or not isinstance(item.get("timestamp"), int):
+                raise ValueError("Grok session has invalid appended updates")
+            if index and item.get("params", {}).get("_meta", {}).get("mindcore_batch_start") is True:
+                last_start = index
+                desired[index]["params"]["_meta"]["mindcore_batch_start"] = True
+            if item != {**desired[index], "timestamp": item["timestamp"]}:
                 raise ValueError("Grok session has unrelated new updates")
-            stamp = next((item.get("timestamp") for item in suffix if isinstance(item.get("timestamp"), int)), int(time.time()))
-            cls._finish_return_projection(summary_path, chat_path, original_summary, original_chat,
-                                          summary, normalized, stamp, expected_chat)
+
+        def companions(count):
+            if not count:
+                return original_summary, original_chat
+            raw = cls._return_summary(summary, count, existing[count - 1]["timestamp"])
+            return raw, cls._return_history(original_chat, normalized[:count])
+
+        previous_summary, previous_chat = companions(offset)
+        current_summary = summary_path.read_bytes()
+        current_chat = chat_path.read_bytes() if chat_path.exists() else None
+        if (current_summary, current_chat) != (previous_summary, previous_chat):
+            # Only a retry of an interrupted write may finish the preceding projection.
+            old_summary, old_chat = companions(last_start)
+            if (not offset or current_summary not in (old_summary, previous_summary)
+                    or current_chat not in (old_chat, previous_chat)):
+                raise ValueError("Grok companion files changed since snapshot")
+        elif offset == len(normalized):
             return path
 
-        suffix = b"".join(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
-                          for item in desired)
-        combined = original_updates + (b"" if original_updates.endswith((b"\n", b"\r")) else b"\n") + suffix
-        for name, data in new_checkpoints:
-            target = (session_root / name).resolve()
-            if target.parent != checkpoint_root or not target.is_relative_to(session_root):
-                raise ValueError("invalid Grok checkpoint path")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if target.exists():
-                if target.read_bytes() != data:
-                    raise FileExistsError("Grok checkpoint ID already has different content")
-            else:
-                cls._atomic_write(target, data)
-        if path.read_bytes() != current or summary_path.read_bytes() != original_summary:
-            raise ValueError("Grok session changed during return")
-        if original_chat is None:
-            if chat_path.exists():
-                raise ValueError("Grok chat history appeared after snapshot")
-        elif not chat_path.is_file() or chat_path.read_bytes() != original_chat:
-            raise ValueError("Grok chat history changed after snapshot")
-        cls._atomic_write(path, combined)
-        cls._finish_return_projection(summary_path, chat_path, original_summary, original_chat,
-                                      summary, normalized, stamp, expected_chat)
+        snapshot = cls.snapshot(path, current)
+        cls._backup_return(backup, snapshot)
+        if offset < len(normalized):
+            suffix = b"".join(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+                              for item in desired[offset:])
+            combined = current + (b"" if current.endswith((b"\n", b"\r")) else b"\n") + suffix
+            for name, data in new_checkpoints:
+                target = (session_root / name).resolve()
+                if target.parent != checkpoint_root or not target.is_relative_to(session_root):
+                    raise ValueError("invalid Grok checkpoint path")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists():
+                    if target.read_bytes() != data:
+                        raise FileExistsError("Grok checkpoint ID already has different content")
+                else:
+                    cls._atomic_write(target, data)
+            if cls.snapshot(path, path.read_bytes()) != snapshot:
+                raise ValueError("Grok session changed during return")
+            cls._atomic_write(path, combined)
+            previous_summary = cls._return_summary(summary, len(normalized), stamp)
+            previous_chat = cls._return_history(original_chat, normalized)
+        cls._update_companion(summary_path, current_summary, previous_summary)
+        cls._update_companion(chat_path, current_chat, previous_chat)
         parsed = cls.parse(cls.snapshot(path, path.read_bytes()), sid)
         if parsed[0] != sid or parsed[1][-len(normalized):] != normalized:
             raise ValueError("Grok returned history did not match requested rows")
         return path
+
+    @classmethod
+    def _backup_return(cls, backup, snapshot):
+        files = {"original-grok-snapshot.bin": snapshot}
+        with ZipFile(BytesIO(snapshot)) as archive:
+            files["original-summary.json"] = archive.read("summary.json")
+            if "chat_history.jsonl" in archive.namelist():
+                files["original-chat-history.jsonl"] = archive.read("chat_history.jsonl")
+            for name in archive.namelist():
+                if name.startswith(cls._CHECKPOINT_DIR + "/"):
+                    files[Path(name).name] = archive.read(name)
+        for name, data in files.items():
+            target = backup / name
+            if target.exists():
+                if target.read_bytes() != data:
+                    raise ValueError(f"backup contains different Grok bytes for {name}")
+            else:
+                cls._write_exclusive(target, data)
+
+    @staticmethod
+    def _return_history(original_chat, rows):
+        # Only a nonempty checkpoint resets model history. Preserve all older bytes otherwise.
+        prefix = original_chat or b""
+        lines = []
+        for row in rows:
+            if row["kind"] == "compact":
+                if not row["text"]:
+                    continue
+                prefix = b""
+                lines.clear()
+                item = {"type": "user", "content": [{"type": "text", "text": row["text"]}],
+                        "synthetic_reason": "compaction_meta"}
+            elif row["role"] == "user":
+                item = {"type": "user", "content": [{"type": "text", "text": row["text"]}]}
+            else:
+                item = {"type": "assistant", "content": row["text"]}
+            lines.append(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
+        separator = b"\n" if prefix and lines and not prefix.endswith((b"\n", b"\r")) else b""
+        return prefix + separator + b"".join(lines)
+
+    @staticmethod
+    def _return_summary(summary, count, stamp):
+        updated = dict(summary)
+        updated["updated_at"] = datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        for field in ("num_messages", "num_chat_messages"):
+            if field in updated:
+                updated[field] = int(updated[field]) + count
+        return (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode()
+
+    @classmethod
+    def _update_companion(cls, path, before, after):
+        if path.is_symlink() or (path.read_bytes() if path.exists() else None) != before:
+            raise ValueError("Grok companion changed during return")
+        if after != before:
+            cls._atomic_write(path, after)
 
     @classmethod
     def _return_chat_rows(cls, path, original, sid, rows, backup):
@@ -490,77 +511,58 @@ class GrokSession:
         if chat_path.is_symlink() or summary_path.is_symlink():
             raise ValueError("Grok companion files must be local to the session")
         current_chat = chat_path.read_bytes()
-        original_items = [json.loads(line) for line in original_chat.splitlines() if line.strip()]
-        items = list(original_items)
-        compact = False
-        for row in normalized:
-            if row["kind"] == "compact":
-                items = ([{"type": "user", "content": [{"type": "text", "text": row["text"]}],
-                           "synthetic_reason": "compaction_meta"}] if row["text"] else items)
-                compact = compact or bool(row["text"])
-            elif row["role"] == "user":
-                items.append({"type": "user", "content": [{"type": "text", "text": row["text"]}]})
-            else:
-                items.append({"type": "assistant", "content": row["text"]})
-        appended = b"".join(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode() + b"\n" for item in items)
-        appended_items = items[len(original_items):]
-        appended_chat = b"".join(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode() + b"\n" for item in appended_items)
-        expected_chat = appended if compact else current_chat + (b"" if not appended_chat or current_chat.endswith((b"\n", b"\r")) else b"\n") + appended_chat
-        original_summary_obj = json.loads(original_summary)
-        current_summary = json.loads(summary_path.read_bytes())
-        updated = dict(original_summary_obj)
-        stamp = int(time.time())
-        updated["updated_at"] = datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        for field in ("num_messages", "num_chat_messages"):
-            if field in updated:
-                updated[field] = int(updated[field]) + len(normalized)
-        expected_summary = (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode()
-        if current_chat not in {original_chat, expected_chat} or current_summary not in (original_summary_obj, updated):
-            raise ValueError("Grok chat history changed since snapshot; refusing to append")
-        if current_chat == expected_chat and current_summary == updated:
-            return path
-        original_path = backup / "original-grok-snapshot.bin"
-        if original_path.exists() and original_path.read_bytes() != original:
-            raise ValueError("backup contains different original Grok snapshot bytes")
-        if not original_path.exists():
-            cls._write_exclusive(original_path, original)
-        cls._atomic_write(chat_path, expected_chat)
-        cls._atomic_write(summary_path, expected_summary)
-        return path
-
-    @classmethod
-    def _finish_return_projection(cls, summary_path, chat_path, original_summary, original_chat,
-                                  summary, rows, stamp, expected_chat):
-        updated = dict(summary)
-        updated_at = datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        updated["updated_at"] = updated_at
-        for field in ("num_messages", "num_chat_messages"):
-            if field in updated:
-                updated[field] = int(updated[field]) + len(rows)
-        expected_summary = (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         current_summary = summary_path.read_bytes()
-        if current_summary != expected_summary:
-            if current_summary != original_summary:
-                try:
-                    current_obj = json.loads(current_summary)
-                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                    raise ValueError("Grok summary changed during return") from exc
-                if current_obj != updated:
-                    raise ValueError("Grok summary changed during return")
+        summary, now = json.loads(original_summary), json.loads(current_summary)
+        expected_chat = cls._return_history(original_chat, normalized)
+
+        def marker(count):
+            # events.jsonl is immutable. A checkpoint can discard the earlier
+            # model history, so bind the receipt to the full cumulative prefix.
+            digest = hashlib.sha256(original)
+            digest.update(json.dumps(normalized[:count], sort_keys=True, ensure_ascii=False).encode())
+            return {"count": count, "sha256": digest.hexdigest()}
+
+        if (current_summary, current_chat) != (original_summary, original_chat):
+            progress = now.get("mindcore_return")
+            if progress and progress != summary.get("mindcore_return"):
+                count = progress.get("count") if isinstance(progress, dict) else None
+                if (type(count) is not int or not 0 < count <= len(normalized)
+                        or progress != marker(count)):
+                    raise ValueError("Grok chat history has unrelated additions")
             else:
-                cls._atomic_write(summary_path, expected_summary)
-        if original_chat is None:
-            if chat_path.exists():
-                if chat_path.read_bytes() != expected_chat:
-                    raise ValueError("Grok chat history changed during return")
-            else:
-                cls._atomic_write(chat_path, expected_chat)
-        else:
-            current_chat = chat_path.read_bytes()
-            if current_chat != expected_chat:
-                if current_chat != original_chat:
-                    raise ValueError("Grok chat history changed during return")
-                cls._atomic_write(chat_path, expected_chat)
+                # Older versions wrote only the native summary and projected chat.
+                count = next((int(now[field]) - int(summary[field]) for field in ("num_messages", "num_chat_messages")
+                              if field in now and field in summary), None)
+                if count is None:
+                    if current_chat == expected_chat:
+                        count = len(normalized)
+                    elif current_chat.startswith(original_chat):
+                        count = sum(bool(line.strip()) for line in current_chat[len(original_chat):].splitlines())
+                if count is None or not 0 < count <= len(normalized):
+                    raise ValueError("Grok chat history changed after snapshot")
+            previous = json.loads(cls._return_summary(summary, count, 0))
+            if progress:
+                previous["mindcore_return"] = progress
+            previous["updated_at"] = now.get("updated_at")
+            if (not isinstance(now.get("updated_at"), str) or previous != now
+                    or current_chat != cls._return_history(original_chat, normalized[:count])):
+                raise ValueError("Grok chat history changed after snapshot")
+            if count == len(normalized):
+                return path
+
+        summary["mindcore_return"] = marker(len(normalized))
+        updated = cls._return_summary(summary, len(normalized), int(time.time()))
+        current = path.read_bytes()
+        snapshot = cls.snapshot(path, current)
+        with ZipFile(BytesIO(original)) as archive:
+            if current != archive.read(cls._EVENTS):
+                raise ValueError("Grok events changed during return")
+        cls._backup_return(backup, snapshot)
+        if cls.snapshot(path, path.read_bytes()) != snapshot:
+            raise ValueError("Grok session changed during return")
+        cls._update_companion(chat_path, current_chat, expected_chat)
+        cls._update_companion(summary_path, current_summary, updated)
+        return path
 
     @staticmethod
     def _write_exclusive(path, data):

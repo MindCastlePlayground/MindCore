@@ -9,7 +9,7 @@ import pytest
 from agent_runner import AgentError
 from mindcore import Cli, PortableMigration
 from mindcore_mcp import Jobs
-from console_app import forecast, Console, handler
+from console_app import forecast, Console, handler, summary_stats
 from session_flow import SessionFlow
 import test_cursor_history
 
@@ -34,6 +34,53 @@ def test_desktop_evidence_follows_the_source_and_does_not_open_an_unconfigured_r
     assert to_void['dsh']['desktop_replay']['tested_version'] == '1.99.30044'
     assert to_void['dsh']['relation'] == 'unverified' and not to_void['dsh']['live']
     assert to_void['kimi-code']['desktop_replay'] is None
+
+
+def test_summary_form_and_host_scope(tmp_path):
+    clients = {'dsh': {}, 'codex-desktop': {}, 'codex': {}, 'aider': {}}
+    with patch('agent_matrix.inventory', return_value=clients):
+        view = Console(Jobs(tmp_path / 'jobs.db'), tmp_path, tmp_path / 'backup')
+    routes = view.state()['routes']
+    assert [(r['source'], r['target']) for r in routes if r['host_live']] == [('codex-desktop', 'codex-desktop')]
+    assert next(r for r in routes if r['host_replay'])['source'] == 'dsh'
+    assert next(r for r in routes if r['host_return_replay'])['target'] == 'aider'
+    data = dict(source='dsh', target='aider', compact='after', session='demo',
+                **{'context-window': 8192, 'reserve-tokens': 0, 'compact-window': '',
+                   'compact-reserve-tokens': 0, 'compact-output': '1024', 'keep-recent': 0,
+                   'compact-provider': 'opencode-go', 'compact-model': 'kimi-k3',
+                   'compact-require': 'MC-502\r\n \n--model=literal\n'})
+    cmd = view.command('transfer', data)[0]
+    assert {'--context-window=8192', '--reserve-tokens=0', '--compact-reserve-tokens=0',
+            '--compact-output=1024', '--keep-recent=0', '--compact-provider=opencode-go',
+            '--compact-model=kimi-k3'} <= set(cmd)
+    assert [s for s in cmd if s.startswith('--compact-require=')] == [
+        '--compact-require=MC-502', '--compact-require=--model=literal']
+    assert not any(s.startswith('--compact-window') for s in cmd)
+    plain = view.command('transfer', {**data, 'compact': 'none'})[0]
+    assert not any(s.startswith(('--compact-', '--keep-recent')) for s in plain)
+    for stage in ('迁出正文', '压缩后的迁入内容'):
+        with patch('console_app.subprocess.run') as run:
+            run.return_value.returncode = 1
+            run.return_value.stdout = b''
+            run.return_value.stderr = (stage + '缺少 --compact-require 第 2 项，未写入目标会话 secret').encode()
+            with pytest.raises(ValueError, match='第 2 项') as exc:
+                view.post('transfer', data)
+            assert ('未调用摘要模型' in str(exc.value)) == (stage == '迁出正文')
+            assert 'secret' not in str(exc.value)
+
+
+def test_summary_stats_do_not_charge_hits_or_count_unknown_as_zero():
+    assert summary_stats(None) is None
+    assert 'tokens' not in summary_stats({'mode': 'after'})
+    plan = dict(mode='before', calls=[{'reused': True, 'usage': {'total_tokens': 71}}])
+    assert summary_stats(plan)['tokens'] == 0
+    plan['calls'].append({'usage': None, 'prompt': 'private'})
+    assert summary_stats(plan)['tokens'] is None
+    plan['calls'] += [{'usage': {'input_tokens': 9, 'output_tokens': 3, 'cached_input_tokens': 2}},
+                      {'usage': {'total_tokens': 100, 'input_tokens': 88, 'output_tokens': 12}}]
+    result = summary_stats(plan)
+    assert (result['tokens'], result['unknown'], result['requests'], result['reused']) == (112, 1, 3, 1)
+    assert 'private' not in json.dumps(result)
 
 
 @pytest.mark.parametrize('target', ['void', 'workbuddy', 'grok-app'])

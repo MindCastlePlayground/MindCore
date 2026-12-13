@@ -19,6 +19,36 @@ from mindcore_mcp import DEFAULT_STATE, Jobs
 HERE = Path(__file__).resolve().parent
 
 
+def summary_stats(plan):
+    """Expose only receipt counters and routing labels. Cache hits cost no new request."""
+    if not isinstance(plan, dict) or plan.get('mode') not in ('before', 'after'):
+        return None
+    stats = {k: plan.get(k) for k in ('agent', 'provider', 'model', 'sourceBudget', 'projectedBudget',
+                                      'targetHistoryBudget', 'compactInputBudget', 'retainedRows',
+                                      'requiredTextCount')}
+    requests = hits = missing = tokens = 0
+    calls = plan.get('calls')
+    if not isinstance(calls, list):
+        return stats
+    for call in calls:
+        if call.get('reused'):
+            hits += 1
+            continue
+        requests += 1
+        usage = call.get('usage') or {}
+        total = usage.get('total_tokens')
+        if type(total) is not int or total < 0:
+            pair = [usage.get(key) for key in ('input_tokens', 'output_tokens')]
+            if not all(type(n) is int and n >= 0 for n in pair):
+                missing += 1
+                continue
+            total = sum(pair)
+        tokens += total
+    stats.update(requests=requests, reused=hits, unknown=missing,
+                 tokens=tokens if not missing or missing < requests else None)
+    return stats
+
+
 def forecast(row, now):
     total, used, days, reset = (float(row[k]) for k in ('total', 'used', 'days', 'reset'))
     if not all(math.isfinite(n) for n in (total, used, days, reset)) or not (
@@ -82,10 +112,11 @@ class Console:
                 point = data.get('returnPoint', {})
                 if Path(point.get('project') or data.get('projectMapping', {}).get('primary') or '/') != self.project:
                     continue
+                stats = summary_stats(data.get('compaction'))
                 result.append({'name': p.parent.name, 'when': p.stat().st_mtime,
                                'source': data.get('sourceProvider'), 'target': data['provider'],
                                'id': data.get('threadId') or data.get('sessionId'), 'canReturn': bool(point),
-                               'mode': data.get('compaction', {}).get('mode', 'none')})
+                               'mode': data['compaction']['mode'] if stats else 'none', 'summary': stats})
             except (OSError, KeyError, ValueError, TypeError):
                 continue
         return sorted(result, key=lambda row: row['when'], reverse=True)
@@ -94,6 +125,7 @@ class Console:
         with self.store.connect() as db:
             tasks = db.execute("""SELECT job_id,caller,cwd,created,updated,status,session_id,ack,cancel,
                 json_extract(spec,'$.agent') AS agent, json_extract(spec,'$.mode') AS mode,
+                json_extract(spec,'$.profile.transport') AS transport,
                 json_extract(spec,'$.parent_job_id') AS parent, json_extract(spec,'$.root_caller') AS root,
                 json_extract(spec,'$.wake_notification') AS wake, json_extract(spec,'$.model') AS model
                 FROM jobs ORDER BY created DESC""")
@@ -108,7 +140,8 @@ class Console:
                 'records': self.transfers(), 'routes': [
                     {k: r[k] for k in ('source','target','relation','return_mode','new','resume','live',
                                         'new_branch','transport','native_resume_by_id','resume_model_condition',
-                                        'compact_before','compact_after','source_file_condition','desktop_replay')}
+                                        'compact_before','compact_after','source_file_condition','desktop_replay',
+                                        'host_live','host_replay','host_return_replay')}
                     for r in self.routes]}
 
     def quota(self, data):
@@ -154,7 +187,14 @@ class Console:
             if target == 'zcode':
                 from zcode_history import ZCodeHistory
                 ZCodeHistory.selection(data.get('model'))
-            options = ('model', 'context-window', 'compact-provider', 'compact-model', 'reserve-tokens', 'keep-recent')
+            options = ('model', 'context-window', 'reserve-tokens')
+            if data['compact'] in ('before', 'after'):
+                options += ('compact-provider', 'compact-model', 'compact-window', 'compact-reserve-tokens',
+                            'compact-output', 'keep-recent')
+                terms = data.get('compact-require', '')
+                if not isinstance(terms, str):
+                    raise ValueError('请逐行填写要核对的文字')
+                args.extend('--compact-require=' + term for term in terms.splitlines() if term.strip())
         elif op == 'return':
             item = next((r for r in self.transfers() if r['name'] == data['name'] and r['canReturn']), None)
             if not item:
@@ -167,7 +207,7 @@ class Console:
         else:
             raise ValueError('未知操作')
         for option in options:
-            if data.get(option):
+            if data.get(option) not in (None, ''):
                 args.append(f'--{option}={data[option]}')
         return [sys.executable, '-B', str(HERE / 'mindcore.py'), *args, *common], source, target
 
@@ -188,6 +228,15 @@ class Console:
                 receipt = Path(match[1].strip()).name if match else ''
                 if result.returncode:
                     err = result.stderr.decode('utf-8', 'replace')
+                    missing = re.search(r'(迁出正文|压缩后的迁入内容)缺少 --compact-require 第 (\d+) 项', err)
+                    if missing:
+                        outcome = f'{missing[1]}缺少第 {missing[2]} 项关键文字，未写入目标会话'
+                        if missing[1] == '迁出正文':
+                            outcome += '，未调用摘要模型'
+                        raise ValueError(outcome)
+                    if '历史超过目标预算，未写入目标' in err:
+                        outcome = '历史超过目标预算，未写入目标。请选择压缩或核对接收方窗口。'
+                        raise ValueError(outcome)
                     for key in ('模型','未识别','上下文','超过','摘要','预留','未找到','找不到','压缩','allow-projection',
                                 '历史','project','session','原会话','预算','不存在','登录','仍在写入','OpenCode Go'):
                         if key in err:
@@ -208,6 +257,9 @@ class Console:
                     outcome += '。已写入 WorkBuddy 独立配置，可用随包运行时按 ID 续聊。桌面列表显示待验证'
                 if op == 'transfer' and target == 'grok-app':
                     outcome += '。已写入 Grok App 独立配置。新项目须在应用里确认信任后才能执行任务'
+                if op == 'return' and receipt and data['destination'] == 'new':
+                    branch = json.loads((self.backups / receipt / 'target.json').read_bytes())
+                    outcome = '已回迁至新会话 ' + (branch.get('threadId') or branch['sessionId'])
                 if op == 'return' and receipt and target in ('opencode', 'opencode-desktop') and data['destination'] == 'original':
                     delivery = json.loads((self.backups / receipt / 'target.json').read_bytes())['delivery']
                     outcome = {'queued': '已入队，原会话下次发言时载入',

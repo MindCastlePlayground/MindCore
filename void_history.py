@@ -124,11 +124,6 @@ class VoidHistory:
         if prior.get("id") != session:
             raise ValueError("Void original thread ID does not match the requested session")
         normalized = cls._normalize_rows(rows)
-        additions = cls._messages(normalized)
-        return_tag = hashlib.sha256(original + json.dumps(
-            normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-        for message in additions:
-            message["mindcoreReturn"] = return_tag
         backup_dir = Path(run)
         if not backup_dir.is_dir():
             raise ValueError("Void return run directory must already exist")
@@ -148,22 +143,28 @@ class VoidHistory:
                 offset = len(original_messages)
                 if current_messages[:offset] != original_messages:
                     raise ValueError("Void original thread changed since snapshot; refusing to overwrite")
+                actual_suffix = current_messages[offset:]
+                # Compare the native payload, including selections and reasoning. Older
+                # versions may have lost tags on reopen, but can still confirm a full replay.
+                additions = cls._messages(normalized)
+                previous = min(len(actual_suffix), len(additions))
+                if [cls._without_return_tag(m) for m in actual_suffix[:previous]] != additions[:previous]:
+                    raise ValueError("Void thread has conflicting additions since snapshot")
+                if previous == len(additions):
+                    return path
+                if any(not m.get("mindcoreReturn") for m in actual_suffix):
+                    raise ValueError("Void thread has conflicting additions since snapshot")
+                additions = additions[previous:]
+                return_tag = hashlib.sha256(original + json.dumps(
+                    normalized[previous:], ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+                for message in additions:
+                    message["mindcoreReturn"] = return_tag
                 if backup_path.exists():
-                    if backup_path.read_bytes() != original:
+                    if backup_path.read_bytes() != current_raw:
                         raise ValueError("run directory contains a different original Void thread")
                 else:
                     with backup_path.open("xb") as stream:
-                        stream.write(original)
-                # Exact suffix match is idempotent even if later native messages
-                # were added after the previous successful return. Other suffixes
-                # indicate a competing change and must not be duplicated over.
-                actual_suffix = current_messages[offset:offset + len(additions)]
-                if (actual_suffix == additions or
-                        [cls._without_return_tag(item) for item in actual_suffix] ==
-                        [cls._without_return_tag(item) for item in additions]):
-                    return path
-                if current_messages[offset:]:
-                    raise ValueError("Void thread has conflicting additions since snapshot")
+                        stream.write(current_raw)
                 message_span = cls._object_span(current_raw, "messages")
                 appended_messages = cls._append_array(message_span, additions)
                 stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")

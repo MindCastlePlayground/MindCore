@@ -101,7 +101,7 @@ class ZCodeStore:
             raise ValueError("无法写入 ZCode 会话库，请确认客户端已关闭且数据库版本匹配") from exc
 
     @classmethod
-    def _append(cls, db, sid, project, rows, seed, start, parent=None):
+    def _append(cls, db, sid, project, rows, seed, start, parent=None, *, offset=0):
         if not rows:
             raise ValueError("ZCode 需要非空的会话记录")
         stamp = int(time.time() * 1000)
@@ -114,7 +114,7 @@ class ZCodeStore:
             if compact:
                 text, role = cls.SUMMARY + ("\n" + text if text else ""), "assistant"
             at = stamp + i
-            mid = _id("msg", seed + ":" + str(i))
+            mid = _id("msg", seed + ":" + str(offset + i))
             data = dict(role=role, time=dict(created=at), agent="zcode-agent")
             if role == "user":
                 parent = mid
@@ -201,17 +201,25 @@ class ZCodeStore:
             seed = session + ":return:" + str(n)
             if cls._matches(current, rows, seed, n):
                 return path
-            if current != before:
+            previous = len(current["messages"]) - n
+            before.setdefault("session_entries", [])
+            if (previous >= len(rows) or current["session_entries"] != before["session_entries"]
+                    or (not previous and current != before)
+                    or not cls._matches(current, rows[:previous], seed, n)):
                 raise ValueError("原 ZCode 会话有其他变更，无法追加")
             if db.execute("SELECT time_compacting FROM session WHERE id=?", (session,)).fetchone()[0] is not None:
                 raise ValueError("ZCode 会话正在压缩")
             backup = Path(run) / "original-zcode.json"
             if not backup.exists():
                 with backup.open("xb") as out:
-                    out.write(original)
-            elif backup.read_bytes() != original:
+                    out.write(raw)
+            elif backup.read_bytes() != raw:
                 raise ValueError("ZCode 回迁目录中已有不同快照")
+            messages = current["messages"]
             parent = next((m["id"] for m in reversed(messages) if cls._decode_record(m).get("role") == "user"), None)
             start = max((m["sequence"] for m in messages if isinstance(m["sequence"], int)), default=-1) + 1
-            cls._append(db, session, project, rows, seed, start, parent)
+            cls._append(db, session, project, rows[previous:], seed, start, parent, offset=previous)
+            updated = json.loads(cls._snapshot(db, session)[0])
+            if not cls._matches(updated, rows, seed, n):
+                raise ValueError("ZCode 回迁后的历史核对失败")
         return path

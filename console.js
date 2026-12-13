@@ -33,8 +33,28 @@ function tab(id) {
 }
 function estimate() {
   const w=+tf['context-window'].value, reserve=+tf['reserve-tokens'].value
-  $('capacity').style.width=(w?Math.max(0,1-reserve/w)*100:0)+'%'
-  $('budget').textContent='最多留给历史 '+Math.max(0,w-reserve).toLocaleString()+' token，按 UTF-8 字节和记录开销保守估算。'
+  const room=w-reserve, compress=tf.compact.value!=='none'
+  const windowField=tf['compact-window'], reservedField=tf['compact-reserve-tokens']
+  windowField.placeholder=String(w)
+  reservedField.placeholder=String(reserve)
+  const modelWindow=windowField.value===''?w:+windowField.value
+  const reserved=reservedField.value===''?reserve:+reservedField.value
+  const output=+tf['compact-output'].value, input=modelWindow-reserved-output
+  function capacity(id,n,total){
+    $(id).style.width=(total>0?Math.max(0,Math.min(1,n/total))*100:0)+'%'
+    return Math.max(0,n).toLocaleString()
+  }
+  $('capacity').parentElement.hidden=w<=0
+  $('budget').textContent='历史可用 '+capacity('capacity',room,w)+' token。按 UTF-8 字节和记录开销保守估算。'
+  $('summaryBudget').textContent='每次摘要输入可用 '+capacity('summaryCapacity',input,modelWindow)+' token，含提示词。超长历史分块处理。'
+  let error=''
+  if($('budgetPanel').querySelector('input:invalid'))error='请检查窗口、预留、输出和条数，使用范围内的整数。'
+  else if(room<=0)error='接收方窗口必须大于续聊预留。'
+  else if(compress&&room<256)error='接收方至少要留出 256 token 的历史空间。'
+  else if(compress&&input<864)error='每次摘要输入至少需要 864 token。请核对摘要窗口、系统预留和输出上限。'
+  $('budgetError').hidden=!error
+  $('budgetError').textContent=error
+  return !error
 }
 function preview() {
   const a=tf.source.value,b=tf.target.value,m=tf.compact.value
@@ -78,6 +98,7 @@ function preview() {
   tf.model.placeholder=open?'填写 provider/model':b==='zcode'?'可选，填写 provider/model':'可留空，使用默认服务'
   const go=tf['compact-provider'].value==='opencode-go'
   $('billing').hidden=m==='none'
+  $('compactSettings').hidden=$('compactSettings').disabled=m==='none'
   tf['compact-provider'].disabled=tf['compact-model'].disabled=m==='none'
   const payer=m==='before'?a:b
   tf['compact-model'].required=m!=='none'&&(go||payer==='zcode'||payer==='workbuddy')
@@ -87,20 +108,24 @@ function preview() {
   $('budgetHint').textContent=m==='none'?'不调用摘要模型。超过下方窗口预算时停止写入。':
     (m==='before'?'先在来源端生成摘要。':'接收后先暂存，再分块摘要。完整历史不会塞进新会话。')+
     (missing?'此端暂无原生压缩接口，请另选推理渠道。':go?'正文将发给 OpenCode Go，消耗 Go 额度。':'使用 '+payer+' 的原生账号计费。')
-  $('start').disabled=!allowed||missing||busy
-  estimate()
+  $('start').disabled=!estimate()||!allowed||missing||busy
 }
 function renderMatrix() {
   const rows=state.routes.filter(r=>r.source===$('fromAgent').value)
   const verified=rows.filter(r=>r.desktop_replay)
   const replay=$('desktopReplay')
-  replay.hidden=!verified.length
-  replay.innerHTML=verified.length?'<strong>桌面实测</strong> · '+verified.map(r=>
+  const notes=[]
+  if(verified.length)notes.push('<strong>桌面实测</strong> · '+verified.map(r=>
     esc(r.target)+' '+esc(r.desktop_replay.tested_version)+(r.relation==='unverified'?'（本机待配置）':'')).join('、')+
-    '<br>完整历史和仅摘要两种模式均在独立配置下通过续聊、重启和回迁。':''
+    '<br>完整历史和仅摘要两种模式均在独立配置下通过续聊、重启和回迁。')
+  if(rows.some(r=>r.host_replay))notes.push('<strong>Codex Desktop</strong> · 完整历史和仅摘要均通过桌面应用的线程接口续聊并回迁，尚未验证窗口重启。')
+  if(rows.some(r=>r.host_return_replay))notes.push('<strong>经 Aider 回迁</strong> · 迁出前压缩后，原线程和新分支均能答出新增内容。新增内容进入模型上下文，未逐条显示为聊天消息。')
+  if(rows.some(r=>r.host_live))notes.push('<strong>同一项目的 Codex 线程</strong> · 获授权后可由桌面应用投递至空闲线程。MindCore 负责收件。')
+  replay.hidden=!notes.length
+  replay.innerHTML=notes.join('<br>')
   $('routes').innerHTML=tbl(['接收方','流转','回原会话','新建','续接','原位投递','后台通道'],rows.map(r=>[
     r.target,r.source_file_condition&&r.relation!=='unverified'?(r.source==='gemini-app'?'Takeout 及聊天 ID':'仅导出文件'):relation[r.relation],r.return_mode==='append'?'追加':r.return_mode?'排队':'—',r.new?'支持':'—',
-    r.native_resume_by_id?'按 ID':r.resume?'按文件':'—',r.live?'需绑定':'—',
+    r.native_resume_by_id?'按 ID':r.resume?'按文件':'—',r.host_live?'绑定或桌面投递':r.live?'需绑定':'—',
     r.resume_model_condition==='opencode-go-only'?'Aider · 仅 Go':
     r.target==='zcode'?'ZCode · 独立配置与指定模型':r.target==='workbuddy'?'WorkBuddy · 随包运行时与独立配置':r.transport]))
 }
@@ -117,7 +142,7 @@ function renderJobs() {
     const below=(children.get(j.job_id)||[]).map(node).join('')
     const s=statuses[j.status]||j.status
     if(!below&&![...Object.values(j),s,time(j.created)].join(' ').toLowerCase().includes(filter))return ''
-    const info=[j.wake?'回调':j.mode,j.model,j.ack?'已收取':'',time(j.created)].filter(Boolean).map(esc).join(' · ')
+    const info=[j.wake?'回调':j.mode,j.transport==='codex-app'?'Codex 桌面投递':j.transport,j.model,j.ack?'已收取':'',time(j.created)].filter(Boolean).map(esc).join(' · ')
     return '<details open><summary>'+esc(j.agent)+chip(s,j.status==='failed'?'warn':j.status==='completed'?'ok':'')+'</summary><p class="note">'+info+'</p><p class="note mono">'+esc(j.cwd)+'<br>任务 '+esc(j.job_id)+'<br>会话 '+esc(j.session_id)+'</p>'+below+'</details>'
   }
   $('tree').innerHTML=[...groups].map(([k,v])=>{
@@ -131,6 +156,20 @@ function renderQuota(){
   $('unknown').textContent='用量未知 · '+(Object.keys(state.clients).filter(a=>!known.has(a)).join('、')||'无')
   $('pools').innerHTML=state.pools.map((p,i)=>'<div class="record"><div class="row"><h3>'+esc(p.name)+'</h3><button class="subtle" data-edit="'+i+'">修正读数</button></div><p class="note">'+p.agents.map(esc).join(' · ')+'</p><div class="bar"><i style="width:'+p.actual+'%"></i><b style="left:'+p.expected+'%"></b></div><div class="row"><strong>实际已用 '+fixed(p.actual)+'%</strong><small>预期 '+fixed(p.expected)+'%</small>'+chip((p.difference>0?'+':'')+fixed(p.difference)+' 个百分点',p.difference>0?'warn':'ok')+'</div><p class="note">'+(p.expired?'已过期或周期未开始，请更新读数':'剩余 '+fixed(p.total-p.used)+' · 建议每天可用 '+fixed(p.daily)+(p.exhausted&&p.exhausted<p.reset?' · 预计 '+time(p.exhausted)+' 耗尽':''))+'</p><p class="note">重置 '+time(p.reset)+'<br>手动填报 '+time(p.updated)+'</p></div>').join('')||empty('尚未登记额度。共享同一套餐的入口只需填报一次。')
 }
+function summaryInfo(s) {
+  if(!s)return ''
+  const provider=s.provider==='opencode-go'?'OpenCode Go':s.agent
+  const title=[provider,s.model].filter(Boolean).map(esc).join(' · ')
+  const lines=[]
+  if(s.requests!=null){
+    const cost=s.tokens==null?'用量未知':(s.unknown?'已知 ':'')+s.tokens.toLocaleString()+' token'
+    lines.push('摘要调用 '+s.requests+' 次 · 复用 '+s.reused+' 次 · '+cost)
+  }
+  if(s.projectedBudget!=null&&s.targetHistoryBudget!=null)
+    lines.push('迁入历史估算 '+s.projectedBudget.toLocaleString()+' / '+s.targetHistoryBudget.toLocaleString()+' token')
+  if(s.retainedRows!=null)lines.push('保留原文 '+s.retainedRows+' 条'+(s.requiredTextCount?' · 已核对 '+s.requiredTextCount+' 项':''))
+  return '<div class="usage"><strong>'+title+'</strong><br>'+lines.map(esc).join('<br>')+'</div>'
+}
 function render() {
   const names=Object.keys(state.clients)
   $('project').textContent=state.project
@@ -143,7 +182,7 @@ function render() {
   }
   $('totals').innerHTML=['cli','desktop'].map(k=>'<div><div class="metric">'+names.filter(n=>state.clients[n].kind===k).length+'</div><small>'+(k==='cli'?'命令行':'桌面入口')+'</small></div>').join('')
   $('recordCount').textContent=state.records.length+' 次'
-  $('history').innerHTML=state.records.map((r,i)=>'<div class="record"><div class="row"><strong>'+esc(r.source)+' → '+esc(r.target)+'</strong>'+chip(modes[r.mode])+'</div><p class="note mono">'+esc(r.id)+'</p><div class="row"><small>'+time(r.when)+'</small>'+(r.canReturn?'<button class="subtle" data-return="'+i+'">回迁</button>':chip('只读迁出'))+'</div></div>').join('')||empty('还没有流转记录。迁移后可在这里查看会话 ID 和回迁。')
+  $('history').innerHTML=state.records.map((r,i)=>'<div class="record"><div class="row"><strong>'+esc(r.source)+' → '+esc(r.target)+'</strong>'+chip(modes[r.mode])+'</div><p class="note mono">'+esc(r.id)+'</p>'+summaryInfo(r.summary)+'<div class="row"><small>'+time(r.when)+'</small>'+(r.canReturn?'<button class="subtle" data-return="'+i+'">回迁</button>':chip('只读迁出'))+'</div></div>').join('')||empty('还没有流转记录。迁移后可在这里查看会话 ID 和回迁。')
   const events=state.ops.map(r=>[r.created,r.kind==='transfer'?'迁出':'回迁',r.source,r.target,r.outcome,r.receipt||r.project])
   for(const j of state.jobs)events.push([j.created,j.wake?'回调':'委派',j.caller,j.agent,statuses[j.status],j.job_id])
   $('events').innerHTML=events.length?tbl(['发起时间','操作','来源','接收方','状态','记录'],events.sort((a,b)=>b[0]-a[0]).map(r=>[time(r[0]),...r.slice(1)])):empty('还没有委派或中控台操作记录')
@@ -166,17 +205,19 @@ async function submit(event){
     const result=await api(op,data)
     await refresh()
     notify(result.message+(result.receipt?' · '+result.receipt:''))
-  }catch(e){notify(e.message,true)}
+  }catch(e){await refresh();notify(e.message,true)}
   finally{busy=false;preview()}
 }
 document.querySelectorAll('form').forEach(f=>f.onsubmit=submit)
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.tab))
 $('transfer').onchange=e=>{
   if(e.target===tf.source) tf.session.value=''
+  if(e.target===tf['compact-provider'])tf['compact-model'].value=''
   if(e.target===tf.source||e.target===tf.target) notify('')
   preview()
 }
-$('transfer').oninput=estimate
+$('budgetPanel').oninput=preview
+$('budgetPanel').addEventListener('invalid',()=>$('budgetPanel').open=true,true)
 $('refresh').onclick=()=>{notify('');refresh()}
 $('fromAgent').onchange=renderMatrix
 $('filter').oninput=renderJobs
@@ -186,10 +227,24 @@ $('history').onclick=e=>{
   const r=state.records[+e.target.dataset.return]
   $('return').reset();rf.namedItem('name').value=r.name
   $('backInfo').textContent=r.target+' → '+r.source+' · '+r.id
-  $('branch').hidden=true;$('back').showModal()
+  const native=state.routes.find(row=>row.source===r.source&&row.target===r.target)?.new_branch==='native'
+  const open=r.source.startsWith('opencode'), model=rf['branch-model']
+  $('nativeBranch').hidden=!native
+  rf.projection.parentElement.hidden=native
+  model.parentElement.hidden=!open&&r.source!=='zcode'
+  model.placeholder=open?'填写 provider/model':'可选，填写 provider/model'
+  rf.destination.onchange=()=>{
+    const existing=rf.destination.value!=='new'
+    $('branch').hidden=existing
+    rf.projection.disabled=existing||native
+    rf.projection.required=!rf.projection.disabled
+    model.disabled=existing||model.parentElement.hidden
+    model.required=!existing&&open
+  }
+  rf.destination.onchange()
+  $('back').showModal()
 }
 $('dismiss').onclick=()=>$('back').close()
-rf.destination.onchange=()=>$('branch').hidden=rf.destination.value!=='new'
 $('pools').onclick=e=>{
   if(e.target.dataset.edit===undefined)return
   const p=state.pools[+e.target.dataset.edit]

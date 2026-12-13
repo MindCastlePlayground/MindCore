@@ -199,17 +199,8 @@ class AgySession:
                 raise ValueError(f"compact row at index {index} must have null role")
             normalized.append({"id": str(row.get("id", index)), "kind": row["kind"], "role": role, "text": text})
 
-        backup_path = backup / "original-antigravity.db"
-        if backup_path.exists():
-            if backup_path.read_bytes() != original:
-                raise ValueError("backup contains different original Antigravity database bytes")
-        else:
-            with backup_path.open("xb") as stream:
-                stream.write(original)
-                stream.flush()
-                os.fsync(stream.fileno())
-
         current_snapshot = cls.snapshot(path)
+        append_rows = normalized
         if current_snapshot != original:
             if not cls._same_database_prefix(original, current_snapshot):
                 raise ValueError("Antigravity original history or metadata changed since snapshot")
@@ -219,19 +210,43 @@ class AgySession:
             with closing(sqlite3.connect(":memory:")) as original_db:
                 original_db.deserialize(original)
                 max_old = original_db.execute("SELECT COALESCE(MAX(idx), -1) FROM steps").fetchone()[0]
-            with closing(cls.connect_read(path)) as current_db:
-                added_steps = current_db.execute("SELECT idx FROM steps WHERE idx > ? ORDER BY idx", (max_old,)).fetchall()
-            if (not current_invalid and len(added_steps) == len(normalized)
-                    and simplify(suffix) == simplify(normalized)):
+            with closing(sqlite3.connect(":memory:")) as current_db:
+                current_db.deserialize(current_snapshot)
+                trajectory, = current_db.execute("SELECT trajectory_id FROM trajectory_meta").fetchone()
+                added_steps = current_db.execute(
+                    "SELECT idx, step_type, status, has_subtrajectory, metadata, error_details, permissions, "
+                    "task_details, render_info, step_payload, step_format FROM steps WHERE idx > ? ORDER BY idx",
+                    (max_old,),
+                ).fetchall()
+            prefix_count = 0
+            count = len(added_steps)
+            if (not current_invalid and 0 < count <= len(normalized)
+                    and simplify(suffix) == simplify(normalized[:count])
+                    and cls._returned_steps_match(added_steps, normalized[:count], session, trajectory,
+                                                  max_old + 1)):
+                prefix_count = count
+            if prefix_count == len(normalized):
                 return path
-            raise ValueError("Antigravity conversation changed since snapshot; refusing to append")
+            if not prefix_count:
+                raise ValueError("Antigravity conversation changed since snapshot; refusing to append")
+            append_rows = normalized[prefix_count:]
+
+        backup_path = backup / "original-antigravity.db"
+        if backup_path.exists():
+            if backup_path.read_bytes() != current_snapshot:
+                raise ValueError("backup contains different Antigravity database bytes")
+        else:
+            with backup_path.open("xb") as stream:
+                stream.write(current_snapshot)
+                stream.flush()
+                os.fsync(stream.fileno())
 
         now = datetime.now(timezone.utc)
         stamp = cls.timestamp(now)
         with closing(sqlite3.connect(path, timeout=10)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             # Recheck after taking SQLite's writer lock to avoid appending to a concurrent edit.
-            if cls.snapshot(path) != original:
+            if cls.snapshot(path) != current_snapshot:
                 raise ValueError("Antigravity conversation changed before append")
             trajectory, current_session = db.execute(
                 "SELECT trajectory_id, cascade_id FROM trajectory_meta"
@@ -241,13 +256,33 @@ class AgySession:
             start = db.execute("SELECT COALESCE(MAX(idx), -1) + 1 FROM steps").fetchone()[0]
             db.executemany(
                 "INSERT INTO steps(idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)",
-                (cls.step(start + i, row, session, trajectory, stamp) for i, row in enumerate(normalized)),
+                (cls.step(start + i, row, session, trajectory, stamp) for i, row in enumerate(append_rows)),
             )
         returned = cls.parse(cls.snapshot(path), session)
         simplify = lambda sequence: [(r["kind"], r["role"], r["text"]) for r in sequence]
-        if simplify(returned[1][-len(normalized):]) != simplify(normalized):
+        if simplify(returned[1][-len(append_rows):]) != simplify(append_rows):
             raise ValueError("Antigravity returned history did not match requested rows")
         return path
+
+    @classmethod
+    def _returned_steps_match(cls, actual, rows, session, trajectory, start):
+        """Validate the full native step encoding, including MindCore's step ID."""
+        if len(actual) != len(rows):
+            return False
+        for offset, (record, row) in enumerate(zip(actual, rows)):
+            index = start + offset
+            try:
+                metadata = record[4]
+                stamp = dict(cls.fields(metadata))[1]
+                expected = cls.step(index, row, session, trajectory, stamp)
+            except (IndexError, KeyError, TypeError, ValueError):
+                return False
+            idx, kind, status, expected_metadata, expected_payload = expected
+            if (record[0] != idx or record[1] != kind or record[2] != status or record[3] != 0
+                    or record[4] != expected_metadata or record[5:9] != (None, None, None, None)
+                    or record[9] != expected_payload or record[10] != 0):
+                return False
+        return True
 
     @classmethod
     def _same_database_prefix(cls, original, current):

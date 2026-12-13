@@ -363,15 +363,36 @@ class GrokAppHistory:
                     raise ValueError("Grok App 关联 CLI 事件记录已变更，未追加")
             current = cls._raw(root, session)
             after = cls._list(current)
-            stamp = (after[len(prefix)].get("createdAt") if len(after) > len(prefix) else None) or _stamp()
-            added = cls._messages(session, len(prefix), rows, stamp)
-            end = before.rindex(b"]")
-            expected = before[:end] + b"," + _encode(added)[1:-1] + before[end:]
-            if current not in (before, expected):
+            if after[:len(prefix)] != prefix:
                 raise ValueError("Grok App 原会话出现其他改动，未追加")
+            returned = after[len(prefix):]
+            # The native client strips extension fields on its next turn.
+            # Match deterministic IDs and the full native message instead.
+            if len(returned) > len(rows):
+                raise ValueError("Grok App 原会话出现其他改动，未追加")
+            prior = cls._messages(session, len(prefix), rows[:len(returned)], None)
+            for item, expected_item in zip(returned, prior, strict=True):
+                expected_item["createdAt"] = item.get("createdAt")
+                if not isinstance(item.get("createdAt"), str) or item != expected_item:
+                    raise ValueError("Grok App 原会话出现其他改动，未追加")
+            already = len(returned) == len(rows)
+            stamp = returned[-1]["createdAt"] if already and returned else _stamp()
+            added = cls._messages(session, len(after), rows[len(returned):], stamp)
+            end = current.rindex(b"]")
+            extension = b"" if already else ((b"," if len(after) else b"") + _encode(added)[1:-1])
+            expected = current[:end] + extension + current[end:]
+            if not already:
+                if not Path(backup).is_dir():
+                    raise ValueError("Grok App 回迁需要已存在的备份目录")
+                app_backup = Path(backup) / "original-grok-app-messages.json"
+                if app_backup.exists():
+                    if app_backup.read_bytes() != current:
+                        raise ValueError("Grok App 备份已包含不同回迁前侧栏记录")
+                else:
+                    GrokSession._write_exclusive(app_backup, current)
             GrokSession.return_rows(cli, archive, cli_id, rows, backup)
-            if current == before:
-                if cls._raw(root, session) != before:
+            if not already:
+                if cls._raw(root, session) != current:
                     raise ValueError("Grok App 会话正在写入，请核对两份记录")
                 GrokSession._atomic_write(journal, expected)
             if links[0].get("updatedAt") != stamp:

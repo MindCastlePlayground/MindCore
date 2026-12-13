@@ -123,21 +123,37 @@ class DshSession:
                     ended = turn
         if started > ended:
             raise ValueError("DSH 原会话有未结束的轮次，请先在 DSH 中结束该轮次")
-        added = cls._events(session, rows, seq=seq + 1, turn=latest_turn)
         before = path.read_bytes()
         if not before.startswith(original):
             raise ValueError("DSH 原会话与迁出时的历史快照不匹配")
+        existing_records = cls._decode(before, zstd)
+        newer = existing_records[len(prior):]
+        if len(existing_records) < len(prior):
+            raise ValueError("DSH 原会话与迁出时的历史快照不匹配")
         if before != original:
-            newer = cls._decode(before, zstd)[len(prior):]
+            # Preserve the old exact-retry rule, including native events after
+            # the returned prefix. A cumulative extension requires the entire
+            # appended suffix to be a known MindCore prefix.
+            added = cls._events(session, rows, seq=seq + 1, turn=latest_turn)
             if cls._match(newer[:len(added)], added):
                 return path
-            raise ValueError("DSH 原会话在迁出后已有其他新增内容")
+            prefix_count = sum(entry.get("type") in {"user/message", "assistant/message"} for entry in newer)
+            if (not prefix_count or prefix_count >= len(rows)
+                    or not newer or newer[-1].get("type") != "turn/end"
+                    or not cls._match(newer, added[:len(newer)])):
+                raise ValueError("DSH 原会话在迁出后已有其他新增内容")
+            last = existing_records[-1]
+            current_turn = max((int((r.get("data") or {}).get("turn", 0)) for r in existing_records
+                                if isinstance((r.get("data") or {}).get("turn", 0), int)), default=latest_turn)
+            added = cls._events(session, rows[prefix_count:], seq=last["seq"] + 1, turn=current_turn)
+        else:
+            added = cls._events(session, rows, seq=seq + 1, turn=latest_turn)
         suffix = cls._encode(added, zstd)
-        combined = original + suffix
-        if not cls._match(cls._decode(combined, zstd)[len(prior):], added):
+        combined = before + suffix
+        if not cls._match(cls._decode(combined, zstd)[len(existing_records):], added):
             raise ValueError("DSH 回迁新增事件核对失败")
         with (backup / cls.LOG_NAME).open("xb") as previous:
-            previous.write(original)
+            previous.write(before)
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
             stage = Path(file.name)
         try:

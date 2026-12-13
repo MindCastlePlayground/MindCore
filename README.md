@@ -225,7 +225,7 @@ python mindcore.py transfer --from grok-agents --session $agentHostId --to codex
 python mindcore.py transfer --from trae-ide --source-file .\exports\demo.chat.json --to dsh --project . --backup-dir .mindcore\backups
 ```
 
-读取 Desktop Code 索引时，工具会找到实际 JSONL，并沿用索引里的项目和标题。使用 `local_` ID 时，`--source-home` 指向包含 `claude-code-sessions` 的 Desktop 数据目录，`--claude-home` 指向保存实际 JSONL 的 Claude Code 数据目录。使用普通 UUID 时，`--source-home` 指向 Claude Code 数据目录。迁入 Desktop Code 时，工具先写入本地 Claude Code 会话，再输出接入链接。也可以在 Desktop Code 里用 `/resume` 选择会话，或用支持该选项的 CLI 运行 `claude --desktop --resume <ID>`。客户端需要登录并能找到同一个 Claude Code 数据目录。若用 `--target-home` 创建隔离测试目录，需让目标客户端使用该目录。[Claude Code Desktop 文档](https://code.claude.com/docs/en/desktop#coming-from-the-cli)
+读取 Desktop Code 索引时，工具会找到实际 JSONL，并沿用索引里的项目和标题。使用 `local_` ID 时，`--source-home` 指向包含 `claude-code-sessions` 的 Desktop 数据目录，`--claude-home` 指向保存实际 JSONL 的 Claude Code 数据目录。使用普通 UUID 时，`--source-home` 指向 Claude Code 数据目录。迁入 Desktop Code 时，工具先写入本地 Claude Code 会话，再输出接入链接。也可以在 Desktop Code 里用 `/resume` 选择会话，或用 CLI 2.1.285 及以上版本运行 `claude --desktop --resume <ID>`。本机 2.1.284 的帮助中没有这个选项。客户端需要登录并能找到同一个 Claude Code 数据目录。若用 `--target-home` 创建隔离测试目录，需让目标客户端使用该目录。[Claude Code Desktop 文档](https://code.claude.com/docs/en/desktop#coming-from-the-cli)
 
 读取压缩的 DSH 日志和写入 DSH 目标都需要 PATH 上的 `zstd`。DSH Desktop 和 CLI 共享 `DSH_HOME`，默认使用 `~/.dsh`。导入后可在 Desktop 中选择对应项目和会话，也可用 DSH SDK 的 `session/resume` 恢复。试迁移时，从设置了同一个 `DSH_HOME` 的终端启动已退出的 Desktop。无文件头的 DSH JSONL 和脱离 `state.json` 的 Kimi wire 需要加 `--native-session`。[DeepSeek Harness Desktop 说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)
 
@@ -268,6 +268,8 @@ python mindcore.py transfer --from dsh --session $dshId --to codex --compact aft
 - 需要接手端继续使用某个公开工单号时，可加 `--compact-require MC-502`，多项可重复指定。系统先在迁出正文中逐项查找，生成或复用摘要后再检查将要导入的摘要和近文。每项须在一条记录内原样出现，区分大小写。缺项会停止写入，错误只给出序号。参数不会额外发给模型。请勿把密钥等敏感信息放进命令行。若缓存的摘要漏项，可调整保留的近文范围、切换摘要模型，或在目标预算允许时关闭压缩。
 - 单条超长消息也会切分。先分块摘要，再逐层合并，达标后才创建可续聊会话。摘要不收敛、空答复、接口报错都会停止。用相同参数和备份目录重跑可复用已校验的摘要。`target.json` 的 `compaction` 记录计费端、分块、缓存与可用的用量数据。
 
+在中控台选择「会话流转 → 历史压缩」，再展开「上下文预算」。摘要窗口和系统预留留空时沿用接收方设置。窗口大小须为正数，系统预留填 `0` 表示不预留。要只传摘要，把最近原文条数设为 `0`。核对关键文字时每行填一项，空行忽略。流转记录只统计这次摘要请求，另列复用次数和迁入历史估算，后续聊天用量另计。
+
 ## 把续聊内容迁回原会话
 
 **Codex 桌面回迁会写入模型可用的上下文。** [经 Aider 接手后回迁的实测](ACCEPTANCE.md#codex-return)中，原线程和新分支都能回答只出现在回迁材料里的问题。宿主的轮次列表没有单列这部分问答，需要逐条查阅时请保留接手端历史。
@@ -280,11 +282,13 @@ python mindcore.py return --migration $transferDir --backup-dir .mindcore\backup
 
 程序会读取目标会话，核对迁出时的历史前缀，然后把新增部分写回原会话。按会话 ID 迁出时，程序会记住原日志位置或数据目录。从独立 Claude、DSH 或 Kimi Code 日志副本迁出时，用 `--original-file <原会话日志>` 后回迁。DSH 使用原生 `session.v4.jsonl.zstd`，Kimi Code 使用原会话的 `agents/main/wire.jsonl`。Codex 数据目录变更后可用 `--codex-home` 指定。
 
+**再次回迁时继续用第一次的 `$transferDir`。** 接手方新增内容后，再执行相同命令。原端已经接收的部分要与回执和本次读取的内容吻合，程序只追加余下的内容。两端各自继续过时，请保留两边并回到新会话。中控台的「回迁」会按来源列出新分支所需的选项，成功后在页面和审计记录里给出新 ID。具体范围见[连续回迁验收](ACCEPTANCE.md#successive-returns)。
+
 Antigravity 按原 ID 写回 `conversations/<ID>.db`。Grok 需使用新版 MindCore 生成的源快照，以同时核对 `updates.jsonl`、会话摘要、模型历史及压缩检查点。一般的 Claude Code 会话快照也会保留本地的同会话子任务和文件历史；`session_flow.py verify` 会校验关联文件的原字节。
 
 Codex 回迁按原有顺序写入用户、助手和 compact 摘要，保留原线程日志中的加密记录。原线程尚未继续写入时，可用同一份迁移记录再次回迁，只追加目标端新增的内容。使用原模型提供方和模型配置运行 `codex resume <原线程ID>`，Codex 会把可加载的原加密条目和回迁内容带入下一次请求。当前 Codex 界面不会为这些回迁内容生成独立历史气泡。
 
-OpenCode 把回迁内容排进原会话的持久输入队列，保留正文角色和压缩摘要。用同一数据目录在 CLI 或 Desktop 打开原会话并发出下一条消息，OpenCode 会把回迁内容作为一条上下文载入。待处理的回迁输入进入上下文后才会出现在 OpenCode 导出里。回执 `delivery` 给出消息 ID 和核验时的状态。`queued` 表示已入队，`consumed` 表示原会话已载入。再次执行同一次回迁会核对队列和历史。可用 `--opencode-home` 指定原数据目录。
+OpenCode 把回迁内容排进原会话的持久输入队列，保留正文角色和压缩摘要。用同一数据目录在 CLI 或 Desktop 打开原会话并发出下一条消息，OpenCode 会按顺序载入各批回迁内容。待处理的回迁输入进入上下文后才会出现在 OpenCode 导出里。回执 `delivery` 给出消息 ID 和核验时的状态。`queued` 表示已入队，`consumed` 表示原会话已载入。再次执行同一次回迁会核对队列和历史。回迁时请暂停原端发言。投递前会再次读取历史和队列，但其他客户端仍可能在最后一次检查与写入之间发言。可用 `--opencode-home` 指定原数据目录。
 
 ### 回到新会话
 

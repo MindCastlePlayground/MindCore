@@ -146,6 +146,23 @@ class ZCodeHistoryTests(unittest.TestCase):
             self.assertGreaterEqual(opaque, 1)
             self.assertEqual(invalid, [])
             self.assertIn(b"opaque-tool", after_repeat)
+            next_run = root / "second"
+            next_run.mkdir()
+            more = self.rows(
+                {"id": "u3", "kind": "message", "role": "user", "text": "more"},
+                {"id": "a3", "kind": "message", "role": "assistant", "text": "done"},
+            )
+            changed = [{**delta[0], "text": "different"}, delta[1]]
+            with self.assertRaisesRegex(ValueError, "其他变更"):
+                ZCodeHistory.return_rows(db_path, original_bytes, sid, changed + more, next_run)
+            ZCodeHistory.return_rows(db_path, original_bytes, sid, delta + more, next_run)
+            second = ZCodeHistory.source(home, sid)[0]
+            self.assertEqual((next_run / "original-zcode.json").read_bytes(), after_first)
+            self.assertProjection(ZCodeHistory.parse(second, sid)[1], original_rows + delta + more)
+            self.assertEqual(json.loads(second)["messages"][:4], json.loads(after_first)["messages"])
+            self.assertIn(b"opaque-tool", second)
+            ZCodeHistory.return_rows(db_path, original_bytes, sid, delta + more, next_run)
+            self.assertEqual(ZCodeHistory.source(home, sid)[0], second)
 
     def test_compaction_is_distinct_from_same_text_message(self):
         with tempfile.TemporaryDirectory() as directory:

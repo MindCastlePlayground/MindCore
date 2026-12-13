@@ -63,7 +63,7 @@ def turn(args, project, home, text, session=None):
     return store.session_id, reply.strip()
 
 
-def consume_queue(args, folder, project, home, remember, recall, marker):
+def consume_queue(args, folder, project, home, remember, marker):
     """The challenge is present only in the delta returned from DSH."""
     executable = OpenCodeSession.executable(desktop=args.agent == 'opencode-desktop')
     origin = [SessionFlow.row('u', 'user', 'Reply only READY.'), SessionFlow.row('a', 'assistant', 'READY')]
@@ -74,12 +74,19 @@ def consume_queue(args, folder, project, home, remember, recall, marker):
     migration = next(folder.glob('transfer-*'))
     receipt = json.loads((migration / 'target.json').read_bytes())
     path = Path(receipt['path'])
-    backup = folder / 'append'
-    backup.mkdir()
-    delta = [SessionFlow.row('newu', 'user', remember), SessionFlow.row('newa', 'assistant', 'OK')]
-    DshSession.return_rows(path, path.read_bytes(), receipt['sessionId'], delta, backup)
-    cli('return', '--migration', migration, '--backup-dir', folder)
-    emit(step='queued')
+    # Each batch contributes an independently generated value. The question gives neither away.
+    second = secrets.token_hex(4).upper()
+    delta = []
+    for index, text in enumerate((remember, f'The batch ID is {second}. Reply only OK. Do not use tools.')):
+        backup = folder / f'append-{index}'
+        backup.mkdir()
+        batch = [SessionFlow.row(f'u{index}', 'user', text), SessionFlow.row(f'a{index}', 'assistant', 'OK')]
+        DshSession.return_rows(path, path.read_bytes(), receipt['sessionId'], batch, backup)
+        delta.extend(batch)
+        cli('return', '--migration', migration, '--backup-dir', folder)
+        emit(step='queued', batch=index+1)
+    recall = 'Return the earlier verification code followed by one space and the batch ID. Nothing else. Do not use tools.'
+    marker += ' ' + second
     _, answer = turn(args, project, home, recall, session)
     if answer != marker:
         raise ValueError('queue challenge not recalled')
@@ -89,7 +96,7 @@ def consume_queue(args, folder, project, home, remember, recall, marker):
         return [(r['role'], r['text']) for r in SessionFlow.opencode(raw)[1]]
 
     rows = exported()
-    if rows[:4] != [(r['role'], r['text']) for r in origin + delta] or rows[-1] != ('assistant', marker):
+    if rows[:len(origin + delta)] != [(r['role'], r['text']) for r in origin + delta] or rows[-1] != ('assistant', marker):
         raise ValueError('unexpected OpenCode history after consumption')
     cli('return', '--migration', migration, '--backup-dir', folder)
     if exported() != rows:
@@ -120,7 +127,7 @@ def test(args, folder):
     remember = f'The verification code is {marker}. Remember it and reply only OK. Do not use tools.'
     recall = 'Return only the exact verification code from our earlier conversation. Do not use tools.'
     if args.consume_queue:
-        return consume_queue(args, folder, project, home, remember, recall, marker)
+        return consume_queue(args, folder, project, home, remember, marker)
     if not args.transfer:
         session, answer = turn(args, project, home, remember)
         emit(step='new', answered=bool(answer))
