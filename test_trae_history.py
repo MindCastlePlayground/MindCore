@@ -155,6 +155,54 @@ class TraeHistoryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 TraeHistory.encode(rows, identity)
 
+    def test_encode_preserves_leading_summary_as_a_separate_turn(self):
+        rows = [
+            {"kind": "compact", "role": None, "text": "Keep project K-22 and the open issue."},
+            {"kind": "message", "role": "user", "text": "Continue with the fix."},
+            {"kind": "message", "role": "assistant", "text": "I will address it."},
+        ]
+        payload = json.loads(TraeHistory.encode(rows, "compact:run"))
+        self.assertEqual(len(payload["requests"]), 2)
+        self.assertEqual(payload["requests"][0]["message"], TraeHistory.summary_prompt(
+            "Keep project K-22 and the open issue."))
+        self.assertEqual(payload["requests"][0]["response"][0]["value"],
+                         "Keep project K-22 and the open issue.")
+        self.assertEqual(payload["requests"][1]["message"], "Continue with the fix.")
+        self.assertEqual(payload["requests"][1]["response"][0]["value"], "I will address it.")
+        _, parsed, _, _ = TraeHistory.parse(TraeHistory.encode(rows, "compact:run"))
+        self.assertEqual([(row["kind"], row["role"], row["text"]) for row in parsed], [
+            ("compact", None, "Keep project K-22 and the open issue."),
+            ("message", "user", "Continue with the fix."),
+            ("message", "assistant", "I will address it."),
+        ])
+
+    def test_encode_and_parse_round_trip_compact_only_as_valid_chat_turn(self):
+        rows = [{"kind": "compact", "role": None, "text": "Only the summary remains."}]
+        raw = TraeHistory.encode(rows, "compact:only")
+        payload = json.loads(raw)
+        self.assertEqual(len(payload["requests"]), 1)
+        self.assertEqual(len(payload["requests"][0]["response"]), 1)
+        _, parsed, _, invalid = TraeHistory.parse(raw)
+        self.assertEqual(invalid, [])
+        self.assertEqual([(row["kind"], row["role"], row["text"]) for row in parsed], [
+            ("compact", None, "Only the summary remains."),
+        ])
+
+    def test_version_two_snapshot_and_unmatched_summary_text_stay_as_question_pairs(self):
+        raw = TraeHistory.encode([{"kind": "compact", "role": None, "text": "checkpoint"}], "old-pair")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "snapshot" / "session.json"
+            saved = SessionFlow.capture_raw(raw, "trae-ide", path.parent)
+            saved["trae_projection"] = 2
+            saved["records"] = TraeHistory.parse(raw, summaries=False)[1]
+            path.write_text(json.dumps(saved), encoding="utf-8")
+            self.assertEqual([r["role"] for r in SessionFlow.verify(path)["records"]], ["user", "assistant"])
+            self.assertEqual(SessionFlow.verify(path, current=True)["records"][0]["kind"], "compact")
+        changed = json.loads(raw)
+        changed["requests"][0]["response"][0]["value"] = "another answer"
+        rows = TraeHistory.parse(json.dumps(changed).encode())[1]
+        self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
+
     def test_request_ids_reject_missing_or_repeated_ids(self):
         payload = json.loads(build_trae_export())
         payload["requests"][1]["requestId"] = payload["requests"][0]["requestId"]

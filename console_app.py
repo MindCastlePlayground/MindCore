@@ -167,6 +167,7 @@ class Console:
         return sorted(result, key=lambda row: row['when'], reverse=True)
 
     def state(self):
+        from compaction import chat_summary_overhead
         with self.store.connect() as db:
             tasks = db.execute("""SELECT job_id,caller,cwd,created,updated,status,session_id,ack,cancel,
                 json_extract(spec,'$.agent') AS agent, json_extract(spec,'$.mode') AS mode,
@@ -178,6 +179,7 @@ class Console:
             ops = [dict(t) for t in db.execute('SELECT * FROM operations ORDER BY created DESC')]
             pools = [forecast(json.loads(p[0]), time.time()) for p in db.execute('SELECT data FROM pools ORDER BY name')]
         return {'project': str(self.project), 'clients': self.clients, 'jobs': jobs, 'ops': ops, 'pools': pools,
+                'chatSummaryOverhead': chat_summary_overhead(),
                 'voidProfile': bool(self.void_home), 'zcodeProfile': bool(self.zcode_home),
                 'workbuddyProfile': bool(self.workbuddy_home),
                 'grokAppProfile': bool(self.grok_app_home),
@@ -245,8 +247,10 @@ class Console:
             if not context and self.offline.get(target):
                 args.extend(['--target-home', str(self.offline[target])])
             if route['relation'] == 'manual-file':
-                if data['compact'] != 'none' or data.get('delivery') != 'manual-chat-file':
-                    raise ValueError('TRAE IDE 需要选择手动生成文件，且只接收完整问答')
+                if data.get('delivery') != 'manual-chat-file' or data.get('model'):
+                    raise ValueError('TRAE IDE 需要选择手动生成文件，无需指定续聊模型')
+                if data['compact'] in ('before', 'after') and data.get('compact-provider', 'native') not in route['compact_' + data['compact']]:
+                    raise ValueError('该端暂无原生压缩接口，请明确选择 OpenCode Go')
                 args.append('--manual-chat-file')
             if target in TEXT_PAIR_TARGETS:
                 label = 'Grok Build IDE' if target == 'grok-ide' else 'Grok Build Agents Window'
@@ -323,8 +327,7 @@ class Console:
                             outcome += '，未调用摘要模型'
                         raise ValueError(outcome)
                     if '历史超过目标预算，未写入目标' in err:
-                        outcome = ('历史超过目标预算，未写入接收方。请核对窗口大小或选择可接收摘要的应用。'
-                                   if target == 'trae-ide' else '历史超过目标预算，未写入目标。请选择压缩或核对接收方窗口。')
+                        outcome = '历史超过目标预算，未写入目标。请选择压缩或核对接收方窗口。'
                         raise ValueError(outcome)
                     if {'grok-ide', 'grok-agents'} & {source, target}:
                         for reason in ('Grok Build IDE 配置仍在使用或有未合并的日志，请关闭后重试',

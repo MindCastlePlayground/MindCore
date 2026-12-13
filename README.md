@@ -107,7 +107,7 @@ python mindcore.py transfer --from dsh --session $dshId --to codex --model openc
 python mindcore.py call --mode resume --to codex --session $codexId --model opencode-go/gpt-6-luna --text '继续此前任务'
 ```
 
-OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的运行时会拒绝这种调用。`--compact-provider` 独立选择摘要计费渠道。用 `matrix --local --from <来源> --to <目标>` 查看迁前、迁后的可选渠道和参数。Aider、Antigravity Desktop、Void、Grok App、Grok Build IDE、Agents Window 和仅迁出的桌面入口在发送侧压缩时须显式选择 Go。Grok Build IDE 和 Agents Window 可接收一条开头摘要、完整问答或两者。TRAE 手动交接文件仅接收完整问答。
+OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的运行时会拒绝这种调用。`--compact-provider` 独立选择摘要计费渠道。用 `matrix --local --from <来源> --to <目标>` 查看迁前、迁后的可选渠道和参数。Aider、Antigravity Desktop、Void、Grok App、Grok Build IDE、Agents Window 和仅迁出的桌面入口在发送侧压缩时须显式选择 Go。Grok Build IDE 和 Agents Window 可接收一条开头摘要、完整问答或两者。TRAE 手动交接文件也支持这三种内容，接收后压缩须显式选择 Go。
 
 例如从 WorkBuddy 迁到 ZCode，选 `before` 时原生摘要读来源配置，选 `after` 时读目标配置。选择 Go 时两种时机都使用 Go 额度。
 
@@ -247,7 +247,7 @@ python mindcore.py transfer --from dsh --session $sid --to grok-agents --target-
 python mindcore.py transfer --from dsh --session $sid --to trae-ide --manual-chat-file --project . --backup-dir .mindcore\backups
 ```
 
-1. 将输出的操作目录记作 `$migration`。导入里面的 `chat.json`，保留这份原件。文件只含完整公开问答，不含附件和思考内容。生成文件不调用模型，不能指定目标目录、模型或压缩。
+1. 将输出的操作目录记作 `$migration`。导入里面的 `chat.json`，保留这份原件。文件可包含开头摘要和完整公开问答，省略附件和思考内容。默认不调用模型。若要在发送端压缩，追加 `--compact before`。也可用 `--compact after --compact-provider opencode-go --compact-model kimi-k3` 在暂存后分块摘要，再生成文件。后者消耗 Go 额度。无需指定目标目录或续聊模型。
 2. 完成续聊后，另存为项目内的 `continued.chat.json`。中控台在原交接记录上选择“回迁”，填写该文件的项目内相对路径。CLI 可任选下面一条命令回原会话或新分支。
 
 ```powershell

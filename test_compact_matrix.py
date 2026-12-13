@@ -23,7 +23,7 @@ from unittest.mock import patch
 
 import go_provider
 from agent_matrix import matrix, receipt_runners
-from compaction import Compaction, cost, digest, summary_usage
+from compaction import Compaction, chat_summary_overhead, cost, digest, summary_usage
 from compact_matrix_fixtures import isolate, seed
 from go_material import MODEL, build_prompt, check_response
 from mindcore import Cli, PortableMigration
@@ -200,14 +200,14 @@ def add_turn(case, target, home, data, project, cli, delta):
                       TIMEOUT, cli, delta=delta)
 
 
-def check_original(case, source, origin, cli, migration, delta):
+def check_original(case, source, origin, cli, migration, delta, *return_args):
     queue = _return_alias(source) == "opencode"
     before, rows, _ = _read_return_history(source, origin, cli)
     check(rows == canonical(origin["rows"]), "source changed before return")
     previous = None
     for attempt in range(2):
         invoke("return", "--migration", migration, "--backup-dir", case / f"return-{attempt}",
-               "--timeout", TIMEOUT)
+               "--timeout", TIMEOUT, *return_args)
         if queue:
             current = verify_opencode_queue(origin["home"], origin["session"], before,
                                             cli, origin["project"], TIMEOUT, batches=(delta,))
@@ -224,13 +224,16 @@ def run_case(case, source, target, mode, origins, cli, responses):
     origin = isolate(case, source, origins, cli)
     project = origin["project"]
     home = target_profile(case, target, project)
+    manual = target == "trae-ide"
+    destination = ["--manual-chat-file"] if manual else ["--target-home", home]
+    window = 6144 + (chat_summary_overhead() if manual else 0)
     options = ["--model", OPEN_CODE_MODEL] if _return_alias(target) in ("opencode", "zcode") else []
     with patch("go_provider.complete", responses.summary):
         invoke("transfer", "--from", source, *origin["address"], "--project", project, "--to", target,
-               "--target-home", home, "--backup-dir", case / "operations",
+               *destination, "--backup-dir", case / "operations",
                "--codex-home", case / "codex", "--opencode-cli", cli, "--timeout", TIMEOUT,
                "--compact", mode, "--compact-provider", "opencode-go", "--compact-model", MODEL,
-               "--context-window", 6144, "--reserve-tokens", 4096, "--compact-window", 12288,
+               "--context-window", window, "--reserve-tokens", 4096, "--compact-window", 12288,
                "--compact-output", 1024, "--keep-recent", 2, "--compact-require", responses.token, *options)
     path, data = receipt(case / "operations", "transfer")
     point = data.get("returnPoint")
@@ -254,17 +257,29 @@ def run_case(case, source, target, mode, origins, cli, responses):
     locator = point or {"targetHome": str(home), "project": str(project),
                         "targetOpenCodeDb": data.get("database")}
     projected = PortableMigration.target_history(data, locator, TIMEOUT, opencode_cli=cli)
-    check_resume(case, path, data, home, project)
+    if not manual:
+        check_resume(case, path, data, home, project)
     delta = responses.continue_from(projected)
     check(cost(projected) == plan["projectedBudget"], "wrong estimated cost for native history")
-    add_turn(case, target, home, data, project, cli, delta)
-    continued = PortableMigration.target_history(data, locator, TIMEOUT, opencode_cli=cli)
+    return_args = []
+    if manual:
+        exported = case / "continued.chat.json"
+        payload = json.loads(Path(data["path"]).read_bytes())
+        payload["requests"].append({"requestId": "followup", "message": delta[0]["text"],
+                                    "response": [delta[1]["text"]]})
+        exported.write_text(json.dumps(payload), encoding="utf-8")
+        continued, _ = PortableMigration.chat_delta_source(
+            argparse.Namespace(chat_export=exported, migration=path.parent), data)
+        return_args = ["--chat-export", exported]
+    else:
+        add_turn(case, target, home, data, project, cli, delta)
+        continued = PortableMigration.target_history(data, locator, TIMEOUT, opencode_cli=cli)
     check(canonical(continued) == canonical(projected + delta), "continued history differs")
     if not point:
         original = Path(origin["address"][1])
         check(original.read_bytes() == origin["file_bytes"], "read-only export was modified")
         return "read-only"
-    return check_original(case, source, origin, cli, path.parent, delta)
+    return check_original(case, source, origin, cli, path.parent, delta, *return_args)
 
 
 def run_group(mode, payer, routes, origins, cli, root, token, live):
@@ -314,6 +329,9 @@ def main():
     groups = {}
     for r in installed:
         a, b = r["source"], r["target"]
+        # Keep the default run (including billable groups) scoped to native stores.
+        if r["relation"] == "manual-file" and not args.target:
+            continue
         if (args.source and a not in args.source) or (args.target and b not in args.target):
             continue
         for mode in ("before", "after"):

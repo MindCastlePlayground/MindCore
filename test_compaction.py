@@ -23,6 +23,23 @@ def options(root, *extra):
     return args
 
 
+def test_trae_summary_header_must_fit_before_billing_or_copying(tmp_path):
+    rows = [SessionFlow.row('s', None, 'example', 'compact')]
+    data = {'records': rows, 'raw_sha256': 'sha'}
+    args = options(tmp_path, '--compact', 'after', '--compact-provider', 'opencode-go',
+                   '--compact-model', 'kimi-k3', '--context-window', '4400',
+                   '--reserve-tokens', '4096', '--compact-window', '32768')
+    args.target, args.manual_chat_file = 'trae-ide', True
+    with patch('go_provider.complete') as go, pytest.raises(ValueError, match='空间不足'):
+        Compaction.project(args, data, tmp_path)
+    go.assert_not_called()
+    args.compact, args.compact_provider, args.compact_model = 'none', 'native', None
+    with pytest.raises(ValueError, match='历史超过目标预算'):
+        Compaction.project(args, data, tmp_path)
+    args.manual_chat_file = False
+    assert Compaction.project(args, data, tmp_path) == (rows, None)
+
+
 def test_claude_summary_uses_transcript_profile_not_desktop_index(tmp_path):
     args = options(tmp_path, '--compact', 'before')
     args.provider = 'claude-desktop'

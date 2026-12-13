@@ -55,6 +55,24 @@ DESKTOP_RUNTIME = {'codex-desktop': 'codex', 'claude-desktop': 'claude-code',
 
 
 # Synthetic histories, real background jobs. Never infer GUI visibility from a reply.
+GO_KIMI = 'opencode-go/kimi-k3'
+EXACT_REPLAYS = {
+    ('grok-ide', 'kimi-code'): ('none', None, GO_KIMI),
+    ('grok-agents', 'agy'): ('none', None, 'native'),
+    ('grok-agents', 'kimi-desktop'): ('before', GO_KIMI, GO_KIMI),
+    ('grok-ide', 'codex-desktop'): ('none', None, 'opencode-go/gpt-6-luna'),
+    ('claude-code', 'opencode-desktop'): ('after', GO_KIMI, GO_KIMI),
+    ('grok-agents', 'claude-code'): ('none', None, GO_KIMI),
+    ('grok-ide', 'claude-desktop'): ('none', None, GO_KIMI),
+    ('grok-ide', 'dsh'): ('none', None, GO_KIMI),
+    ('grok-agents', 'dsh-desktop'): ('none', None, GO_KIMI),
+    ('claude-code', 'workbuddy'): ('none', None, GO_KIMI),
+    ('grok-ide', 'zcode'): ('none', None, GO_KIMI),
+    ('dsh', 'grok-app'): ('none', None, GO_KIMI),
+    ('grok-agents', 'grok'): ('none', None, GO_KIMI),
+}
+LOOPBACK_REPLAY_TARGETS = {'claude-code', 'claude-desktop', 'dsh', 'dsh-desktop',
+                           'workbuddy', 'zcode', 'grok-app', 'grok'}
 RECEIPT_REPLAYS = {
     # (source, destination): (compression, summary model, continuation model)
     ('claude-code', 'agy'): ('after', 'native', 'native'),
@@ -67,8 +85,7 @@ RECEIPT_REPLAYS = {
     ('trae-ide', 'aider'): ('none', None, 'opencode-go/kimi-k3'),
     ('grok-ide', 'agy'): ('after', 'native', 'native'),
     ('grok-agents', 'agy-desktop'): ('before', 'opencode-go/kimi-k3', 'native'),
-    ('grok-ide', 'kimi-code'): ('none', None, 'opencode-go/kimi-k3'),
-    ('grok-agents', 'agy'): ('none', None, 'native'),
+    **EXACT_REPLAYS,
 }
 
 
@@ -82,7 +99,9 @@ def receipt_replay(source, target):
         'executor': 'agy' if target == 'agy-desktop' else target,
         'compact': phase, 'summary_model': summary, 'continuation_model': continuation,
         'turns': 2, 'same_session': True, 'inbox_ack': True,
-        'exact_prompt_verified': (source, target) in {('grok-ide', 'kimi-code'), ('grok-agents', 'agy')},
+        'exact_prompt_verified': (source, target) in EXACT_REPLAYS,
+        'inference_via': 'test-loopback' if target in LOOPBACK_REPLAY_TARGETS else
+                         ('native' if continuation == 'native' else 'opencode-go'),
         'return_original': source not in READ_ONLY,
         'return_branch': 'projection' if source in TEXT_PAIR_TARGETS else None,
     }
@@ -164,8 +183,8 @@ def matrix(source=None, target=None, *, local=False):
                 transport = 'aider'
             else:
                 transport = Runner.DEFAULTS.get(dst, {}).get('transport', '—')
-            compact_before = compact_options(src) if can_import else []
-            compact_after = compact_options(dst) if can_import else []
+            compact_before = compact_options(src) if relation != 'unverified' else []
+            compact_after = compact_options(dst) if relation != 'unverified' else []
             context = None
             if source_storage and dst in CONTEXT_TARGETS:
                 # This fallback is explicit and never removes a native read/write blocker.
@@ -214,7 +233,7 @@ def matrix(source=None, target=None, *, local=False):
                 'requires_linked_cli': src == 'grok-app' and returning,
                 'return_input': 'chat-export-with-request-ids' if relation == 'manual-file' and returning else None,
                 'return_condition': condition if returning else None,
-                'target_condition': ('manual-chat-file+enabled-vscode-chat+complete-text-turns'
+                'target_condition': ('manual-chat-file+enabled-vscode-chat+optional-leading-summary+complete-text-turns'
                                      if dst == 'trae-ide' else
                                      'explicit-offline-target-home+registered-project+optional-leading-summary+complete-text-turns'
                                      if dst == 'grok-ide' else

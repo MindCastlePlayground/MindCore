@@ -10,6 +10,8 @@ import sys
 import tempfile
 import time
 import traceback
+import threading
+from contextlib import contextmanager
 
 from agent_runner import Runner
 from claude_session import ClaudeSession
@@ -24,7 +26,7 @@ CALLER = 'synthetic-receipt'
 QUESTION = 'Return only the exact verification code from our earlier conversation. Do not use tools.'
 
 
-def queued(root, project, migration, agent, model, previous):
+def queued(root, project, migration, agent, model, previous, config=None, extra_env=None):
     args = ['--resume-job-id', previous] if previous else ['--migration', migration]
     if model and not previous:
         args += ['--model', model]
@@ -32,11 +34,14 @@ def queued(root, project, migration, agent, model, previous):
         config = root / 'config.json'
         config.write_text(json.dumps({'agents': {'agy': {'args': [
             *Runner.DEFAULTS['agy']['args'], '--disable-telemetry', '--include-default-customizations=false']}}}))
+    if config:
         args += ['--config', config]
     state = root / 'jobs.sqlite'
     decoy = root / 'unrelated'
     env = dict(os.environ, AGY_HOME=str(decoy), MINDCORE_AIDER_HOME=str(decoy),
                KIMI_CODE_HOME=str(decoy), OPENCODE_DB=str(decoy / 'db.sqlite'), CODEX_HOME=str(decoy))
+    if extra_env is not None:
+        env = extra_env
     proc = subprocess.run([sys.executable, '-B', str(ROOT / 'mindcore.py'), 'call', '--mode', 'resume',
                            '--state', str(state), '--caller', CALLER, '--to', agent, '--text', QUESTION,
                            *map(str, args)], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
@@ -56,7 +61,9 @@ def queued(root, project, migration, agent, model, previous):
             jobs.cancel(job)
             raise TimeoutError('worker')
         time.sleep(.5)
-    assert result['status'] == 'completed'
+    if result['status'] != 'completed':
+        emit(step='worker', status=result['status'])
+        raise RuntimeError('worker')
     assert not decoy.exists()
     assert result['model'] == ticket['model'] == model and result['agent'] == agent
     assert Path(ticket['cwd']) == project == Path(result['cwd'])
@@ -103,14 +110,46 @@ def writable_fixture(source, root, project, remember):
     return home, sid, inspect
 
 
+GATEWAYS = ('dsh', 'dsh-desktop', 'workbuddy', 'zcode', 'grok')
+CLAUDE = ('claude-code', 'claude-desktop')
+
+
+@contextmanager
+def isolated_target(root, home, target, marker, model):
+    if target in GATEWAYS:
+        from test_receipt_gateway import gateway
+        with gateway(root, home, target) as (server, selection, config):
+            yield server, selection, config, None
+        return
+    home.mkdir()
+    if target in CLAUDE:
+        from test_claude_replay import ReplayGateway, _environment
+        with ReplayGateway(marker, secrets.token_urlsafe(32), 'kimi-k3', question=QUESTION) as server:
+            config = root / 'claude.json'
+            config.write_text(json.dumps({'agents': {target: {'args': ['--tools', ''],
+                              'env': {'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}}}}))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                yield server, 'claude-opus-5-5', config, _environment(root / 'unrelated', server)
+            finally:
+                server.shutdown()
+        return
+    yield None, model, None, None
+
+
 def replay(root, source, target, mode, provider, model):
     project = root / 'project'
     project.mkdir()
     subprocess.run(['git', 'init', '-q', str(project)], check=True)
-    agent = 'agy' if target == 'agy-desktop' else target
-    home = root / ('antigravity' if target == 'agy-desktop' else 'target')
-    home.mkdir()
+    home = root / {'agy-desktop': 'antigravity', 'workbuddy': 'profile/.workbuddy',
+                   'zcode': 'profile/.zcode'}.get(target, 'target')
     marker = 'MC' + secrets.token_hex(6).upper()
+    with isolated_target(root, home, target, marker, model) as (server, selection, config, env):
+        exercise(root, source, target, mode, provider, selection, project, home, marker, server, config, env)
+
+
+def exercise(root, source, target, mode, provider, model, project, home, marker, server, config, env):
+    agent = 'agy' if target == 'agy-desktop' else target
     remember = f'Remember the verification code {marker} for later.'
     writable = source not in ('gemini-app', 'trae-ide')
     if writable:
@@ -126,7 +165,7 @@ def replay(root, source, target, mode, provider, model):
                     '--keep-recent', '0']
         if provider == 'opencode-go':
             options += ['--compact-model', 'kimi-k3']
-    if agent in ('codex', 'opencode'):
+    if agent in ('codex', 'opencode', 'codex-desktop', 'opencode-desktop', 'zcode'):
         options += ['--model', model]
     cli('transfer', '--from', source, *address, '--to', target, '--target-home', home,
         '--project', project, '--backup-dir', root, *options)
@@ -149,8 +188,26 @@ def replay(root, source, target, mode, provider, model):
     else:
         assert latest == before
     previous = None
+    expected = [(r['role'] or 'assistant', r['text']) for r in initial]
     for index in (1, 2):
-        result = queued(root, project, migration, agent, model, previous)
+        if agent in GATEWAYS:
+            server.expected = expected + [('user', QUESTION)]
+            server.reply = None
+            server.called = server.failed = server.rejected = False
+        elif agent in CLAUDE:
+            server.allowed_context = expected
+            server.go_called = server.strict_context_validated = False
+        result = queued(root, project, migration, agent, model, previous, config, env)
+        if agent in GATEWAYS:
+            # Grok also submits a one-message auxiliary request. The gateway
+            # rejects it and forwards only a matching full conversation to Go.
+            if server.rejected:
+                emit(step='rejected-extra-request', agent=agent, answered=server.reply == marker)
+                assert agent == 'grok'
+            assert server.called and not server.failed and server.reply == marker
+        elif agent in CLAUDE:
+            assert server.strict_context_validated and server.go_call_count == index and not server.error
+            emit(step='go', tokens=server.go_usage.get('total_tokens'))
         assert result['session_id'] == (receipt.get('sessionId') or receipt['threadId'])
         assert result['reply'].strip() == marker
         previous = result['job_id']
@@ -158,6 +215,7 @@ def replay(root, source, target, mode, provider, model):
         assert len(current) == len(initial) + 2 * index
         assert current[-2]['role'] == 'user' and current[-2]['text'] == QUESTION
         assert current[-1]['role'] == 'assistant' and current[-1]['text'].strip() == marker
+        expected.extend([('user', QUESTION), ('assistant', marker)])
         emit(step='recall', turn=index, sameSession=True, acknowledged=True, stored=True)
         if not writable:
             assert path.read_bytes() == before and 'returnPoint' not in receipt
@@ -186,7 +244,8 @@ if __name__ == '__main__':
     parser.add_argument('--source', choices=['claude-code', 'gemini-app', 'trae-ide', 'agy',
                                              'grok-ide', 'grok-agents'], required=True)
     parser.add_argument('--target', choices=['aider', 'agy', 'agy-desktop', 'kimi-code',
-                                             'opencode', 'codex'], required=True)
+                                             'opencode', 'codex', 'kimi-desktop', 'codex-desktop',
+                                             'opencode-desktop', *GATEWAYS, *CLAUDE], required=True)
     parser.add_argument('--compact', choices=['none', 'before', 'after'], default='none')
     parser.add_argument('--compact-provider', choices=['native', 'opencode-go'])
     args = parser.parse_args()
@@ -195,7 +254,8 @@ if __name__ == '__main__':
     payer = args.source if args.compact == 'before' else args.target
     if args.compact_provider == 'native' and payer != 'agy':
         parser.error('This isolated fixture supports native compaction on the agy CLI.')
-    model = {'agy': None, 'agy-desktop': None, 'codex': 'opencode-go/gpt-6-luna'}.get(
+    model = {'agy': None, 'agy-desktop': None, 'codex': 'opencode-go/gpt-6-luna',
+             'codex-desktop': 'opencode-go/gpt-6-luna'}.get(
         args.target, 'opencode-go/kimi-k3')
     emit(step='start', source=args.source, target=args.target, model=model or 'native')
     try:

@@ -151,7 +151,7 @@ def verify_window(root, title, code, *, dispatch=False):
         print("PASS sidebar session and exact reply in the re-opened window", flush=True)
 
 
-def run(summary=False, dispatch=False, window=False, reverse=False, incremental=False):
+def run(summary=False, dispatch=False, window=False, reverse=False, incremental=False, by_receipt=False):
     exe = Path(os.environ["LOCALAPPDATA"]) / "Grok/grok-app.exe"
     ensure_app_closed(exe)
     (ROOT / ".mindcore").mkdir(exist_ok=True)
@@ -306,6 +306,20 @@ def run(summary=False, dispatch=False, window=False, reverse=False, incremental=
                             s = dispatch_pair(root, p, h, gateway, code)
                             delegated_cli = GrokAppHistory.entry(h, s)["agentSessionId"]
                             continue
+                        if by_receipt:
+                            from test_receipt_replay import queued, QUESTION
+                            previous = None
+                            for turn in (1, 2):
+                                gateway.called, gateway.reply, gateway.prompt = False, None, QUESTION
+                                result = queued(root, p, receipt.parent, 'grok-app', None, previous)
+                                assert result['session_id'] == s and result['reply'].strip() == code == gateway.reply
+                                previous = result['job_id']
+                                gateway.history.extend([('user', QUESTION), ('assistant', code)])
+                                active = GrokAppHistory.source(h, s, active=True)[0]
+                                current = GrokAppHistory.parse(active, s)[1]
+                                assert [(r['role'], r['text']) for r in current] == gateway.history
+                                print("PASS receipt turn", turn, flush=True)
+                            continue
                         result = runner.run(
                             dict(
                                 job_id=str(uuid4()),
@@ -353,10 +367,13 @@ def run(summary=False, dispatch=False, window=False, reverse=False, incremental=
         finally:
             gateway.shutdown()
     final = GrokAppHistory.parse(GrokAppHistory.source(h, s)[0])[1]
-    assert final[:-2] == start and [(r["role"], r["text"]) for r in final[-2:]] == [
-        ("user", gateway.prompt if reverse else PROMPT),
-        ("assistant", code),
-    ]
+    if by_receipt:
+        assert [(r['role'], r['text']) for r in final] == gateway.history
+    else:
+        assert final[:-2] == start and [(r["role"], r["text"]) for r in final[-2:]] == [
+            ("user", gateway.prompt if reverse else PROMPT),
+            ("assistant", code),
+        ]
     if reverse:
         print("PASS Grok App recovered the Aider-only code after restart and re-exported the same pair")
         return
@@ -364,6 +381,9 @@ def run(summary=False, dispatch=False, window=False, reverse=False, incremental=
     returned = source.read_bytes()
     assert returned.startswith(before)
     assert SessionFlow.projection(returned, "dsh", sid)["records"][-1]["text"] == code
+    if by_receipt:
+        restored = SessionFlow.projection(returned, "dsh", sid)["records"]
+        assert [(r['role'], r['text']) for r in restored] == gateway.history
     cli("return", "--migration", receipt.parent)
     assert returned == source.read_bytes()
     print("PASS Grok App, restart, return, repeat")
@@ -373,6 +393,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dispatch", action="store_true")
+    modes.add_argument("--receipt", action="store_true", help="resume via transfer receipt, then job ID")
     modes.add_argument("--via-aider", action="store_true",
                        help="delegate twice, compact before handoff to Aider, return and resume Grok App")
     modes.add_argument("--summary", action="store_true")
@@ -383,4 +404,4 @@ if __name__ == "__main__":
         parser.error("--incremental requires --via-aider")
     if args.window and args.via_aider:
         parser.error("--window cannot be combined with --via-aider")
-    run(args.summary, args.dispatch or args.via_aider, args.window, args.via_aider, args.incremental)
+    run(args.summary, args.dispatch or args.via_aider, args.window, args.via_aider, args.incremental, args.receipt)

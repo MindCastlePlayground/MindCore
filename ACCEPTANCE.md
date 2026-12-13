@@ -32,7 +32,9 @@
 
 **离线检查。** `python -B test_compact_matrix.py --offline --workers 8` 通过 880/880 个存储组合，覆盖 440 个方向的迁前和迁后压缩。22 个来源可向 17 个有后台续聊入口的目标迁移，共 374 个方向。5 个桌面目标还可以显式选择配对的 CLI，因此每种压缩时机有 484 种执行选择，两种时机合计 968 次。测试运行实际 CLI，在入队前拦截任务，核对执行端、项目、会话 ID 或历史文件、模型和会话库目录。覆盖 16 个不同执行端，未调用模型或打开窗口。调整模型与历史检查后，另用 Gemini App 迁前压缩复测 Codex Desktop、OpenCode Desktop、Aider、ZCode、Kimi Desktop，5/5 通过。
 
-**12 个方向通过真实后台续聊，共 24 轮。** 用临时项目和合成历史，随机口令只写在迁出前的对话中。首次 `call --mode resume --migration` 从回执确定项目和会话，第二次按 `--resume-job-id` 接续。每轮都经后台进程执行，核对模型答复、原生 ID 或 Aider 文件、目标新增记录、收件和确认。执行环境故意指向另一个空目录，确认没有读写该目录。前两次试验的第二轮显式传入相同项目，其余十次省略项目，按任务记录恢复。
+**真实后台续聊覆盖 17 个目标、23 个方向，共 46 轮。** 其中 10 轮由 agy 原生执行，36 轮使用 Go。21 个方向验证回迁，两个来源只读。其余 351 个方向的回执续聊只核对到入队前。后台执行与桌面可见分别计数。
+
+**首批 12 个方向共 24 轮。** 用临时项目和合成历史，随机口令只写在迁出前的对话中。首次 `call --mode resume --migration` 从回执确定项目和会话，第二次按 `--resume-job-id` 接续。每轮都经后台进程执行，核对模型答复、原生 ID 或 Aider 文件、目标新增记录、收件和确认。执行环境故意指向另一个空目录，确认没有读写该目录。前两次试验的第二轮显式传入相同项目，其余十次省略项目，按任务记录恢复。
 
 | 来源 → 接收端 | 摘要处理 | 实际续聊 | 回迁检查 |
 | --- | --- | --- | --- |
@@ -53,7 +55,21 @@
 
 4 个以 Grok Build 为来源的方向均另建了新分支，两次执行得到同一个新 ID，完整问答一致。这些测试读写独立合成库，未打开已登录的 Grok Build 窗口。`agy` 读取独立桌面库也不证明桌面窗口可见。
 
-**用量。** 上表 4 次 Go 摘要统一用 `kimi-k3`，共报告 1,984 个 token。24 轮续聊中，10 轮用 agy 原生模型，14 轮用显式 Go 模型。续聊和 agy 原生摘要未统一取得 token 数，仍按未知记录。实测中另有两次 agy 原生摘要用于发现和定位下述问题，用量未知。这里的用量与[分组压缩矩阵](#compact-matrix)分别统计。
+**首批用量。** 上表 4 次 Go 摘要统一用 `kimi-k3`，共报告 1,984 个 token。24 轮续聊中，10 轮用 agy 原生模型，14 轮用显式 Go 模型。续聊和 agy 原生摘要未统一取得 token 数，仍按未知记录。实测中另有两次 agy 原生摘要用于发现和定位下述问题，用量未知。这里的用量与[分组压缩矩阵](#compact-matrix)分别统计。
+
+**第二批 11 个方向共 22 轮。** 每个方向均通过随机口令回忆、两次用户原话逐字核对、原 ID 续聊、收件确认和重复回迁。以 Grok Build 为来源的 8 个方向另验新分支。下表列出实际推理模型。测试网关只向 Go 发送匹配的合成对话，矩阵中以 `inference_via=test-loopback` 标注。
+
+| 来源 | 目标 | 摘要 | 续聊 |
+| --- | --- | --- | --- |
+| Grok Build Agents Window | Kimi Desktop | 迁前 Go，567 个 token | Go kimi-k3 |
+| Grok Build IDE | Codex Desktop | 无 | Go gpt-6-luna |
+| Claude Code | OpenCode Desktop | 迁后 Go，395 个 token | Go kimi-k3 |
+| Grok Build Agents Window | Claude Code、DSH Desktop、Grok CLI | 无 | 测试网关 → Go kimi-k3 |
+| Grok Build IDE | Claude Desktop、DSH CLI、ZCode | 无 | 测试网关 → Go kimi-k3 |
+| Claude Code | WorkBuddy | 无 | 测试网关 → Go kimi-k3 |
+| DSH CLI | Grok App | 无 | 测试网关 → Go kimi-k3，重启窗口后查看答复 |
+
+Claude 客户端指定 `claude-opus-5-5` 和 medium，实际推理由测试网关转发给 Go，未验证 Claude 原生额度。Grok CLI 1.0.92 在恢复时沿用会话模型，测试显式选择 `mcgateway`。Grok CLI 和 App 发出的额外单条请求未转发。ZCode 首次收到答复后因校验函数名称错误中断，修复后两轮通过。Grok App 用 `python -B test_grok_app_replay.py --receipt --window`，两轮合并回迁，重启后截图位于 `.mindcore/gaui-fw2jtt5r/reopened.png`。其余用 `test_receipt_replay.py --run-billable` 指定来源和目标。
 
 **agy 迁前压缩后回迁。** 首次运行发现 agy 1.5.10 打开来源库后，SQLite 快照在偏移 27、95、98、99 处发生变化，表结构、所有表的记录及会话 ID 均相同。回迁现在只允许 SQLite 文件头的变更计数、版本校验计数和写入库版本在首次追加前发生差异。其余字节仍参与检查。写入前再次核对加锁后的快照。修复后通过上表最后一项，原始快照保持不变。`test_agy_session.py` 另测其他头字段、原有步骤和私有记录被修改时的处理。
 
@@ -212,6 +228,9 @@ python -B go_material.py --run --target trae-solo
 | 生成与回迁 | `python -B test_cursor_inbound.py --run --endpoint trae-ide --workers 3` 在 `.mindcore/gbi-inbound-oypw_kz6` 通过 22/22。每份交接文件有独立的请求 ID。模拟续聊后重新导出，20 个可写来源均验证了回原会话或原队列、回新分支和重复执行。TRAE 文件及 Gemini Takeout 两个来源保持只读 |
 | 随包代码离线读写 | 从本机 `workbench.desktop.main.js` 提取 `sEt`、`ChatModel.N`、请求与响应模型、`toExport`，在隔离的 Node 环境运行，用测试替身提供事件和界面状态。22 份文件全部保留请求 ID、问答顺序和 Markdown 正文。未运行窗口的文件选择器或推理服务 |
 | 真实续答与模拟另存 | `python -B go_material.py --run --target trae-ide` 从交接文件读取一轮合成问答，OpenCode Go `kimi-k3` 用 362 个 token 答对历史口令和本次随机值。另存模拟导出，回到原 DSH 后只增加一轮，重试字节不变，原文件有完整备份 |
+| 双阶段压缩 | `python -B test_compact_matrix.py --offline --target trae-ide --workers 6` 通过 44/44。每种时机各 18 个直接追加、2 个回原队列、2 个来源只读。旧版 v2 回执仍按普通问答解析，v3 根据开头标记和摘要内容识别压缩段 |
+| 超窗处理 | 上述 `go_material.py` 命令分别追加 `--compact before` 和 `--compact after`。合成历史估算 14,319，窗口 8,192，预留 4,096 和标记开销 249，历史可用 3,847。每次先分两块再合并，迁前和迁后估算分别降至 777 和 884。两次摘要分别用 5,200 和 5,011 个 token，读取文件答对口令另用 507 和 535 个 token。模拟另存后仅增加一问一答 |
+| 中控台选择压缩 | Chrome 1400 和 390 像素宽，键盘选择 DSH → TRAE IDE 迁后压缩，原生渠道禁用提交。选 Go kimi-k3 后生成文件，用量 385 个 token。见 `.mindcore/trae-ui-vzu66735/`。沿用原页面的[分区布局参考](https://www.pinterest.com/pin/866239309606773349/)，本次未能访问收藏图板 |
 | 兼容与拒绝写入 | 旧快照按原解析规则核对，新迁移可读连续 Markdown 片段。只有公开文字进入后续问答。原件或前缀改变、请求 ID 缺失或重复、请求重排、未完成、取消、隐藏及错误回复均停止回迁 |
 | 中控台 | Chrome 用键盘完成 Grok Build IDE → 文件 → 原 IDE。拒绝项目外路径，再选择项目内文件成功，另存的原始字节与 `continuation/native.json` 一致。`.mindcore/ui-manual-cmnwwi3_` 中有 `file.png`、`return.png`、`rejected.png` 和 390 像素宽的 `mobile.png` |
 

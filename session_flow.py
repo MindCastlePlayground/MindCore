@@ -80,7 +80,7 @@ class SessionFlow:
     CLAUDE_BEFORE_PLACEHOLDER_FILTER = 1
     CLAUDE_PROJECTION = 2
     ZCODE_PROJECTION = 2
-    TRAE_PROJECTION = 2
+    TRAE_PROJECTION = 3
     CODEX_DELEGATION_TOOLS = {'create_thread', 'send_message_to_thread'}
     CODEX_DELEGATION = re.compile(
         r'<codex_delegation>\n  <source_thread_id>[\da-f-]{36}</source_thread_id>'
@@ -564,12 +564,16 @@ class SessionFlow:
             raise ValueError('无法识别 Claude 快照投影版本')
         if source_format == 'zcode' and snapshot.get('zcode_projection', cls.ZCODE_PROJECTION) != cls.ZCODE_PROJECTION:
             raise ValueError('无法识别 ZCode 快照投影版本')
-        if source_format == 'trae-export' and snapshot.get('trae_projection', cls.TRAE_PROJECTION) != cls.TRAE_PROJECTION:
+        if source_format == 'trae-export' and snapshot.get('trae_projection', cls.TRAE_PROJECTION) not in (2, cls.TRAE_PROJECTION):
             raise ValueError('无法识别 TRAE 快照投影版本')
         identity, records, opaque, bad = cls.parse(source_format, raw, hint)
         portable = cls.portable_rows(source_format, records)
         accepted = (records, portable)
         previous = portable
+        if source_format == 'trae-export' and snapshot.get('trae_projection') == 2:
+            from trae_history import TraeHistory
+            identity, previous, opaque, bad = TraeHistory.parse(raw, hint, summaries=False)
+            accepted = (previous,)
         if source_format == 'trae-export' and 'trae_projection' not in snapshot:
             identity, previous, opaque, bad = cls.parse(source_format, raw, hint, legacy=True)
             accepted = (previous,) if previous else ()

@@ -45,6 +45,12 @@ def cost(rows):
     return sum(96 + measure(row['text']) for row in rows)
 
 
+def chat_summary_overhead():
+    from trae_history import TraeHistory
+    # The prompt contains a fixed-width SHA-256 fingerprint, independent of summary length.
+    return cost([{'text': TraeHistory.summary_prompt('x')}])
+
+
 def pieces(text, limit):
     """Split an oversized single turn without dropping a UTF-8 sequence."""
     raw = text.encode('utf-8')
@@ -145,7 +151,9 @@ class Compaction:
                 raise ValueError('--compact-reserve-tokens 需要 --compact before 或 after')
             if getattr(args, 'compact_model', None) or getattr(args, 'compact_provider', 'native') != 'native':
                 raise ValueError('设置压缩模型或提供商时请明确选择 --compact before 或 after')
-            if window is not None and cost(rows) > window - reserve:
+            overhead = chat_summary_overhead() if (getattr(args, 'manual_chat_file', False)
+                                                  and rows and rows[0]['kind'] == 'compact') else 0
+            if window is not None and cost(rows) + overhead > window - reserve:
                 raise ValueError('历史超过目标预算，未写入目标。可选择 --compact before 或 after')
             return rows, None
         return cls(args, data, run).execute(rows)
@@ -178,6 +186,8 @@ class Compaction:
         if self.model_reserve < 0:
             raise ValueError('摘要请求预留量不能为负数')
         self.capacity = window - args.reserve_tokens
+        if getattr(args, 'manual_chat_file', False):
+            self.capacity -= chat_summary_overhead()
         if getattr(args, 'manual_context', False):
             # The attachment header, footer and first question must fit the same history budget.
             from context_handoff import overhead
@@ -289,8 +299,8 @@ class Compaction:
         # Keep complete turns when possible.
         while tail and tail[0]['role'] == 'assistant':
             tail.pop(0)
-        if self.args.target in ('grok-ide', 'grok-agents'):
-            # A Grok Build root accepts one summary followed by whole turns only.
+        if self.args.target in ('grok-ide', 'grok-agents', 'trae-ide'):
+            # These destinations accept one summary followed by whole turns only.
             # Move every earlier unmatched row into the summary input.
             start = len(tail)
             while start >= 2:

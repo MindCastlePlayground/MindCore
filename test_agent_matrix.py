@@ -32,11 +32,18 @@ def test_migration_resume_requires_import_and_explicit_executor():
 
 def test_receipt_replay_documents_only_the_tested_direction_and_store():
     tested = [r for r in matrix() if r['migration_resume_replay']]
-    assert len(tested) == 12
+    assert len(tested) == 23
+    assert len({r['target'] for r in tested}) == 17
     assert all(r['migration_resume_replay']['executor'] in r['migration_resume_via'] for r in tested)
-    assert sum(r['migration_resume_replay']['return_original'] for r in tested) == 10
+    assert sum(r['migration_resume_replay']['return_original'] for r in tested) == 21
+    assert sum(r['migration_resume_replay']['inference_via'] == 'test-loopback' for r in tested) == 8
     assert {(r['source'], r['target']) for r in tested if r['migration_resume_replay']['exact_prompt_verified']} == {
         ('grok-ide', 'kimi-code'), ('grok-agents', 'agy'),
+        ('grok-agents', 'kimi-desktop'), ('grok-ide', 'codex-desktop'),
+        ('claude-code', 'opencode-desktop'), ('grok-agents', 'claude-code'),
+        ('grok-ide', 'claude-desktop'), ('grok-ide', 'dsh'), ('grok-agents', 'dsh-desktop'),
+        ('claude-code', 'workbuddy'), ('grok-ide', 'zcode'), ('dsh', 'grok-app'),
+        ('grok-agents', 'grok'),
     }
     assert not matrix('agy', 'grok-ide')[0]['migration_resume_replay']
     row = matrix('grok-agents', 'agy-desktop')[0]
@@ -57,7 +64,8 @@ def test_matrix_counts_and_directed_relationships():
     assert sum(counts.values()) + 2 == sources * native
     manual = [r for r in rows if r['relation'] == 'manual-file']
     assert len(manual) == sources and {r['target'] for r in manual} == {'trae-ide'}
-    assert not any(r[k] for r in manual for k in ('new', 'resume', 'live', 'inbox', 'compact_before', 'compact_after'))
+    assert not any(r[k] for r in manual for k in ('new', 'resume', 'live', 'inbox'))
+    assert all('opencode-go' in r['compact_before'] and r['compact_after'] == ['opencode-go'] for r in manual)
     assert matrix('dsh', 'trae-ide')[0]['return_input'] == 'chat-export-with-request-ids'
     assert not matrix('trae-ide', 'trae-ide')[0]['return_mode']
     assert '手动文件' in render(manual)

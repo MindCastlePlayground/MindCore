@@ -14,13 +14,14 @@ class TraeHistory:
     """Conservative adapter for the installed VS Code Chat JSON format."""
 
     _IDENTITY_PREFIX = "trae-export:sha256:"
+    _COMPACT_ONLY_PREFIX = "[MindCore compact checkpoint id:"
     _MARKDOWN_FIELDS = {
         "value", "isTrusted", "supportThemeIcons", "supportHtml",
         "supportAlertSyntax", "baseUri", "uris",
     }
 
     @classmethod
-    def parse(cls, raw: bytes, hint=None, *, legacy=False):
+    def parse(cls, raw: bytes, hint=None, *, legacy=False, summaries=True):
         """Return (export handle, portable rows, opaque count, invalid indexes).
 
         ``legacy=True`` preserves the earlier behavior, where every response
@@ -61,6 +62,7 @@ class TraeHistory:
                 invalid.append(index)
                 continue
 
+            possible_summary = index == 1 and not legacy and summaries and prompt.startswith(cls._COMPACT_ONLY_PREFIX)
             if prompt.strip():
                 rows.append({"kind": "message", "role": "user", "text": prompt})
             opaque += len(message_parts)
@@ -91,7 +93,11 @@ class TraeHistory:
                     assistant_text = []
                     opaque += 1
             if not legacy and "".join(assistant_text).strip():
-                rows.append({"kind": "message", "role": "assistant", "text": "".join(assistant_text)})
+                answer = "".join(assistant_text)
+                if possible_summary and len(rows) == 1 and prompt == cls.summary_prompt(answer):
+                    rows[0] = {"kind": "compact", "role": None, "text": answer}
+                else:
+                    rows.append({"kind": "message", "role": "assistant", "text": answer})
 
         for number, row in enumerate(rows, 1):
             row["id"] = f"export-{number}"
@@ -129,6 +135,18 @@ class TraeHistory:
             raise ValueError("TRAE export requires non-empty complete message pairs")
 
         normalized = []
+        # A compact checkpoint becomes a complete, separately identifiable
+        # request/response turn in the native VS Code chat.
+        rows = list(rows)
+        if rows and isinstance(rows[0], dict) and rows[0].get("kind") == "compact":
+            checkpoint = rows.pop(0)
+            if not isinstance(checkpoint.get("text"), str) or not checkpoint["text"].strip():
+                raise ValueError("TRAE compact checkpoint must contain summary text")
+            summary = checkpoint["text"]
+            rows[0:0] = [
+                {"kind": "message", "role": "user", "text": cls.summary_prompt(summary)},
+                {"kind": "message", "role": "assistant", "text": summary},
+            ]
         for row in rows:
             if not isinstance(row, dict) or row.get("kind", "message") != "message":
                 raise ValueError("TRAE export accepts message rows only")
@@ -163,6 +181,14 @@ class TraeHistory:
             "requests": requests,
         }
         return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+
+    @classmethod
+    def summary_prompt(cls, summary: str) -> str:
+        """Stable, verifiable user turn paired with a compact summary response."""
+        if not isinstance(summary, str) or not summary.strip():
+            raise ValueError("TRAE compact checkpoint must contain summary text")
+        marker = hashlib.sha256(summary.encode("utf-8")).hexdigest()
+        return f"{cls._COMPACT_ONLY_PREFIX}{marker}]\nImport this conversation history as background context."
 
     @classmethod
     def request_ids(cls, raw: bytes, *, require_complete=False) -> list[str]:

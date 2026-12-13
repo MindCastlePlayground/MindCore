@@ -90,7 +90,7 @@ function preview() {
   else if(allowed){
     if(context)$('ability').textContent='仅生成本地明文文件。检查内容后，在新聊天中附上 context.txt 并发送首问。'+
       (context.return_mode?'可用 Gemini Takeout 回迁新增问答。':'只交接背景，无法自动回迁。')
-    if(manual)$('ability').textContent='只生成完整问答文件。需在已启用 VS Code Chat 的工作台手动导入，TRAE Agent 和 SOLO 尚未验证。'+
+    if(manual)$('ability').textContent='生成 chat.json，可在完整问答前保留一条摘要。请在已启用 VS Code Chat 的工作台手动导入。'+
       (route.return_mode?'回迁时请将续聊另存为项目内的 JSON。':'本次无法写回来源。')
     const offline=[state.voidProfile&&[a,b].includes('void')&&'Void',
       state.grokAppProfile&&[a,b].includes('grok-app')&&'Grok App',
@@ -115,7 +115,7 @@ function preview() {
   tf.model.disabled=$('modelLabel').hidden
   tf.model.placeholder=open?'填写 provider/model':b==='zcode'?'可选，填写 provider/model':'可留空，使用默认服务'
   const go=tf['compact-provider'].value==='opencode-go'
-  const hideBilling=m==='none'||manual
+  const hideBilling=m==='none'
   $('billing').hidden=hideBilling
   $('compactSettings').hidden=$('compactSettings').disabled=hideBilling
   tf['compact-provider'].disabled=tf['compact-model'].disabled=hideBilling
@@ -125,11 +125,11 @@ function preview() {
   const missing=m!=='none'&&allowed&&(!(context||route)['compact_'+m].includes(tf['compact-provider'].value)
     ||(!go&&payer==='zcode'&&!state.zcodeProfile)||(!go&&payer==='workbuddy'&&!state.workbuddyProfile))
   $('budgetHint').textContent=m==='none'?'不调用摘要模型。超过下方窗口预算时停止写入。':
-    manual?'交接文件暂不接收摘要。请选择不压缩或更换接收方。':
+    manual&&missing?'此端暂无原生压缩接口，请选择 OpenCode Go。':
     (m==='before'?'先在来源端生成摘要。':context?'先在本机暂存，再分块压缩成材料。':'接收后先暂存，再分块摘要。完整历史不会塞进新会话。')+
     (missing&&['grok-ide','grok-agents'].includes(payer)?(payer==='grok-ide'?'Grok Build IDE':'Agents Window')+' 暂无原生压缩接口，请选择 OpenCode Go。':
      missing?'此端暂无原生压缩接口，请另选推理渠道。':go?'正文将发给 OpenCode Go，消耗 Go 额度。':'使用 '+payer+' 的原生账号计费。')
-  $('start').disabled=!estimate(context?.overhead)||!allowed||missing||busy
+  $('start').disabled=!estimate(manual&&m!=='none'?state.chatSummaryOverhead:context?.overhead)||!allowed||missing||busy
 }
 function renderMatrix() {
   const rows=state.routes.filter(r=>r.source===$('fromAgent').value)

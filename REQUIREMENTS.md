@@ -129,7 +129,7 @@
 | 迁移前压缩 | 本端先生成摘要，消耗本端账号额度，再交给对端 | 摘要及预算内的最近原文 |
 | 迁移后压缩 | 对端接收材料后先暂存，由对端模型生成摘要，消耗对端账号额度 | 同上。正式会话在预算检查通过后才创建 |
 
-只对可以交接的正文和可读压缩段生成摘要。原生记录、签名和密文留在原端快照。选择 OpenCode Go 时单独指定摘要模型，使用 Go 额度。摘要模型与续聊模型分别记录，任何失败都不得静默切换。`matrix --local --json` 的 `compact_before` 和 `compact_after` 列出各端可用的计费渠道。`compact_before_conditions` 和 `compact_after_conditions` 标出各渠道必填的摘要参数。WorkBuddy 和 ZCode 的原生摘要需要对应端的独立配置目录及已启用的模型，ZCode 使用 `provider/model` 格式。当前 Aider、Antigravity Desktop、Void、Grok App、Grok Build IDE、Agents Window 和两个只读来源没有独立的原生摘要通道。在这些来源压缩须显式选择 Go。目标还须支持接收摘要。Grok Build IDE 和 Agents Window 允许用一条开头摘要接手，其后只保留完整问答。接收后压缩须显式选择 Go。计费前要检查独立配置已关闭，IDE 还须唯一匹配已登记的项目。TRAE 手动文件仅接收完整问答，两个压缩选项均在计费前拦截。回迁按实际导入的前缀核对，只追加接手后的新增内容。
+只对可以交接的正文和可读压缩段生成摘要。原生记录、签名和密文留在原端快照。选择 OpenCode Go 时单独指定摘要模型，使用 Go 额度。摘要模型与续聊模型分别记录，任何失败都不得静默切换。`matrix --local --json` 的 `compact_before` 和 `compact_after` 列出各端可用的计费渠道。`compact_before_conditions` 和 `compact_after_conditions` 标出各渠道必填的摘要参数。WorkBuddy 和 ZCode 的原生摘要需要对应端的独立配置目录及已启用的模型，ZCode 使用 `provider/model` 格式。当前 Aider、Antigravity Desktop、Void、Grok App、Grok Build IDE、Agents Window 和两个只读来源没有独立的原生摘要通道。在这些来源压缩须显式选择 Go。目标还须支持接收摘要。Grok Build IDE 和 Agents Window 允许用一条开头摘要接手，其后只保留完整问答。接收后压缩须显式选择 Go。计费前要检查独立配置已关闭，IDE 还须唯一匹配已登记的项目。TRAE 手动文件支持开头摘要和完整问答。迁前按来源选择压缩渠道，迁后须显式选择 Go。生成文件前须预留摘要标记和输出空间，回迁时核对标记与摘要，避免将摘要写回来源。回迁按实际导入的前缀核对，只追加接手后的新增内容。
 
 **避免对端无法自救。** 一次塞入全部原文可能使模型连“请压缩”这条指令也无法受理。接收区只接收数据，每一块交给独立的短请求处理。计算时分别考虑目标窗口与摘要模型窗口，为系统指令、工具、摘要输出和下一轮续聊留空。单条消息过长也须分块，保留字符边界。多份摘要仍过长就继续分批合并。摘要无效、合并没有缩短、服务拒绝或预算不够时，保留原件和已完成的分块，停止创建目标会话。
 
@@ -325,7 +325,7 @@ Codex 主控会话
 
 **本机 24 个入口共有 576 个有向组合，含同端复制。** 18 个入口支持正文和压缩记录，对应 324 个方向。加入 Grok Build IDE 和 Agents Window 后，另有 76 个方向已用完整公开问答验证，合计 400 个可往返方向。满足回迁条件时，360 个方向直接追加，40 个进入 OpenCode 原会话队列。TRAE IDE 和 Gemini App 通过导出文件迁往 20 个目标，另计 40 个单向组合。这 440 个方向均已用合成历史验证迁前和接收后压缩，[880 个存储组合全部通过](ACCEPTANCE.md#compact-matrix)。按处理端分为 42 组，共发送 84 次 Go 请求，组内只复用完全相同的请求。
 
-另有 22 个方向支持生成 TRAE 手动交接文件，其中 20 个可用另存的续聊文件回迁。余下 114 个组合的限制见 `transfer_blockers`。其中 48 个组合来自 TRAE SOLO 和 Grok Bot，尚无经验证的读取路径。另有 22 个来源各对应 Gemini App、Grok Bot、TRAE SOLO 三个目标，共 66 个组合。它们支持[手动交接材料](ACCEPTANCE.md#manual-context)，仍缺少原生写入证据。`manual_context` 单列压缩渠道和回迁条件，默认不代替原生迁移。生成文件、模型读到交接码、接收方在桌面上可见和原生续聊分别验收。
+另有 22 个方向支持生成 TRAE 手动交接文件，其中 20 个可用另存的续聊文件回迁。22 个来源的两种压缩时机均已验证文件生成。后台续聊另计，22 个来源与 17 个目标共 374 个方向，已用真实模型逐项验证的方向见[回执续聊记录](ACCEPTANCE.md#receipt-resume)。余下 114 个组合的限制见 `transfer_blockers`。其中 48 个组合来自 TRAE SOLO 和 Grok Bot，尚无经验证的读取路径。另有 22 个来源各对应 Gemini App、Grok Bot、TRAE SOLO 三个目标，共 66 个组合。它们支持[手动交接材料](ACCEPTANCE.md#manual-context)，仍缺少原生写入证据。`manual_context` 单列压缩渠道和回迁条件，默认不代替原生迁移。生成文件、模型读到交接码、接收方在桌面上可见和原生续聊分别验收。
 
 本机有 16 个后台委派接收端，其中 15 个按原生 ID 续接，Aider 按文件续接。TRAE SOLO 和 Grok Bot 的手动材料不计入读写入口或后台接收端。实际模型、桌面可见性和回调的证据分别记录。
 

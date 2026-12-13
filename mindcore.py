@@ -622,8 +622,10 @@ class PortableMigration:
         if args.target == 'trae-ide':
             if not getattr(args, 'manual_chat_file', False):
                 raise ValueError('TRAE IDE 仅能准备手动导入的 VS Code Chat 文件，请明确指定 --manual-chat-file')
-            if args.target_home or args.model or getattr(args, 'compact', 'none') != 'none':
-                raise ValueError('TRAE IDE 手动文件只接收完整问答，请省略目标目录、模型和压缩选项')
+            if args.target_home or args.model:
+                raise ValueError('TRAE IDE 手动文件无需目标目录和续聊模型')
+            if args.compact == 'after' and args.compact_provider != 'opencode-go':
+                raise ValueError('TRAE IDE 暂无原生摘要接口，请明确选择 --compact-provider opencode-go 和 --compact-model')
         elif getattr(args, 'manual_chat_file', False):
             raise ValueError('--manual-chat-file 仅用于 --to trae-ide')
         if args.target in TEXT_PAIR_TARGETS:
@@ -712,7 +714,9 @@ class PortableMigration:
             home = None
             raw = TraeHistory.encode(rows, identity + ':' + run.name)
             handle, checked, _, invalid = TraeHistory.parse(raw)
-            if invalid or [(r['role'], r['text']) for r in checked] != [(r['role'], r['text']) for r in rows]:
+            def content(items):
+                return [(r['kind'], r['role'], r['text']) for r in items]
+            if invalid or content(checked) != content(rows):
                 raise ValueError('TRAE IDE 交接文件的问答顺序或内容不符')
             path = run / 'chat.json'
             path.write_bytes(raw)
@@ -1085,8 +1089,10 @@ class PortableMigration:
         if not sent or sent != receipt.get('requestIds') or received[:len(sent)] != sent:
             raise ValueError('TRAE IDE 导出的请求 ID 与交接文件不一致，回迁已停止')
         _, rows, _, invalid = TraeHistory.parse(raw)
-        if invalid or len(rows) != 2 * len(received) or any(
-                row['role'] != ('user', 'assistant')[i % 2] for i, row in enumerate(rows)):
+        summary_count = int(bool(rows) and rows[0]['kind'] == 'compact')
+        turns = rows[summary_count:]
+        if invalid or len(turns) != 2 * (len(received) - summary_count) or any(
+                row['role'] != ('user', 'assistant')[i % 2] for i, row in enumerate(turns)):
             raise ValueError('TRAE IDE 续聊导出中有缺失或不完整的问答，回迁已停止')
         return rows, raw
 

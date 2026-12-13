@@ -57,6 +57,20 @@ def configure(home, selection=SELECTION):
     }), encoding="utf-8")
 
 
+def test_completed_turn_checks_the_actual_returned_session(tmp_path):
+    task = job(tmp_path, tmp_path, resume_session="migrated")
+    events = [{"type": "turn.completed", "sessionId": "migrated"},
+              {"type": "result", "sessionId": "migrated", "response": "ok"}]
+    with patch("zcode_runtime.command", return_value=("node", "zcode.cjs")), \
+            patch("zcode_runtime.environment", return_value={}), \
+            patch("subprocess.Popen") as start, patch.object(zcode_runner, "validate") as validate:
+        proc = start.return_value.__enter__.return_value
+        proc.returncode = 0
+        proc.communicate.return_value = (b"\n".join(json.dumps(e).encode() for e in events), None)
+        assert zcode_runner._invoke(task, Store(), tmp_path) == ("migrated", "ok")
+        validate.assert_called_once_with(task, tmp_path)
+
+
 def test_new_dispatch_requires_matching_explicit_model(tmp_path):
     home = tmp_path / "profile" / ".zcode"
     home.mkdir(parents=True)

@@ -86,7 +86,7 @@ def _invoke(job, store, home):
     reply = result.get("response")
     if not isinstance(reply, str) or not reply.strip():
         raise AgentError("ZCode 未返回正文")
-    _validate({**job, "resume_session": completed}, home)
+    validate({**job, "resume_session": completed}, home)
     return completed, reply
 
 

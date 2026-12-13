@@ -62,6 +62,34 @@ def _continued_export(path, *, alter_prefix=False, alter_first_request_id=False)
     return returned
 
 
+@pytest.mark.parametrize("phase", ["before", "after"])
+def test_trae_summary_return_excludes_header_and_rejects_edits(tmp_path, phase):
+    project, home, operations, session, source, _ = _seed(tmp_path)
+    original = source.read_bytes()
+    with patch("go_provider.complete", return_value={"text": "synthetic summary"}) as go:
+        assert _cli("transfer", "--from", "dsh", "--session", session, "--source-home", home,
+                    "--project", project, "--to", "trae-ide", "--manual-chat-file",
+                    "--backup-dir", operations, "--compact", phase, "--keep-recent", "0",
+                    "--compact-provider", "opencode-go", "--compact-model", "kimi-k3") == 0
+    go.assert_called_once()
+    migration, = operations.glob("transfer-*")
+    assert (migration / "incoming.json").exists() == (phase == "after")
+    returned = _continued_export(migration / "chat.json")
+    args = ("return", "--migration", migration, "--chat-export", returned, "--backup-dir", operations)
+    valid = returned.read_bytes()
+    assert b"synthetic summary" in valid
+    returned.write_bytes(valid.replace(b"synthetic summary", b"altered summary"))
+    assert _cli(*args) != 0
+    assert source.read_bytes() == original
+    returned.write_bytes(valid)
+    assert _cli(*args) == 0
+    updated = source.read_bytes()
+    assert updated.startswith(original)
+    rows = SessionFlow.projection(updated, "dsh", session)["records"]
+    assert [row["text"] for row in rows[4:]] == ["follow-up", "new answer"]
+    assert _cli(*args) == 0 and source.read_bytes() == updated
+
+
 def test_dsh_to_trae_manual_export_return_to_original_and_new_branch(tmp_path):
     project, source_home, operations, session, source_file, original_rows, migration, receipt = _migration(tmp_path)
     original_bytes = source_file.read_bytes()
