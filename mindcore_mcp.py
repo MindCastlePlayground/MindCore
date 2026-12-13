@@ -324,7 +324,10 @@ class Server:
         elif mode == 'live':
             profile, resume = self.live_profile(name, resume)
         else:
-            profile = Runner.profile(name, self.profiles[name])
+            if name == 'agy' and resume_job:
+                profile = Runner.resume_agy_profile(self.profiles[name], spec.get('profile', {}))
+            else:
+                profile = Runner.profile(name, self.profiles[name])
             resume = self.native_session(name, profile, resume)
         spec = {**args, 'mode': mode, 'prompt': prompt, 'cwd': str(cwd), 'profile': profile, 'resume_session': resume,
                 'model': model}

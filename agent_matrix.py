@@ -58,8 +58,24 @@ def matrix(source=None, target=None, *, local=False):
     clients = inventory() if local else dict.fromkeys((*CLIENTS, *PROFILE_TARGETS, *READ_ONLY))
     runtimes = {name for name in clients if name in Runner.DEFAULTS
                 and DESKTOP_RUNTIME.get(name, name) in clients}
+
     def compact_options(name):
         return ['native', 'opencode-go'] if name in runtimes and name not in ('aider', 'grok-app') else ['opencode-go']
+
+    def compact_conditions(name, options, side):
+        conditions = {}
+        home_arg = '--source-home' if side == 'before' else '--target-home'
+        for option in options:
+            required = []
+            if option == 'opencode-go':
+                required = ['--compact-model <模型 ID>']
+            elif option == 'native' and name == 'zcode':
+                required = [f'{home_arg} <独立配置目录>', '--compact-model provider/model']
+            elif option == 'native' and name == 'workbuddy':
+                required = [f'{home_arg} <独立配置目录>', '--compact-model <模型 ID>']
+            conditions[option] = required
+        return conditions
+
     for label, value in (('source', source), ('target', target)):
         if value is not None and value not in clients:
             raise ValueError(f'未知{label} Agent：{value}')
@@ -72,12 +88,17 @@ def matrix(source=None, target=None, *, local=False):
             if target is not None and dst != target:
                 continue
             source_storage, target_storage = SessionFlow.FORMATS.get(src), SessionFlow.FORMATS.get(dst)
-            if not source_storage or not target_storage:
+            blockers = []
+            if not source_storage:
+                blockers.append('source-read-unverified')
+            if not target_storage:
+                blockers.append('target-write-unverified')
+            elif dst in READ_ONLY and dst not in MANUAL_TARGETS:
+                blockers.append('target-read-only')
+            if blockers:
                 relation = 'unverified'
             elif dst in MANUAL_TARGETS:
                 relation = 'manual-file'
-            elif dst in READ_ONLY:
-                relation = 'unverified'
             elif src == dst:
                 relation = 'clone'
             elif src == 'agy-desktop' and dst == 'agy' or src == 'agy' and dst == 'agy-desktop':
@@ -96,10 +117,13 @@ def matrix(source=None, target=None, *, local=False):
                 transport = 'aider'
             else:
                 transport = Runner.DEFAULTS.get(dst, {}).get('transport', '—')
+            compact_before = compact_options(src) if can_compact else []
+            compact_after = compact_options(dst) if can_compact else []
             rows.append({
                 'source': src,
                 'target': dst,
                 'relation': relation,
+                'transfer_blockers': blockers,
                 'source_storage': source_storage,
                 'target_storage': target_storage,
                 'return_mode': ('opencode:queue' if source_storage == 'opencode' else 'append') if returning else None,
@@ -133,8 +157,10 @@ def matrix(source=None, target=None, *, local=False):
                                      if dst == 'grok-agents' else
                                      'explicit-offline-target-home' if dst in OFFLINE_TARGETS else None),
                 'source_read_only': src in READ_ONLY,
-                'compact_before': compact_options(src) if can_compact else [],
-                'compact_after': compact_options(dst) if can_compact else [],
+                'compact_before': compact_before,
+                'compact_after': compact_after,
+                'compact_before_conditions': compact_conditions(src, compact_before, 'before'),
+                'compact_after_conditions': compact_conditions(dst, compact_after, 'after'),
                 'documented_history_api': ('oauth:localassistant/message:message_id'
                                            if src == 'workbuddy' else None),
                 'documented_send_api': ('oauth:localassistant/message:unaddressed'
@@ -152,6 +178,12 @@ def matrix(source=None, target=None, *, local=False):
                     'visible_after_open': True, 'inbox_ack': True,
                     'model': 'opencode-go/kimi-k3', 'channel': 'synthetic-local-gateway',
                 } if dst in DISPATCH_DESKTOP_REPLAYS else None,
+                'acp_store_replay': {
+                    'runtime': 'agy acp', 'tested_version': '1.5.10', 'date': '2026-12-13',
+                    'history': 'after-summary-and-tail' if src == 'dsh' else 'after-summary-only',
+                    'same_session': True, 'return_original': True, 'scope': 'isolated-desktop-store',
+                    'summary_model': 'opencode-go/kimi-k3', 'continuation': 'native',
+                } if dst == 'agy-desktop' and src in ('dsh', 'claude-code') else None,
                 'host_replay': {
                     'tested_version': '26.1209.2770.0', 'date': '2026-12-13',
                     'history': ['full', 'after-summary-only'], 'restart': False,
@@ -196,12 +228,32 @@ def render(rows):
         lines.append('Agents Window 独立配置须先关闭。可写入一条开头摘要和完整问答。接收后压缩须指定 Go。回原 ID 需完整的 Agent Host v2 状态。')
     if any(r['relation'] == 'manual-file' for r in rows):
         lines.append('TRAE IDE 仅生成交接文件。3.5.28 未登录测试窗口没有 VS Code Chat 导入或导出命令。回迁需要续聊后另存的导出文件。')
-    headers = ('来源', '目标', '迁移', '回迁', '新建', '续接', '原位', '双端协作', '后台协议', '桌面复验', '委派后可见')
+    if any(r.get('acp_store_replay') for r in rows):
+        tested = '、'.join(r['source'] for r in rows if r.get('acp_store_replay'))
+        lines.append(f'{tested} → agy-desktop 已用 agy acp 在独立桌面库续聊和回迁。桌面窗口显示待验。')
+    headers = ('来源', '目标', '迁移', '回迁', '新建', '续接', '原位', '双端协作', '后台协议',
+               '迁前压缩', '迁后压缩', '桌面复验', '委派后可见')
     relation_labels = {'clone': '克隆', 'shared-storage': '同格式', 'cross-storage': '跨存储',
                        'unverified': '待核', 'separate-homes': '分库存储', 'manual-file': '手动文件'}
+    blocker_labels = {'source-read-unverified': '来源读取待验', 'target-write-unverified': '目标写入待验',
+                      'target-read-only': '目标只读'}
+
+    def compact_label(options):
+        return '/'.join('原生' if key == 'native' else 'Go' for key in options) or '—'
+
+    notes = {}
+    for row in rows:
+        for phase, endpoint in (('before', 'source'), ('after', 'target')):
+            for provider, flags in row['compact_' + phase + '_conditions'].items():
+                if flags:
+                    title = ('OpenCode Go 压缩' if provider == 'opencode-go' else
+                             row[endpoint] + (' 迁前原生压缩' if phase == 'before' else ' 迁后原生压缩'))
+                    notes[title] = ' '.join(flags)
+    lines.extend(f'{title}需要 {flags}' for title, flags in notes.items())
     data = [headers]
     for row in rows:
-        relation = relation_labels[row['relation']]
+        relation = ('、'.join(blocker_labels[key] for key in row.get('transfer_blockers', []))
+                    or relation_labels[row['relation']])
         if row.get('source_file_condition') and row['relation'] not in ('unverified', 'manual-file'):
             relation = '导出文件及聊天 ID' if row['source'] == 'gemini-app' else '仅导出文件'
         if row['target'] in TEXT_PAIR_TARGETS and row['relation'] != 'unverified':
@@ -219,6 +271,8 @@ def render(rows):
                       'zcode（独立配置、指定匹配模型）' if row['target'] == 'zcode' else
                       'grok-app（API 配置、可信项目、宿主在线）' if row['target'] == 'grok-app' else
                       row['transport']),
+                     compact_label(row['compact_before']),
+                     compact_label(row['compact_after']),
                      '宿主续聊（未重启）' if row.get('host_replay') else
                      '回原线程及分支续聊' if row.get('host_return_replay') else
                      (row.get('desktop_replay') or {}).get('tested_version', '—'),

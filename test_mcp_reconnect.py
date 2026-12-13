@@ -232,6 +232,62 @@ def test_resume_dispatch_keeps_executor_and_native_session_id(tmp_path):
     assert captured['agent'] == 'agy'
 
 
+@pytest.mark.parametrize('changed', ['unset', 'other', 'config'])
+def test_resume_agy_job_binds_original_store(tmp_path, monkeypatch, changed):
+    home = tmp_path.resolve() / 'agy-original'
+    other = tmp_path.resolve() / 'agy-other'
+    monkeypatch.setenv('AGY_HOME', str(home))
+    with patch.object(Runner, 'executable', return_value='old-launcher'):
+        profile = Runner.profile('agy', Runner.DEFAULTS['agy'])
+    profile['env'] = {'EXPIRED': 'fixture'}
+    jobs = Jobs(tmp_path / 'jobs.sqlite')
+    original, _ = jobs.create({
+        'agent': 'agy', 'cwd': str(tmp_path.resolve()), 'prompt': 'first',
+        'caller': 'caller-a', 'profile': profile, 'resume_session': None, 'model': None,
+    })
+    jobs.session(original, 'native-agy-42')
+    jobs.finish(original, 'completed', 'done', 'complete')
+    monkeypatch.delenv('AGY_HOME')
+    config = None
+    if changed == 'other':
+        monkeypatch.setenv('AGY_HOME', str(other))
+    elif changed == 'config':
+        config = tmp_path / 'config.json'
+        config.write_text(json.dumps({'agents': {'agy': {'home': str(other)}}}), encoding='utf-8')
+    server = Server(jobs, config, [tmp_path.resolve()])
+    request = {'agent': 'agy', 'cwd': str(tmp_path), 'prompt': 'continue',
+               'caller': 'caller-a', 'resume_job_id': original}
+    with (patch.object(Runner, 'executable', return_value=sys.executable),
+          patch.object(Server, 'enqueue') as enqueue):
+        if changed == 'config':
+            with pytest.raises(AgentError, match='会话目录'):
+                server.invoke('dispatch', request)
+            enqueue.assert_not_called()
+            return
+        server.invoke('dispatch', request)
+    captured = enqueue.call_args.args[1]
+    assert captured['resume_session'] == 'native-agy-42'
+    assert captured['profile']['home'] == str(home)
+    assert captured['profile']['args'] == [
+        *Runner.DEFAULTS['agy']['args'], '--gemini-dir', str(home.parent), '--app-data-dir', home.name]
+    assert captured['profile']['command'] == sys.executable
+    assert 'EXPIRED' not in captured['profile'].get('env', {})
+    assert 'home' not in Runner.DEFAULTS['agy']
+
+
+def test_resume_agy_legacy_store_rejects_directory_change(tmp_path, monkeypatch):
+    monkeypatch.delenv('AGY_HOME', raising=False)
+    settings = Runner.DEFAULTS['agy']
+    legacy = {**settings, 'args': ['acp', '--gemini-dir=fixture', '--app_data_dir', 'test']}
+    with patch.object(Runner, 'executable', return_value=sys.executable):
+        assert Runner.resume_agy_profile(legacy, legacy)['args'] == legacy['args']
+        with pytest.raises(AgentError, match='会话目录'):
+            Runner.resume_agy_profile(settings, legacy)
+        monkeypatch.setenv('AGY_HOME', str(tmp_path))
+        with pytest.raises(AgentError, match='会话目录'):
+            Runner.resume_agy_profile(settings, settings)
+
+
 def test_wake_uses_configured_caller_native_id_and_isolated_route(tmp_path):
     state = tmp_path / 'jobs.sqlite'
     config = tmp_path / 'config.json'

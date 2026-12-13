@@ -89,11 +89,13 @@ class TextTurn:
                     raise ValueError('ZCode 原生压缩需指定独立配置目录及 --compact-model provider/model')
                 raise ValueError('WorkBuddy 原生压缩需指定独立配置目录及 --compact-model 模型 ID')
             settings = {**settings, 'home': str(home)}
+        if agent == 'agy' and home:
+            settings = {**settings, 'home': str(home)}
         profile = Runner.profile(agent, settings)
-        if home and agent not in ('zcode', 'workbuddy'):
+        if home and agent not in ('zcode', 'workbuddy', 'agy'):
             kind = SessionFlow.FORMATS[agent]
             variables = {'codex': 'CODEX_HOME', 'claude': 'CLAUDE_CONFIG_DIR', 'dsh': 'DSH_HOME',
-                         'grok': 'GROK_HOME', 'kimi': 'KIMI_CODE_HOME', 'agy': 'AGY_HOME',
+                         'grok': 'GROK_HOME', 'kimi': 'KIMI_CODE_HOME',
                          'gemini': 'GEMINI_CLI_HOME', 'aider': 'MINDCORE_AIDER_HOME'}
             directory = home.parent if kind == 'gemini' else home
             if kind == 'opencode':
@@ -204,6 +206,8 @@ class Compaction:
                 self.home = getattr(args, 'claude_home', None)
         if self.home is None and SessionFlow.FORMATS[self.agent] == 'codex':
             self.home = args.codex_home
+        if self.agent == 'agy' and self.provider == 'native' and self.home is None and os.getenv('AGY_HOME'):
+            self.home = Path(os.environ['AGY_HOME']).expanduser().resolve()
         self.plan = {'version': self.VERSION, 'mode': self.mode, 'agent': self.agent,
                      'provider': self.provider, 'model': self.model, 'window': window,
                      'compactWindow': model_window, 'reserved': args.reserve_tokens,

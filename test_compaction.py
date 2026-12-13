@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
+from agent_runner import Runner
 from claude_session import ClaudeSession
 from compaction import Compaction, TextTurn, cost, measure, pieces
 from mindcore import Cli
@@ -35,6 +36,29 @@ def test_claude_summary_uses_transcript_profile_not_desktop_index(tmp_path):
     assert direct.home == args.source_home and direct.cache != indexed.cache
     args.provider, args.source_home = 'claude-code', None
     assert Compaction(args, data, tmp_path).home == args.claude_home
+
+
+@pytest.mark.parametrize('mode', ['before', 'after'])
+def test_native_agy_summary_uses_selected_store_and_separate_cache(tmp_path, monkeypatch, mode):
+    args = options(tmp_path, '--compact', mode)
+    setattr(args, 'provider' if mode == 'before' else 'target', 'agy')
+    data = {'records': [SessionFlow.row('u', 'user', 'remember me')], 'raw_sha256': 'sha'}
+    default = tmp_path / 'alternate home'
+    monkeypatch.setenv('AGY_HOME', str(default))
+    inherited = Compaction(args, data, tmp_path)
+    selected = tmp_path / 'project store'
+    setattr(args, 'source_home' if mode == 'before' else 'target_home', selected)
+    explicit = Compaction(args, data, tmp_path)
+    assert inherited.home == default and explicit.home == selected
+    assert inherited.cache != explicit.cache
+    default_args = Runner.DEFAULTS['agy']['args'].copy()
+    with (patch.object(Runner, 'executable', return_value='agy'),
+          patch.object(Runner, 'run', return_value=('completed', 'summary', None)) as run):
+        explicit.execute(data['records'])
+    profile = run.call_args.args[0]['profile']
+    assert profile['args'] == [*default_args, '--gemini-dir', str(tmp_path.resolve()),
+                               '--app-data-dir', selected.name]
+    assert Runner.DEFAULTS['agy']['args'] == default_args
 
 
 def test_long_single_turn_and_cache(tmp_path):
@@ -298,6 +322,29 @@ def test_takeout_is_filtered_before_staging_or_billing(tmp_path, mode):
     assert "UNRELATED_CHAT" not in prompt and "hidden script" not in prompt
     assert not any(b"UNRELATED_CHAT" in p.read_bytes() for p in runs.rglob("*") if p.is_file())
     assert source.read_bytes() == build_takeout_export()
+
+
+@pytest.mark.parametrize('target', ['opencode', 'opencode-desktop'])
+@pytest.mark.parametrize('mode,model', [('before', 'kimi-k3'), ('after', 'opencode-go/'),
+                                        ('after', ' /kimi-k3')])
+def test_invalid_opencode_model_stops_before_compaction(tmp_path, capsys, target, mode, model):
+    from opencode_session import OpenCodeSession
+
+    home, destination = tmp_path / 'source', tmp_path / 'target'
+    sid, _ = ClaudeSession.import_rows(home, tmp_path, [SessionFlow.row('u', 'user', 'Hello')],
+                                       'opencode-preflight', 'test')
+    argv = ['mindcore.py', 'transfer', '--from', 'claude-code', '--session', sid,
+            '--source-home', str(home), '--to', target, '--target-home', str(destination),
+            '--project', str(tmp_path), '--backup-dir', str(tmp_path / 'backups'), '--model', model,
+            '--compact', mode, '--compact-provider', 'opencode-go', '--compact-model', 'kimi-k3']
+    with (patch.object(sys, 'argv', argv), patch.object(OpenCodeSession, 'executable') as cli_path,
+          patch('go_provider.complete') as go):
+        assert Cli.main() == 1
+    assert '--model provider/model' in capsys.readouterr().err
+    cli_path.assert_not_called()
+    go.assert_not_called()
+    assert not destination.exists()
+    assert OpenCodeSession.selection('gateway/org/model') == ('gateway', 'org/model')
 
 
 def test_zcode_oversize_does_not_create_target_or_bill(tmp_path, capsys):

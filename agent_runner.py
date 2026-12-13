@@ -90,6 +90,49 @@ class Runner:
             raise AgentError(f'找不到 Agent 启动程序 {name}')
         return path
 
+    @staticmethod
+    def agy_directories(args):
+        flags = []
+        args = iter(args)
+        for arg in args:
+            key, sep, value = arg.partition('=')
+            key = key.replace('_', '-')
+            if key in ('--gemini-dir', '--app-data-dir'):
+                flags.append((key, value if sep else next(args, None)))
+        return flags
+
+    @classmethod
+    def agy_profile(cls, profile, home):
+        """Bind ACP to the exact conversation store used by the migration."""
+        path = Path(home).expanduser().resolve()
+        if not path.name:
+            raise AgentError('Antigravity 会话目录不能是磁盘根目录')
+        args = list(profile.get('args', ()))
+        if cls.agy_directories(args):
+            raise AgentError('Antigravity 会话目录重复指定，请只使用 home 或 ACP 目录参数')
+        # agy acp resolves app-data-dir relative to gemini-dir. AGY_HOME alone
+        # does not change the native store, even when session/load succeeds.
+        return {**profile, 'home': str(path), 'args': [
+            *args, '--gemini-dir', str(path.parent), '--app-data-dir', path.name]}
+
+    @classmethod
+    def resume_agy_profile(cls, settings, previous):
+        """Keep the job's store, but use today's launcher and permissions."""
+        home = previous.get('home')
+        if home:
+            selected = settings.get('home')
+            if settings['transport'] != 'acp' or (
+                    selected and Path(selected).expanduser().resolve() != Path(home)):
+                raise AgentError('Antigravity 会话目录与原任务不一致，请使用原任务的配置')
+            settings = {**settings, 'home': home}
+        profile = cls.profile('agy', settings)
+        if not home and previous.get('transport') == 'acp':
+            # Older jobs can have only the native defaults or raw directory flags.
+            original = cls.agy_directories(previous.get('args', ()))
+            if profile['transport'] != 'acp' or original != cls.agy_directories(profile.get('args', ())):
+                raise AgentError('Antigravity 会话目录已变化，请恢复原任务的配置和 AGY_HOME')
+        return profile
+
     @classmethod
     def profile(cls, name, profile):
         if profile['transport'] == 'codex-app':
@@ -102,6 +145,10 @@ class Runner:
             return zcode_profile(profile)
         if name == 'grok-app' and profile['transport'] == 'grok-app':
             return dict(profile)
+        if name == 'agy' and profile['transport'] == 'acp':
+            home = profile.get('home') or os.environ.get('AGY_HOME')
+            if home:
+                profile = cls.agy_profile(profile, home)
         command = profile['command']
         if name in ('opencode', 'opencode-desktop') and command == 'opencode':
             command = OpenCodeSession.executable(desktop=name == 'opencode-desktop')

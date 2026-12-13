@@ -1,6 +1,6 @@
 from unittest.mock import patch
 
-from agent_matrix import CLIENTS, MANUAL_TARGETS, matrix, render
+from agent_matrix import CLIENTS, MANUAL_TARGETS, READ_ONLY, matrix, render
 from agent_runner import Runner
 from mindcore import PortableMigration
 from session_flow import SessionFlow
@@ -69,12 +69,24 @@ def test_matrix_counts_and_directed_relationships():
     assert route['new'] and route['native_resume_by_id'] and not route['live']
     assert route['resume_condition'] == 'isolated-zcode-profile-plan-mode'
     assert route['resume_model_condition'] == 'explicit-matching-provider-model'
+    assert route['compact_after'] == ['native', 'opencode-go']
+    assert route['compact_after_conditions'] == {
+        'native': ['--target-home <独立配置目录>', '--compact-model provider/model'],
+        'opencode-go': ['--compact-model <模型 ID>'],
+    }
+    assert route['compact_before_conditions'] == {
+        'native': [], 'opencode-go': ['--compact-model <模型 ID>']}
+    assert '--target-home <独立配置目录>' in render([route])
+    assert '--compact-model <模型 ID>' in render([route])
     assert 'zcode（独立配置、指定匹配模型）' in render([route])
     assert 'workbuddy' in PortableMigration.SOURCES
     workbuddy_target = matrix('claude-code', 'workbuddy')[0]
     assert workbuddy_target['new'] and workbuddy_target['resume'] and not workbuddy_target['live']
     assert workbuddy_target['source_by_id'] and workbuddy_target['source_by_file']
     assert workbuddy_target['compact_after'] == ['native', 'opencode-go']
+    assert workbuddy_target['compact_after_conditions']['native'] == [
+        '--target-home <独立配置目录>', '--compact-model <模型 ID>']
+    assert workbuddy_target['compact_after_conditions']['opencode-go'] == ['--compact-model <模型 ID>']
     assert 'workbuddy（独立配置、启用模型、无工具）' in render([workbuddy_target])
     workbuddy_source = matrix('workbuddy', 'codex')[0]
     assert workbuddy_source['source_by_id'] and workbuddy_source['source_by_file']
@@ -82,6 +94,9 @@ def test_matrix_counts_and_directed_relationships():
     assert workbuddy_source['return_condition'] == 'explicit-offline-source-home'
     assert workbuddy_source['return_mode'] == 'append'
     assert workbuddy_source['compact_before'] == ['native', 'opencode-go']
+    assert workbuddy_source['compact_before_conditions']['native'] == [
+        '--source-home <独立配置目录>', '--compact-model <模型 ID>']
+    assert workbuddy_source['compact_before_conditions']['opencode-go'] == ['--compact-model <模型 ID>']
     assert sum(row['live'] for row in rows) == 2 * len(PortableMigration.SOURCES)
     host = matrix('grok-agents', 'aider')[0]
     assert host['return_mode'] == 'append' and host['new_branch'] == 'projection'
@@ -218,3 +233,66 @@ def test_local_matrix_uses_mock_inventory_only():
     assert workbuddy['compact_after'] == ['native', 'opencode-go']
     assert {row['source'] for row in rows} == set(mock_inventory)
     assert {row['target'] for row in rows} == set(mock_inventory)
+
+
+def test_agy_acp_replay_is_separate_from_desktop_visibility_and_dispatch():
+    for source, history in [('dsh', 'after-summary-and-tail'), ('claude-code', 'after-summary-only')]:
+        row = matrix(source, 'agy-desktop')[0]
+        assert row['acp_store_replay']['history'] == history
+        assert row['desktop_visible'] == 'unverified' and row['desktop_replay'] is None
+        assert not any(row[k] for k in ('new', 'resume', 'live'))
+        assert '桌面窗口显示待验' in render([row])
+    assert not matrix('agy', 'agy-desktop')[0]['acp_store_replay']
+
+
+def test_local_unverified_routes_have_no_transfer_compaction_or_return():
+    # Model the fixed alias catalog plus the two locally detected products that
+    # have no registered session format; omit the unavailable Gemini CLI.
+    catalog = set(PortableMigration.SOURCES) | set(PortableMigration.TARGETS)
+    mock_inventory = {name: {'kind': 'static'} for name in catalog - {'gemini-cli'}}
+    mock_inventory.update({'trae-solo': {'kind': 'static'}, 'grok-bot': {'kind': 'static'}})
+    with patch('agent_matrix.inventory', return_value=mock_inventory):
+        rows = matrix(local=True)
+
+    supported = {name for name in mock_inventory if name in SessionFlow.FORMATS}
+    unsupported = set(mock_inventory) - supported
+    readonly_targets = (set(READ_ONLY) & set(mock_inventory)) - set(MANUAL_TARGETS)
+    unverified_targets = unsupported | readonly_targets
+    expected = {
+        (source, target)
+        for source in mock_inventory
+        for target in mock_inventory
+        if source in unsupported or target in unverified_targets
+    }
+    actual_rows = [row for row in rows if row['relation'] == 'unverified']
+    actual = {(row['source'], row['target']) for row in actual_rows}
+
+    assert actual == expected
+    assert not any(r["transfer_blockers"] for r in rows if r["relation"] != "unverified")
+    # This fixture's construction yields 2*24 unsupported-source edges plus
+    # 22*3 supported-source edges (Gemini App and the two unregistered targets).
+    assert len(actual) == len(unsupported) * len(mock_inventory) + len(supported) * len(unverified_targets)
+    for row in actual_rows:
+        assert row['return_mode'] is None and row['new_branch'] is None
+        assert row['compact_before'] == row['compact_after'] == []
+        assert row['compact_before_conditions'] == row['compact_after_conditions'] == {}
+        assert not row['requires_linked_cli']
+
+    # Delivery and delegation capabilities describe the target itself. A
+    # source with unknown storage can still route to a known writable target;
+    # the reverse direction cannot inherit that target's capabilities.
+    unknown_source_to_codex = next(row for row in rows
+                                   if row['source'] == 'trae-solo' and row['target'] == 'codex')
+    assert unknown_source_to_codex['relation'] == 'unverified'
+    assert unknown_source_to_codex['transfer_blockers'] == ['source-read-unverified']
+    assert unknown_source_to_codex['new'] and unknown_source_to_codex['resume']
+    assert unknown_source_to_codex['inbox'] and not unknown_source_to_codex['live']
+    codex_to_unknown_target = next(row for row in rows
+                                   if row['source'] == 'codex' and row['target'] == 'trae-solo')
+    assert codex_to_unknown_target['relation'] == 'unverified'
+    assert codex_to_unknown_target['transfer_blockers'] == ['target-write-unverified']
+    combined = next(r for r in rows if (r['source'], r['target']) == ('grok-bot', 'gemini-app'))
+    assert combined['transfer_blockers'] == ['source-read-unverified', 'target-read-only']
+    assert '来源读取待验、目标只读' in render([combined])
+    assert not codex_to_unknown_target['new'] and not codex_to_unknown_target['resume']
+    assert not codex_to_unknown_target['inbox'] and not codex_to_unknown_target['live']

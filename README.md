@@ -87,7 +87,21 @@ python mindcore.py transfer --from dsh --session $dshId --to codex --model openc
 python mindcore.py call --mode resume --to codex --session $codexId --model opencode-go/gpt-6-luna --text '继续此前任务'
 ```
 
-OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的运行时会拒绝这种调用。`--compact-provider` 独立选择摘要计费渠道。`matrix --local --json` 的 `compact_before` 和 `compact_after` 分别列出两端的可选渠道。Aider、Antigravity Desktop、Void、Grok App、Grok Build IDE、Agents Window 和仅迁出的桌面入口在发送侧压缩时须显式选择 Go。Grok Build IDE 和 Agents Window 可接收一条开头摘要、完整问答或两者。TRAE 手动交接文件仅接收完整问答。
+OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的运行时会拒绝这种调用。`--compact-provider` 独立选择摘要计费渠道。用 `matrix --local --from <来源> --to <目标>` 查看迁前、迁后的可选渠道和参数。Aider、Antigravity Desktop、Void、Grok App、Grok Build IDE、Agents Window 和仅迁出的桌面入口在发送侧压缩时须显式选择 Go。Grok Build IDE 和 Agents Window 可接收一条开头摘要、完整问答或两者。TRAE 手动交接文件仅接收完整问答。
+
+例如从 WorkBuddy 迁到 ZCode，选 `before` 时原生摘要读来源配置，选 `after` 时读目标配置。选择 Go 时两种时机都使用 Go 额度。
+
+```powershell
+python mindcore.py matrix --local --from workbuddy --to zcode
+```
+
+| 压缩选择 | 本例需要的摘要参数 |
+| --- | --- |
+| 迁前，WorkBuddy | `--compact before --source-home <独立配置目录> --compact-model <已启用的模型ID>` |
+| 迁后，ZCode | `--compact after --target-home <独立配置目录> --compact-model provider/model` |
+| 迁后，OpenCode Go | `--compact after --compact-provider opencode-go --compact-model kimi-k3` |
+
+迁入 ZCode 仍需独立目标目录和匹配的续聊模型。加 `--json` 后，`compact_before` 和 `compact_after` 列出渠道，`compact_before_conditions` 和 `compact_after_conditions` 按渠道列出压缩参数。空参数列表表示该渠道没有额外必填的摘要参数。`transfer_blockers` 说明会话读取或写入缺口，后台新建、续接和原位投递要单独看。
 
 ## 当前限制
 
@@ -145,8 +159,8 @@ python mindcore.py transfer --from opencode --source-file $exportJson --to codex
 | OpenCode CLI / Desktop | 通过 OpenCode 2.x CLI 读取会话 ID，或提供 1.x / 2.x 导出的 JSON | `opencode` / `opencode-desktop`，使用 2.x CLI 原生导入到指定数据目录 |
 | Kimi Code CLI / Desktop | 会话 ID 或 `agents/main/wire.jsonl` | `kimi-code` / `kimi-desktop`，写入共享的 `KIMI_CODE_HOME` |
 | DSH CLI / Desktop | v4 会话 ID、JSONL 或 `session.v4.jsonl.zstd` | `dsh` / `dsh-desktop`，写入 `DSH_HOME` 的 v4 会话目录 |
-| Antigravity CLI (`agy`) | 会话 UUID 或 `conversations/<ID>.db` | `agy`，用 `agy --resume <ID>` 打开 |
-| Antigravity Desktop | 独立的 `~/.gemini/antigravity/conversations/<ID>.db` | `agy-desktop`，与 CLI 分库，原生桌面续聊待验证 |
+| Antigravity CLI (`agy`) | 会话 UUID 或 `conversations/<ID>.db` | `agy`，默认库用 `agy --conversation <ID>` 打开 |
+| Antigravity Desktop | 独立的 `~/.gemini/antigravity/conversations/<ID>.db` | `agy-desktop`，与 CLI 分库。[已通过 ACP 在独立库续聊](ACCEPTANCE.md#agy-acp)，桌面窗口待验 |
 | Aider | MindCore 管理的历史文件标识，或 `--source-file` 指定 Markdown | `aider`，默认写入 `~/.mindcore/aider` 下的独立文件 |
 | Void | `void`，以线程 ID 选中 `void.chatThreadStorageII` 中的一条，或读取单线程 JSON。指定 `--project` | 默认配置只读。关闭独立配置后可按原线程回迁，也可回到新线程 |
 | Grok Build IDE | `grok-ide`，Cursor 目录中的 composer ID 或备份 ZIP | 日常配置和旧 ZIP 只读。已关闭的独立配置可[接收开头摘要及完整问答、回原 ID 或新分支](#grok-ide)。按原 ID 恢复快照另有命令 |
@@ -298,13 +312,29 @@ Kimi Code CLI 和 Desktop 共享本地会话。在 CLI 用 `kimi session list` �
 
 已安装 Kimi CLI 且目标目录的 `config.toml` 配有 `default_model` 时，迁移会通过本地 ACP 绑定默认模型，无需发起推理。也可以在 `transfer` 中加 `--model <模型别名>` 指定模型。绑定后可直接运行 `kimi -S <会话ID> -p "继续原任务"`。离线导入后，可以在首次续聊时加 `-m <模型别名>` 绑定模型。[Kimi Code 配置说明](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/config-files.html)
 
-OpenCode 目标要求 `--model provider/model`，请填客户端中的实际模型名。默认通过 `opencode debug paths db` 定位当前环境的数据库。导入后可在使用该数据库的 CLI 打开会话，也可以在 Desktop 顶栏按标题搜索并打开。指定 `--target-home` 时，`data`、`state`、`config`、`cache` 对应 OpenCode 的 XDG 目录，数据库在 `db/opencode.db`。用 `--source-home` 读取这种隔离目录，或让客户端指向该数据库。Windows 下，标准安装的 OpenCode Desktop 可以使用随应用附带的 CLI。自定义安装时可传 `--opencode-cli <原生可执行文件>`。[OpenCode 数据库路径说明](https://opencode.ai/docs/cli#paths)
+迁入 OpenCode CLI 或 Desktop 时，须用 `--model provider/model` 指定续聊模型。MindCore 在发起付费压缩前校验这一格式。请填客户端中的实际模型名。默认通过 `opencode debug paths db` 定位当前环境的数据库。导入后可在使用该数据库的 CLI 打开会话，也可以在 Desktop 顶栏按标题搜索并打开。指定 `--target-home` 时，`data`、`state`、`config`、`cache` 对应 OpenCode 的 XDG 目录，数据库在 `db/opencode.db`。用 `--source-home` 读取这种隔离目录，或让客户端指向该数据库。Windows 下，标准安装的 OpenCode Desktop 可以使用随应用附带的 CLI。自定义安装时可传 `--opencode-cli <原生可执行文件>`。[OpenCode 数据库路径说明](https://opencode.ai/docs/cli#paths)
 
 ```powershell
 python mindcore.py transfer --from claude-code --session $claudeId --to opencode-desktop --model $model --backup-dir .mindcore\backups
 ```
 
-Antigravity CLI 默认使用 `~/.gemini/antigravity-cli`。本机路径含 `1.1.22`，但 `agy --version` 返回 `1.5.10`，帮助中列出 `--conversation`，未列出 `--app-data-dir`。使用自定义目录时请显式向 MindCore 提供 `--source-home` 或 `--target-home`，再核对实际客户端使用的目录。Grok Build 默认使用 `~/.grok`，也接受 `GROK_HOME`。Grok 的原生压缩摘要可能存于会话目录下的 `compaction_checkpoints`。提供原目录中的 `updates.jsonl` 可以一起读取和备份这些检查点。[Antigravity CLI 恢复会话](https://antigravity.google/docs/cli/commands/resume) · [Grok Build 会话文档](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/17-sessions.md)
+Antigravity CLI 默认使用 `~/.gemini/antigravity-cli`。本机目录名含 `1.1.22`，实际 `agy --version` 返回 `1.5.10`。迁移时用 `--source-home` 或 `--target-home` 指定会话目录。`agy acp --help` 支持用 `--gemini-dir` 指向父目录，再用 `--app-data-dir` 指定子目录名。MindCore 启动 ACP 时会把显式指定的目录转换成这两个参数。
+
+要用 CLI 接着聊一条迁入独立桌面库的会话，请先关闭使用该库的桌面实例。将下面的目录换成迁移时的 `--target-home`，把 `$sessionId` 设为回执中的 `sessionId`，`$project` 设为迁入时的项目目录。示例提交一次后台续聊，使用原厂模型。MindCore 会读取 `AGY_HOME` 并为 ACP 指定会话库，直接运行原厂 `agy` 不会据此切换目录。
+
+```powershell
+$previousHome = $env:AGY_HOME
+try {
+    $env:AGY_HOME = 'C:\AgentProfiles\antigravity'
+    python mindcore.py call --mode resume --to agy --session $sessionId --cwd $project --text '接着上一轮总结当前进度'
+} finally {
+    $env:AGY_HOME = $previousHome
+}
+```
+
+后续用 `--resume-job-id $jobId` 代替 `--session $sessionId` 时，MindCore 沿用该任务选定的会话库，此时可恢复原来的 `AGY_HOME`。工作目录和调用方须与原任务一致。若当前配置文件明确指定了另一个库，续聊会停止。旧任务仅记录了原厂目录参数时，需要保持这些参数一致。
+
+Grok Build 默认使用 `~/.grok`，也接受 `GROK_HOME`。Grok 的原生压缩摘要可能存于会话目录下的 `compaction_checkpoints`。提供原目录中的 `updates.jsonl` 可以一起读取和备份这些检查点。[Antigravity CLI 恢复会话](https://antigravity.google/docs/cli/commands/resume) · [Grok Build 会话文档](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/17-sessions.md)
 
 Gemini CLI 的源目录和目标目录默认为 `~/.gemini`。设置 `GEMINI_CLI_HOME` 时，使用该目录下的 `.gemini`。从独立日志或缺少项目索引的旧目录读取时，传入 `--project` 指定工作区。压缩摘要和空压缩点保存为 Gemini 历史记录，以便重开后仍可读且可进入模型上下文。旧版完整 JSON 可迁出。需要回迁时，先用新版 Gemini CLI 打开旧会话，生成 JSONL 后再启动迁移。[Gemini CLI 会话管理](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/session-management.md)
 

@@ -88,6 +88,15 @@ class OpenCodeSession:
             raise ValueError(f"OpenCode {args[0]} {args[1]} 失败，退出码 {result.returncode}")
         return result.stdout
 
+    @staticmethod
+    def selection(model: str) -> tuple[str, str]:
+        if not isinstance(model, str) or "/" not in model:
+            raise ValueError("OpenCode 目标需要 --model provider/model")
+        provider_id, model_id = model.split("/", 1)
+        if not provider_id.strip() or not model_id.strip():
+            raise ValueError("OpenCode 目标需要 --model provider/model")
+        return provider_id, model_id
+
     @classmethod
     def import_rows(cls, data_home: Path | None, project: Path, rows: list, identity: str,
                     title: str, model: str, run: Path, executable=None, database=None) -> tuple[str, Path]:
@@ -97,11 +106,7 @@ class OpenCodeSession:
             raise ValueError(f"项目目录不存在：{project}")
         if not rows:
             raise ValueError("会话没有可导入记录")
-        if not isinstance(model, str) or "/" not in model:
-            raise ValueError("model 必须使用 provider/model 格式")
-        provider_id, model_id = model.split("/", 1)
-        if not provider_id or not model_id:
-            raise ValueError("model 必须使用 provider/model 格式")
+        provider_id, model_id = cls.selection(model)
 
         env = cls._environment(data_home, database)
         session_id = cls._id("ses", identity)

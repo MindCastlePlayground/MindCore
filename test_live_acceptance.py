@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from live_acceptance import (option_error, validate_long_compaction,
+from live_acceptance import (option_error, transfer_target, validate_long_compaction,
                              validate_long_return)
 
 
@@ -47,6 +47,20 @@ def test_grok_app_model_override_is_rejected_early():
 def test_other_agents_keep_existing_option_semantics():
     assert option_error(options(agent='grok', isolate=True, transfer=True,
                                 registered_target=True, model='model')) is None
+
+
+def test_desktop_store_requires_isolated_agy_and_explicit_summary_provider():
+    args = options('agy', transfer=True)
+    assert transfer_target(args) == 'agy'
+    args.agy_desktop_store = True
+    args.compact = 'after'
+    args.compact_provider = 'native'
+    assert '--compact-provider' in option_error(args)
+    args.compact_provider = 'opencode-go'
+    assert option_error(args) is None
+    assert transfer_target(args) == 'agy-desktop' and args.agent == 'agy'
+    args.registered_target = True
+    assert 'isolated' in option_error(args)
 
 
 @pytest.mark.parametrize(('mode', 'agent'), [('before', 'claude-code'), ('after', 'aider')])

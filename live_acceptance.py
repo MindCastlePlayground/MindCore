@@ -37,15 +37,19 @@ def cli(action, *args):
 
 
 def turn(args, project, home, text, session=None):
-    profile = Runner.profile(args.agent, Runner.DEFAULTS[args.agent])
+    settings = Runner.DEFAULTS[args.agent]
+    if args.agent == 'agy' and home is not None:
+        settings = {**settings, 'home': str(home), 'args': [
+            *settings['args'], '--disable-telemetry', '--include-default-customizations=false']}
+    profile = Runner.profile(args.agent, settings)
     kind = SessionFlow.FORMATS[args.agent]
-    if home is not None and kind not in ('zcode', 'workbuddy'):
+    if home is not None and kind not in ('zcode', 'workbuddy', 'agy'):
         if kind == 'opencode':
             env = {k: v for k, v in OpenCodeSession._environment(home).items()
                    if k.startswith('XDG_') or k in {'OPENCODE_CONFIG_DIR', 'OPENCODE_DB', 'OPENCODE_DATA_DIR'}}
         else:
             var = {'claude': 'CLAUDE_CONFIG_DIR', 'codex': 'CODEX_HOME', 'dsh': 'DSH_HOME',
-                   'kimi': 'KIMI_CODE_HOME', 'agy': 'AGY_HOME', 'grok': 'GROK_HOME', 'gemini': 'GEMINI_CLI_HOME',
+                   'kimi': 'KIMI_CODE_HOME', 'grok': 'GROK_HOME', 'gemini': 'GEMINI_CLI_HOME',
                    'aider': 'MINDCORE_AIDER_HOME'}
             env = {var[kind]: str(home if kind != 'gemini' else home.parent)}
         profile['env'] = {**profile.get('env', {}), **env}
@@ -108,13 +112,17 @@ def consume_queue(args, folder, project, home, remember, marker):
     emit(step='consumed', sameId=True, recalled=True, idempotent=True)
 
 
+def transfer_target(args):
+    return 'agy-desktop' if getattr(args, 'agy_desktop_store', False) else args.agent
+
+
 def validate_long_compaction(compaction, args):
     if not compaction:
         raise ValueError('long compact transfer has no compaction receipt')
     calls = compaction.get('calls', [])
     if sum(call.get('level') == 0 for call in calls) < 2 or not any(call.get('level', 0) > 0 for call in calls):
         raise ValueError('long compact transfer did not chunk and merge summaries')
-    expected_agent = 'claude-code' if args.compact == 'before' else args.agent
+    expected_agent = 'claude-code' if args.compact == 'before' else transfer_target(args)
     if (compaction.get('agent') != expected_agent
             or compaction.get('provider') != args.compact_provider
             or compaction.get('model') != args.compact_model):
@@ -192,10 +200,12 @@ def test(args, folder):
     if home:
         extra.extend(['--target-home', home])
     cli('transfer', '--from', 'claude-code', '--session', source, '--source-home', folder / 'origin',
-        '--to', args.agent, '--project', project, '--backup-dir', folder, *extra)
+        '--to', transfer_target(args), '--project', project, '--backup-dir', folder, *extra)
     migration = next(folder.glob('transfer-*'))
     receipt = json.loads((migration / 'target.json').read_bytes())
     session = receipt.get('threadId') or receipt['sessionId']
+    if receipt['provider'] != transfer_target(args):
+        raise ValueError('wrong migration destination')
     compaction = receipt.get('compaction')
     if args.long and args.compact != 'none':
         validate_long_compaction(compaction, args)
@@ -209,6 +219,11 @@ def test(args, folder):
     _, answer = turn(args, project, home, recall, session)
     if answer != marker:
         raise ValueError('imported session did not recall marker')
+    if getattr(args, 'agy_desktop_store', False):
+        continued = PortableMigration.target_history(receipt, receipt['returnPoint'], args.timeout)
+        if [(r['role'], r['text']) for r in continued[-2:]] != [('user', recall), ('assistant', marker)]:
+            raise ValueError('agy did not append the new turn in the selected desktop store')
+        emit(step='storage', target='agy-desktop', runtime='agy acp', stored=True)
     emit(step='resume', sameId=True, recalled=True)
     cli('return', '--migration', migration, '--backup-dir', folder)
     after = path.read_bytes()
@@ -225,7 +240,14 @@ def test(args, folder):
 
 
 def option_error(args):
-    """Reject Grok App modes that cannot use live_acceptance's generic isolation."""
+    """Reject incompatible client, storage and isolation options."""
+    if getattr(args, 'agy_desktop_store', False):
+        if args.agent != 'agy' or not args.transfer or args.registered_target:
+            return '--agy-desktop-store requires agy --transfer with an isolated destination'
+        if args.compact == 'after' and args.compact_provider != 'opencode-go':
+            return 'agy-desktop requires explicit --compact-provider opencode-go for --compact after'
+        if (args.model or '').startswith(Runner.GO_PREFIX):
+            return 'agy ACP requires a native continuation model'
     if args.agent != 'grok-app':
         return None
     if args.isolate:
@@ -250,6 +272,8 @@ def main():
     parser.add_argument('--timeout', type=int, default=90)
     parser.add_argument('--isolate', action='store_true')
     parser.add_argument('--transfer', action='store_true', help='import an isolated synthetic Claude session first')
+    parser.add_argument('--agy-desktop-store', action='store_true',
+                        help='import into an isolated Antigravity Desktop store and resume via agy ACP')
     parser.add_argument('--registered-target', action='store_true',
                         help='create a new synthetic session in the selected runtime’s registered home')
     parser.add_argument('--compact', choices=['before', 'after', 'none'], default='none')

@@ -4,7 +4,7 @@
 
 ## 2026-12-13 本机验收 · MindCore 0.2.0
 
-**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合含同端复制。324 个方向支持正文和压缩段，再有 76 个涉及 Grok Build IDE 或 Agents Window 的往返方向按完整问答验证。满足回迁条件时，360 个直接追加，40 个进入 OpenCode 原会话队列。另有 40 个方向可单向迁出。合计 440 个方向已用合成历史验证存储读写。另有 22 个方向只生成手动交接文件，剩余 114 个方向缺少已验证的来源读取或目标写入能力。440 个方向提供迁前和接收后压缩选项，未逐方向调用模型。用 `python mindcore.py matrix --local --json` 查具体方向和条件。以下分别记录存储、模型答复、桌面显示和委派。
+**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合含同端复制。324 个方向支持正文和压缩段，再有 76 个涉及 Grok Build IDE 或 Agents Window 的往返方向按完整问答验证。满足回迁条件时，360 个直接追加，40 个进入 OpenCode 原会话队列。另有 40 个方向可单向迁出。合计 440 个方向已用合成历史验证存储读写。另有 22 个方向只生成手动交接文件，剩余 114 个方向缺少已验证的来源读取或目标写入能力。两种压缩时机共 [880/880 个存储组合通过](#compact-matrix)。按处理端分组实测 84 次 Go 请求。用 `python mindcore.py matrix --local --json` 查具体方向和条件。以下分别记录存储、模型答复、桌面显示和委派。
 
 | 范围 | 已通过 | 边界 |
 | --- | --- | --- |
@@ -24,6 +24,22 @@
 **委派并发。** 6 个线程同时向同一任务库申请不同目录，默认只接受 4 个任务，释放名额后允许再派。用 `MINDCORE_MAX_JOBS=6` 单独测试，5 个目录已占用时，同一目录、父目录和子目录仍拒绝新建，第 6 个独立目录可以执行。测试只核对任务库的登记与领取，不启动模型。
 
 **复测口径。** 逐个方向取最后一次执行结果。加入 Void 读写前，正向首轮 224/225，Antigravity Desktop → OpenCode 在并发导出时报错，单独复测通过。原会话回迁首轮 81/100，修复 Aider 历史解析后，分别以 Aider 作来源和目标复测，各通过 10/10，交集为 Aider 自身。原始报告在本机 `.mindcore/transfer-matrix/`，正向对应 `run-20261212T194634848243Z` 和 `run-20261212T195321516601Z`，回迁对应 `roundtrip-20261212T194801945131Z`、`roundtrip-20261212T195813543470Z` 和 `roundtrip-20261212T200412040170Z`。
+
+<a id="compact-matrix"></a>
+
+### 迁前和接收后压缩 · 440 个方向各测两次
+
+**880 个组合均通过。** 22 个来源分别交给 20 个目标，每次使用隔离库或合成导出。输入估值 3,191，接收端总窗口按 6,144 规划，预留 4,096 后可用 2,048。每个组合都核对摘要中的随机口令、保留的最后一轮原文、处理端、摘要计费渠道、正式写入前的预算和迁后暂存。问题只提供新随机值，模型需要从迁入内容中找回旧口令。
+
+| 压缩时机 | 通过 | 回原会话追加 | OpenCode 原 ID 入队 | 只读来源不变 | 实际 Go 请求 | Go 报告的 token |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 迁前，按 22 个来源分组 | 440 | 360 | 40 | 40 | 44 | 29,797 |
+| 接收后，按 20 个目标分组 | 440 | 360 | 40 | 40 | 40 | 27,764 |
+| 合计 | 880 | 720 | 80 | 80 | 84 | 57,561 |
+
+每组由 OpenCode Go `kimi-k3` 实际生成一次摘要、回答一次。测试程序只在组内复用完全相同的请求，逐次核对提示词、模型、输出上限和请求会话标识。迁前复用 418 对，接收后复用 420 对。每个组合独立导入、重读、按目标格式写入续答并再次读回。800 个允许回迁的组合各执行两次回迁，第二次核对原记录或队列项未变。80 个只读组合核对完整导出文件未变。此项验证存储、压缩及模型材料，原生订阅、真实窗口、应用是否已消费队列另行验收。
+
+复测命令为 `python -B -u test_compact_matrix.py --run-go --workers 8`，只验存储时改用 `--offline`，按需加 `--source`、`--target` 或 `--mode before`。本机统计保存在 `.mindcore/compact-live-20261213.log`。TRAE 手动文件和 114 个缺少读取或写入路径的方向不参与计费。OpenCode 两个入口现在会在调用摘要模型前检查续聊模型的 `provider/model` 格式，避免已经生成摘要才发现不能导入。
 
 <a id="grok-ide"></a>
 
@@ -145,7 +161,8 @@ WorkBuddy 以 ID 和文件作为来源合成验证，分别迁往 18 个目标�
 | Codex、Kimi Code 2.3.1、Aider 0.86.2 | 分别使用 Go `gpt-6-luna`、`kimi-k3`、`kimi-k3` 通过迁入、续聊和回迁。Kimi 原生请求被拒。Aider 通过原历史文件恢复 | Go 额度单列。Aider 不提供原生会话 ID |
 | Codex Desktop 26.1209.2770.0 | DSH → Codex 的完整历史、仅摘要和超长输入均通过[宿主续聊、回原 ID 和回新分支](#codex-host)。前两组另验已加载线程的原位投递、收件和确认 | 旧 Bridge 管道报 `Codex pipe I/O failed`。未验证日常窗口重启 |
 | Kimi Desktop 1.4.3、DSH Desktop 0.2.3-alpha.2、OpenCode Desktop 2.4.2 | 三条迁入路径均通过[原生窗口续聊、重启与回迁](#desktop-replay)。每条各验完整历史和仅摘要 | 仅对应已测方向和独立配置。桌面使用 Go，CLI 原生计费结果另列 |
-| Claude Code 2.1.284、Claude Desktop Code 6.28899.6.0、Antigravity Desktop 2.40.0 | 三者的迁入材料均通过 Go 单独核验。Claude CLI 另以 `--model claude-opus-5-5 --effort medium` 接本地测试回环，恢复同一 ID，[完整历史和仅摘要](#claude-return)均用合成上下文答对口令，并回到 DSH 原 ID | 原生 Claude 模型请求返回 400。回环仅作测试，参见 [Claude 网关的协议限制](https://code.claude.com/docs/en/llm-gateway-protocol)。材料验证不证明桌面接入、原生推理或生产网关可用 |
+| Antigravity Desktop 2.40.0 格式库 | [原厂 agy ACP 1.5.10](#agy-acp) 在独立桌面库按 ID 续答和回迁。另验同 ID 不同目录的隔离 | 未验证桌面窗口显示、原位投递和重启 |
+| Claude Code 2.1.284、Claude Desktop Code 6.28899.6.0 | 两者的迁入材料均通过 Go 单独核验。Claude CLI 另以 `--model claude-opus-5-5 --effort medium` 接本地测试回环，恢复同一 ID，[完整历史和仅摘要](#claude-return)均用合成上下文答对口令，并回到 DSH 原 ID | 原生 Claude 模型请求返回 400。回环仅作测试，参见 [Claude 网关的协议限制](https://code.claude.com/docs/en/llm-gateway-protocol)。材料验证不证明桌面接入、原生推理或生产网关可用 |
 | Void 1.99.30044 | 合成 DSH → Void 在普通历史和只保留摘要两种模式下均通过。OpenAI 兼容测试服务核对完整的历史和问题，只把已核实的合成文字交给 Go `kimi-k3`。重启后答案仍在，返回 DSH 原 ID 仅追加一问一答，重复回迁原文件不变 | Void 使用独立配置。只有摘要时，历史标题在首次提问前显示 `""`。使用默认自定义模型设置曾出现截断，复测条件见下方 |
 | ZCode Desktop 3.14.5 自带运行时 0.16.9 | 合成 DSH → ZCode → DSH 完整历史、接收端仅摘要两种模式均按原生 ID 续聊并返回一问一答。回环只把核对过的合成文字交给 Go `kimi-k3`。后台新建、按任务 ID 续接原会话、收件与确认也通过 | 日常库只读，测试使用隔离配置。桌面启动日志两次提示最低版本 3.15.1，主窗口未能打开，侧栏显示、重启与原位投递均未通过验收 |
 | ZCode Desktop 4.2.0 自带运行时 0.18.4 | DSH → ZCode → 原 DSH 的完整历史和仅摘要均通过[侧栏定位、窗口续聊、重启与增量回迁](#zcode-window)。另验后台委派两轮在同一 ID 下显示 | 使用临时副本、独立配置和已登记项目，模型由 OpenCode Go 提供。没有向已打开的 ZCode 对话原位投递 |
@@ -206,6 +223,19 @@ Aider 通过 Go 续聊，首次提问未给答案，答对项目名和工单号�
 **OpenCode 2.4.2 的两批回迁。** 在同一隔离库调用两次 `synthetic`，均设置 `resume: false`，重开服务后两条消息仍按序排队。原生 [OpenCode 接口](https://opencode.ai/docs/build/api) 的消息列表当时还没有它们。`test_opencode_incremental.py` 另核对待处理批次、重复及冲突。真实消费时，运行时会在合成记录前加入 `model-switched`。首次复验已答对，但该事件使重试误报冲突。修复后用原会话复验，队列为空、历史未重复。全新隔离目录 `.mindcore/live/opencode-desktop-xym4u1_k/` 中，两批分别携带随机值，随包运行时经 Go `kimi-k3` 在原 ID 上一次答对两项。核对导出顺序、重复回迁和空队列均通过。此项验证随包运行时，未检查已打开窗口的实时显示。
 
 **桌面接手的条件。** [Claude 官方说明](https://code.claude.com/docs/en/desktop)中的 `claude --desktop --resume <ID>` 需要 CLI 2.1.285 或更高。本机 PATH 中的 2.1.284 未提供这个参数。桌面本地会话另有 `/resume` 入口，需核对账号、配置目录和桌面实际运行时。[Antigravity 官方导入](https://antigravity.google/docs/cli/commands/resume/)在 CLI 的 `/resume` 中通过 Other 选择桌面会话并复制内容。本机 App 2.40.0、CLI 1.5.10 使用独立目录。隔离合成库可分别写入并解析，未验证这两种桌面的列表显示与续聊。
+
+<a id="agy-acp"></a>
+
+### Antigravity · 用原厂 ACP 接手独立桌面库
+
+**原厂 CLI 能读取桌面格式库，在同一 ID 上继续并把增量带回原会话。** 明确选择 `agy` 驱动，目标存储为 `agy-desktop`。桌面程序未参与本次续答。
+
+- **选对库。** 本机 `agy acp --help` 提供 `--gemini-dir` 和 `--app-data-dir`。后者只接受相对路径。将绝对父目录与末级目录名分别传入这两个参数。只设置 `AGY_HOME` 时，原厂进程仍可能读取默认库。在两份隔离库放入相同 ID 和不同随机值，CLI 与桌面格式各测一次。原厂 `session/load` 均只读到所选库的值。打开 `MINDCORE_TEST_AGY=1` 运行 `test_agy_acp_profile.py` 可复测，两例都不发出模型请求。
+- **摘要加最后一轮。** DSH 迁到独立桌面库，原文估值 3,191，目标可用 2,048，实际导入估值 577。ACP 加载事件只回放最后一轮问答，未展示摘要。原厂模型仍答出只在摘要里的口令。目标从 3 条变成 5 条，DSH 从 4 条变成 6 条，重试后文件不变。生成摘要消耗 Go 982 个 token。首次检查误把“事件中没有摘要”判为失败，在提问前停止，另消耗 961 个 Go token。
+- **超窗后仅凭摘要续聊。** Claude Code 合成历史估值 38,284，目标可用 12,288。先暂存，再分 4 块并合并 1 次，最大单次输入 10,708 字节，低于预算 10,752。最终只写入估值 694 的一条摘要。Go 报告 9,334 个 token。原厂模型答对随机口令，回原 Claude 会话只追加一轮。另用 `mindcore.py call --mode resume --to agy` 指向该独立库，后台在同一 ID 再次答对，第二批回迁只追加新一轮。
+- **按任务 ID 跨进程续聊。** 将 `AGY_HOME` 改为另一个目录，用 `--resume-job-id` 续接上一次后台任务，原厂模型仍在原库的同一 ID 答对口令。原库从 5 条变成 7 条，另一个目录未被创建。第三批回迁只追加一问一答。三批回迁分别重试后，原文件字节均保持不变。另以离线测试核对清空环境变量、配置文件指定冲突目录、旧任务保留原生目录参数的行为。
+
+复测超长输入用 `python -B live_acceptance.py agy --transfer --agy-desktop-store --long --compact after --compact-provider opencode-go --compact-model kimi-k3 --timeout 120`。本机记录在 `.mindcore/live/agy-v3gga78f`。本节与[压缩矩阵](#compact-matrix)合计发出 91 次 Go 请求，含首次检查中止前的摘要，共报告 68,838 个 token。本节的四次原厂续答单独计费，原厂 token 数未取得。
 
 <a id="codex-host"></a>
 

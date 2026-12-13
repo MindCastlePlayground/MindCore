@@ -630,6 +630,9 @@ class PortableMigration:
         if args.target in ('void', 'workbuddy', 'grok-app'):
             cls.session_home(args.target, args.target_home)
         opencode_modes = ('opencode', 'opencode-desktop')
+        if args.target in opencode_modes:
+            # Reject an unusable continuation model before paying for a summary.
+            OpenCodeSession.selection(args.model)
         if args.target in opencode_modes or (args.provider in opencode_modes and not args.source_file):
             desktop = 'opencode-desktop' in (args.provider, args.target)
             args.opencode_cli = Path(OpenCodeSession.executable(args.opencode_cli, desktop))
@@ -678,8 +681,6 @@ class PortableMigration:
             if rows != earlier_rows:
                 # Earlier imports keep their original history when the projection changes.
                 identity_parts.append(cls.history_digest(rows))
-        if args.target in opencode_modes and not args.model:
-            raise ValueError('OpenCode 目标需要 --model provider/model')
         if args.target == 'zcode' and getattr(args, 'compact', 'none') != 'none':
             # Check the native schema before starting a billable summary.
             ZCodeHistory.prepare(args.target_home, args.model)
