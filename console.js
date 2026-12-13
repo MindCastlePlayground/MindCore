@@ -219,17 +219,18 @@ function render() {
   $('totals').innerHTML=['cli','desktop'].map(k=>'<div><div class="metric">'+names.filter(n=>state.clients[n].kind===k).length+'</div><small>'+(k==='cli'?'命令行':'桌面入口')+'</small></div>').join('')
   $('recordCount').textContent=state.records.length+' 次'
   $('history').innerHTML=state.records.map((r,i)=>{
-    const label=r.contextFile?'交接材料':r.chatFile?'手动导入':modes[r.mode]
+    const label=r.destination?(r.destination==='new'?'已回新会话':'已回原会话'):r.contextFile?'交接材料':r.chatFile?'手动导入':modes[r.mode]
     const details=r.contextFile?'<p class="note">首问 · '+esc(r.openingPrompt)+'</p>':''
-    const action=r.canReturn?'<button class="subtle" data-return="'+i+'">回迁</button>':
+    const resume=r.via.length?'<button class="primary" data-resume="'+i+'">续聊</button>':''
+    const action=r.destination?'':r.canReturn?'<button class="subtle" data-return="'+i+'">回迁</button>':
       r.needsTakeout?chip('待指定 Takeout'):chip('只读迁出')
-    return '<div class="record"><div class="row"><strong>'+esc(r.source)+' → '+esc(r.target)+'</strong>'+chip(label)+'</div>'+
+    return '<div class="record"><div class="row"><strong>'+esc(r.destination?r.target:r.source+' → '+r.target)+'</strong>'+chip(label)+'</div>'+
       '<p class="note mono">'+esc(r.contextFile||r.chatFile||r.id)+'</p>'+details+summaryInfo(r.summary)+
       (r.needsTakeout?'<p class="note">回迁时请用 --gemini-takeout 指定 MyActivity.json 并重启中控台。</p>':'')+
-      '<div class="row"><small>'+time(r.when)+'</small>'+action+'</div></div>'
+      '<div class="row"><small>'+time(r.when)+'</small><div class="actions">'+action+resume+'</div></div></div>'
   }).join('')||empty('还没有流转记录。迁移后可在这里查看会话 ID 和回迁。')
   const events=state.ops.map(r=>[r.created,r.kind==='transfer'?'迁出':'回迁',r.source,r.target,r.outcome,r.receipt||r.project])
-  for(const j of state.jobs)events.push([j.created,j.wake?'回调':'委派',j.caller,j.agent,statuses[j.status],j.job_id])
+  for(const j of state.jobs)events.push([j.created,j.wake?'回调':j.caller?.startsWith('console-')?'续聊':'委派',j.caller,j.agent,statuses[j.status],j.job_id])
   $('events').innerHTML=events.length?tbl(['发起时间','操作','来源','接收方','状态','记录'],events.sort((a,b)=>b[0]-a[0]).map(r=>[time(r[0]),...r.slice(1)])):empty('还没有委派或中控台操作记录')
   renderJobs();renderQuota();renderMatrix();preview()
 }
@@ -268,6 +269,7 @@ $('fromAgent').onchange=renderMatrix
 $('filter').oninput=renderJobs
 $('swap').onclick=()=>{const a=tf.source.value;tf.source.value=tf.target.value;tf.target.value=a;tf.session.value='';notify('');preview()}
 $('history').onclick=e=>{
+  if(e.target.dataset.resume!==undefined)return openChat(state.records[+e.target.dataset.resume])
   if(e.target.dataset.return===undefined)return
   const r=state.records[+e.target.dataset.return]
   $('return').reset();rf.namedItem('name').value=r.name
@@ -295,6 +297,70 @@ $('history').onclick=e=>{
   $('back').showModal()
 }
 $('dismiss').onclick=()=>$('back').close()
+const chat=$('chat'), cf=$('resume').elements
+let currentChat
+function openChat(r){
+  const ref={name:r.name,sha256:r.sha256}
+  currentChat=ref
+  $('resume').reset()
+  $('chatInfo').textContent=r.target+' · '+state.project
+  $('chatID').textContent=r.id
+  cf.agent.replaceChildren(...r.via.map(a=>new Option(a,a)))
+  cf.model.parentElement.hidden=r.target==='grok-app'
+  cf.model.value=r.model||''
+  cf.model.placeholder=r.goBound||r.target==='aider'?'opencode-go/模型 ID':'沿用会话设置'
+  cf.model.required=r.goBound||['aider','opencode','opencode-desktop','workbuddy','zcode'].includes(r.target)
+  cf.agent.disabled=cf.model.disabled=$('sendChat').disabled=true
+  cf.prompt.readOnly=false
+  $('chatStatus').textContent='正在读取上次任务…'
+  $('chatReply').hidden=true
+  $('chatReply').textContent=''
+  chat.showModal()
+  cf.prompt.focus()
+  readChat(ref)
+}
+async function readChat(ref){
+  if(currentChat!==ref)return
+  try{
+    const job=await api('result',ref)
+    if(currentChat!==ref)return
+    ref.job_id=job.job_id
+    const waiting=['running','queued','awaiting_permission'].includes(job.status)
+    if(job.job_id){
+      cf.agent.value=job.agent
+      cf.model.value=job.model||''
+    }
+    cf.agent.disabled=cf.model.disabled=waiting||job.status==='completed'
+    $('sendChat').disabled=waiting
+    const status=job.worker_stale?'后台长时间未响应':statuses[job.status]
+    $('chatStatus').textContent=job.job_id?(job.message||status)+' · '+job.job_id:'消息将发到上面的会话，关闭窗口后任务仍会继续。'
+    $('chatReply').hidden=!job.reply
+    $('chatReply').textContent=job.reply||''
+    if(waiting)setTimeout(()=>readChat(ref),2000)
+  }catch(e){if(currentChat===ref)$('chatStatus').textContent=e.message}
+}
+$('closeChat').onclick=()=>chat.close()
+chat.onclose=()=>{currentChat=null;refresh()}
+$('resume').onsubmit=async e=>{
+  e.preventDefault()
+  const ref=currentChat
+  if(!ref||$('sendChat').disabled)return
+  $('sendChat').disabled=cf.prompt.readOnly=true
+  const locked=cf.agent.disabled
+  cf.model.disabled=cf.agent.disabled=true
+  $('chatStatus').textContent='正在核对会话历史…'
+  try{
+    await api('resume',{...ref,agent:cf.agent.value,model:cf.model.value,prompt:cf.prompt.value})
+    if(currentChat!==ref)return
+    cf.prompt.value=''
+    await readChat(ref)
+  }catch(e){
+    if(currentChat!==ref)return
+    $('chatStatus').textContent=e.message
+    cf.model.disabled=cf.agent.disabled=locked
+    $('sendChat').disabled=false
+  }finally{if(currentChat===ref)cf.prompt.readOnly=false}
+}
 $('pools').onclick=e=>{
   if(e.target.dataset.edit===undefined)return
   const p=state.pools[+e.target.dataset.edit]

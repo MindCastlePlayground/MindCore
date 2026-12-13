@@ -19,6 +19,13 @@ textarea:focus-visible{outline:3px solid #ed982d;outline-offset:3px}
 #alert,.record .usage{overflow-wrap:anywhere}
 .usage{border-left:2px solid #7cbaac;padding-left:10px;margin:10px 0;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 .usage strong{color:var(--sea)}
+#chat{width:min(92vw,490px)}
+#chat .stack{grid-template-columns:minmax(0,1fr)}
+#chat textarea{display:block;width:100%;resize:vertical;margin-top:6px;padding:10px;border-radius:7px;border:1px solid #bccdce;color:inherit;font-family:inherit;font-weight:400;font-size:15px;line-height:1.5}
+#chat textarea:focus-visible{outline:3px solid #ed982d;outline-offset:3px}
+#chatReply{max-height:25vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+#chatStatus{overflow-wrap:anywhere}
+#chat .row>label{flex:1}
 </style></head>
 <body>
 <header><div><div class="brand"><svg viewBox="0 0 36 36" fill="none" stroke-width="3.4" stroke-linecap="round"><path d="M3 27V9l11 12 9-12v18" stroke="#89e6bd"/><path d="M13 27V9l10 12L33 9v18" stroke="#e0f7ed"/></svg>MindCore</div>
@@ -67,6 +74,14 @@ textarea:focus-visible{outline:3px solid #ed982d;outline-offset:3px}
 <p class="note">后台调用走对应运行时。原位投递须绑定在线会话，或由支持该操作的桌面应用直接发送。</p>
 <div class="table" id="routes"></div>
 </div></section>
+<dialog id="chat" aria-labelledby="chatTitle"><form class="stack" id="resume">
+<div><h2 id="chatTitle">后台续聊</h2><p class="note" id="chatInfo"></p><p class="note mono" id="chatID"></p></div>
+<div class="row"><label>执行端<select name="agent" required></select></label>
+<label>模型<input name="model" placeholder="沿用会话设置" autocomplete="off"></label></div>
+<div aria-live="polite"><p class="note" id="chatStatus"></p><div id="chatReply" class="route-info" tabindex="0" hidden></div></div>
+<label>下一条消息<textarea name="prompt" rows="3" required maxlength="6000" placeholder="接着上次的对话提问"></textarea></label>
+<div class="row"><button type="button" id="closeChat">关闭</button><button id="sendChat" class="primary" disabled>发送</button></div>
+</form></dialog>
 <dialog id="back"><form class="stack" id="return"><h2>回迁增量</h2><p class="note mono" id="backInfo"></p>
 <input name="name" type="hidden"><label>回迁位置<select name="destination"><option value="original">原会话</option><option value="new">新会话</option></select></label>
 <label hidden>续聊后另存的项目内文件<input name="chat-export" placeholder="例如 exports/continued.json" required disabled autocomplete="off"></label>

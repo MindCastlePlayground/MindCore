@@ -14,6 +14,86 @@ from session_flow import SessionFlow
 import test_cursor_history
 
 
+@pytest.mark.parametrize('destination', ['original', 'new'])
+def test_console_receipt_continuation_is_bound_and_private(tmp_path, destination):
+    from pathlib import Path
+    from dsh_session import DshSession
+    from mindcore_mcp import Server
+    from test_migration_resume import _cli, _transfer
+
+    project, _, migration, receipt = _transfer(tmp_path, 'dsh')
+    log = Path(receipt['path'])
+    delta = [SessionFlow.row('follow-up-user', 'user', 'Synthetic returned question'),
+             SessionFlow.row('follow-up-assistant', 'assistant', 'Synthetic returned answer')]
+    DshSession.return_rows(log, log.read_bytes(), receipt['sessionId'], delta, tmp_path / 'operations')
+    extra = []
+    if destination == 'new':
+        extra = ['--branch-home', tmp_path / 'branch-home', '--allow-projection']
+    assert _cli('return', '--migration', migration, '--backup-dir', tmp_path / 'operations',
+                '--destination', destination, *extra) == 0
+    returned, = (tmp_path / 'operations').glob('return-*')
+    returned_receipt = json.loads((returned / 'target.json').read_bytes())
+
+    jobs = Jobs(tmp_path / 'console-jobs.sqlite')
+    with patch('agent_matrix.inventory', return_value={'dsh': {}}):
+        view = Console(jobs, project, tmp_path / 'operations')
+        returned_view = Console(jobs, tmp_path / 'source-project', tmp_path / 'operations')
+    returned_records = {row['name']: row for row in returned_view.transfers()}
+    assert returned_records[returned.name]['id'] == returned_receipt['sessionId']
+    assert returned_records[returned.name]['canReturn'] is False
+    records = {row['name']: row for row in view.transfers()}
+    assert records[migration.name]['canReturn'] is True
+
+    data = {'name': migration.name, 'sha256': records[migration.name]['sha256'],
+            'agent': 'dsh', 'model': 'fixture/model-v1', 'prompt': 'Synthetic continuation one'}
+
+    def enqueue(store, spec):
+        job_id, created = store.create(spec)
+        assert created
+        return {'job_id': job_id, 'status': 'queued'}
+
+    with patch.object(Server, 'enqueue', side_effect=enqueue) as queued:
+        with pytest.raises(ValueError, match='记录不可用'):
+            view.post('resume', {**data, 'sha256': '0' * 64})
+        first = view.post('resume', data)
+    queued.assert_called_once()
+    first_id = first['job_id']
+    first_spec = jobs.spec(first_id)
+    assert first['status'] == 'queued'
+    assert first_spec['prompt'] == 'Synthetic continuation one'
+    assert first_spec['resume_session'] == receipt['sessionId']
+    assert first_spec['agent'] == 'dsh' and first_spec['model'] == 'fixture/model-v1'
+    assert first_spec['migration']['directory'] == str((tmp_path / 'operations' / migration.name).resolve())
+    assert first_spec['migration']['sha256'] == records[migration.name]['sha256']
+    assert first_spec['cwd'] == str(project.resolve())
+
+    jobs.session(first_id, receipt['sessionId'])
+    jobs.finish(first_id, 'completed', 'Synthetic private result', 'completed')
+    with pytest.raises(ValueError, match='记录不可用'):
+        returned_view.post('result', data)
+    result = view.post('result', {'name': migration.name, 'sha256': records[migration.name]['sha256']})
+    assert result == {'job_id': first_id, 'status': 'completed', 'agent': 'dsh',
+                      'model': 'fixture/model-v1', 'reply': 'Synthetic private result',
+                      'worker_stale': None}
+    state = json.dumps(view.state(), ensure_ascii=False)
+    assert 'Synthetic private result' not in state
+    assert 'Synthetic continuation one' not in state
+
+    with patch.object(Server, 'enqueue', side_effect=enqueue) as queued:
+        with pytest.raises(ValueError, match='沿用原执行端和模型'):
+            view.post('resume', {**data, 'job_id': first_id, 'model': 'fixture/model-v2'})
+        second = view.post('resume', {**data, 'job_id': first_id,
+                                      'prompt': 'Synthetic continuation two'})
+    queued.assert_called_once()
+    second_spec = jobs.spec(second['job_id'])
+    assert second_spec['prompt'] == 'Synthetic continuation two'
+    assert second_spec['resume_job_id'] == first_id
+    assert second_spec['migration'] == first_spec['migration']
+    assert second_spec['resume_session'] == receipt['sessionId']
+    with pytest.raises(ValueError, match='新任务'):
+        view.post('resume', data)
+
+
 def test_agy_desktop_summary_channel(tmp_path):
     with patch('agent_matrix.inventory', return_value={'dsh': {}, 'agy': {}, 'agy-desktop': {}}):
         view = Console(Jobs(tmp_path / 'jobs.db'), tmp_path, tmp_path / 'backup')

@@ -1,5 +1,6 @@
 """Local, same-origin UI for one project and an existing MindCore job store."""
 
+import hashlib
 import json
 import math
 import os
@@ -11,12 +12,14 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import chain
 from pathlib import Path
 
-from agent_matrix import TEXT_PAIR_TARGETS, matrix
+from agent_matrix import TEXT_PAIR_TARGETS, matrix, receipt_runners
 from compaction import summary_usage
 from context_handoff import OPENING, TARGETS as CONTEXT_TARGETS
-from mindcore_mcp import DEFAULT_STATE, Jobs
+from mindcore_mcp import DEFAULT_STATE, Jobs, Server
+from migration_resume import MigrationResume
 
 HERE = Path(__file__).resolve().parent
 
@@ -103,17 +106,29 @@ class Console:
             db.execute('CREATE TABLE IF NOT EXISTS operations(created REAL, project TEXT, kind TEXT, '
                        'source TEXT, target TEXT, outcome TEXT, receipt TEXT)')
 
-    def transfers(self):
+    def transfers(self, *, name=None):
         result = []
-        for p in self.backups.glob('transfer-*/target.json'):
+        if name is None:
+            paths = chain(self.backups.glob('transfer-*/target.json'), self.backups.glob('return-*/target.json'))
+        elif isinstance(name, str) and re.fullmatch(r'(transfer|return)-[A-Za-z0-9_.-]+', name):
+            paths = (self.backups / name / 'target.json',)
+        else:
+            return []
+        for p in paths:
             try:
                 if p.resolve() != p:
                     continue
-                data = json.loads(p.read_bytes())
-                point = data.get('returnPoint', {})
-                if Path(point.get('project') or data.get('projectMapping', {}).get('primary') or '/') != self.project:
+                raw = p.read_bytes()
+                data = json.loads(raw)
+                point = data.get('returnPoint') or {}
+                binding = point or data.get('resumePoint') or {}
+                if Path(binding.get('project') or data.get('projectMapping', {}).get('primary') or '/') != self.project:
                     continue
-                can_return = bool(point)
+                destination = data.get('destination')
+                returned = p.parent.name.startswith('return-')
+                if returned != (destination in ('original', 'new')):
+                    continue
+                can_return = bool(point) and not returned
                 if data.get('provider') in ('grok-ide', 'grok-agents'):
                     configured = self.offline[data['provider']]
                     try:
@@ -155,16 +170,78 @@ class Console:
                     needs_takeout = can_return and not self.gemini_takeout
                     can_return = can_return and not needs_takeout
                 stats = summary_stats(data.get('compaction'))
+                runners = receipt_runners(data['provider'])
+                if (manual or context or data.get('modelBindingFailed') or not binding.get('prefixSha256')
+                        or not binding.get('project')
+                        or Path(data.get('projectMapping', {}).get('primary') or '/') != self.project):
+                    runners = ()
+                if data['provider'] in self.offline and runners:
+                    home = self.offline[data['provider']]
+                    if not home or Path(binding.get('targetHome') or '/') != home:
+                        runners = ()
+                if returned and (not runners or point or data['provider'] != data.get('sourceProvider')):
+                    continue
                 result.append({'name': p.parent.name, 'when': p.stat().st_mtime,
+                               'sha256': hashlib.sha256(raw).hexdigest(), 'via': runners,
+                               'destination': destination if returned else None, 'model': data.get('requestedModel'),
+                               'goBound': binding.get('codexProvider') == 'mindcore_go',
                                'source': data.get('sourceProvider'), 'target': data['provider'],
                                'id': data.get('threadId') or data.get('sessionId'), 'canReturn': can_return,
                                'chatFile': str(p.parent / 'chat.json') if manual else None,
                                'contextFile': str(p.parent / 'context.txt') if context else None,
                                'openingPrompt': OPENING if context else None, 'needsTakeout': needs_takeout,
                                'mode': data['compaction']['mode'] if stats else 'none', 'summary': stats})
-            except (OSError, KeyError, ValueError, TypeError):
+            except (OSError, KeyError, ValueError, TypeError, AttributeError):
                 continue
         return sorted(result, key=lambda row: row['when'], reverse=True)
+
+    def continuation(self, data, *, send):
+        item = next((r for r in self.transfers(name=data.get('name', '')) if r['name'] == data.get('name')
+                     and r['sha256'] == data.get('sha256') and r['via']), None)
+        if not item:
+            raise ValueError('续聊记录不可用或已改变，请刷新后重新选择')
+        folder = self.backups / item['name']
+        reference = {'directory': str(folder), 'sha256': item['sha256']}
+        caller = 'console-' + hashlib.sha256(str(folder).encode()).hexdigest()[:20]
+        with self.store.connect() as db:
+            row = db.execute("""SELECT job_id FROM jobs WHERE caller=? AND cwd=?
+                AND json_extract(spec,'$.migration.directory')=?
+                AND json_extract(spec,'$.migration.sha256')=?
+                ORDER BY created DESC, rowid DESC LIMIT 1""",
+                (caller, str(self.project), str(folder), item['sha256'])).fetchone()
+        latest = row['job_id'] if row else None
+        previous = self.store.snapshot(latest) if latest else None
+        if not send:
+            if not previous:
+                return {}
+            if previous['status'] in Jobs.TERMINAL:
+                self.store.ack(caller, latest)
+            result = {k: previous.get(k) for k in ('job_id', 'status', 'agent', 'model', 'reply', 'worker_stale')}
+            if previous['status'] == 'failed':
+                result['message'] = '执行失败，请用任务号查询详情，重发前请核对原会话。'
+            return result
+        if data.get('job_id') != latest or previous and previous['status'] in Jobs.ACTIVE:
+            raise ValueError('此会话有新任务，请重新打开续聊查看进度')
+        prompt = data.get('prompt')
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError('请填写要发送的内容')
+        agent = data.get('agent')
+        if agent not in item['via']:
+            raise ValueError('请选择该会话可用的执行端')
+        args = {'caller': caller, 'agent': agent, 'cwd': str(self.project), 'mode': 'resume', 'prompt': prompt}
+        model = data.get('model') or None
+        binding = None
+        if previous and previous['status'] == 'completed':
+            if previous['agent'] != agent or previous['model'] != model:
+                raise ValueError('继续此任务时须沿用原执行端和模型')
+            args['resume_job_id'] = latest
+        else:
+            binding = MigrationResume(folder, agent, expected=reference)
+            args['resume_session'] = binding.session
+            if model is not None:
+                args['model'] = model
+        result = Server(self.store, None, [self.project]).invoke('dispatch', args, migration=binding)
+        return {'job_id': result['job_id'], 'status': result['status']}
 
     def state(self):
         from compaction import chat_summary_overhead
@@ -304,9 +381,16 @@ class Console:
     def post(self, op, data):
         if op == 'quota':
             return self.quota(data)
+        if op == 'result':
+            return self.continuation(data, send=False)
         if not self.lock.acquire(blocking=False):
             raise ValueError('本项目正在流转，请等本次操作结束')
         try:
+            if op == 'resume':
+                try:
+                    return self.continuation(data, send=True)
+                except RuntimeError as error:
+                    raise ValueError(str(error)) from error
             cmd, source, target = self.command(op, data)
             started, outcome, receipt = time.time(), '失败', ''
             try:

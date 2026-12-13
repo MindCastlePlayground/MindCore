@@ -1,13 +1,35 @@
 """Offline checks for continuous dispatch and durable paid-route deduplication."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import closing
 import sqlite3
 from threading import Barrier, Event
 from unittest.mock import patch
 
 from agent_matrix import continuation_model, matrix, render
-from receipt_matrix import checkpoint, routes, schedule, worker
+from receipt_matrix import checkpoint, initialize_worker, routes, run_pair, schedule, worker
+
+
+def _offline_process(root, pool, marker):
+    import receipt_matrix
+
+    def offline_case(case, origins, code, source, target):
+        assert case.parent == root and case.is_dir() and not any(case.iterdir())
+        assert origins is pool and code == marker and origins[source] == target
+        (case / 'isolated').touch()
+        for _ in range(2):
+            print('{"step": "recall"}')
+
+    receipt_matrix.run_case = offline_case
+    initialize_worker(root, pool, marker)
+
+
+def test_process_reuses_fixtures_but_isolates_each_route(tmp_path):
+    pairs = [('a', 'codex'), ('b', 'agy')]
+    with ProcessPoolExecutor(1, initializer=_offline_process, initargs=(tmp_path, dict(pairs), 'demo')) as pool:
+        results = list(pool.map(run_pair, pairs, timeout=30))
+    assert [(error, turns) for error, _, turns in results] == [('', 2), ('', 2)]
+    assert not list(tmp_path.glob('case-*'))
 
 
 def test_busy_temporary_file_retries_cleanup_without_replaying_the_model(tmp_path):

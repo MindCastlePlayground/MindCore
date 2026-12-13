@@ -79,6 +79,17 @@ def run_case(root, pool, marker, source, target):
         origin.check_return(migration, delta)
 
 
+def initialize_worker(root, pool, marker):
+    # Windows spawns a fresh interpreter. Send the read-only fixtures once per
+    # process, not through the work queue on every submission.
+    global _fixtures
+    _fixtures = root, pool, marker
+
+
+def run_pair(pair):
+    return worker(*_fixtures, pair)
+
+
 def worker(root, pool, marker, pair):
     start = time.monotonic()
     error = ''
@@ -205,7 +216,6 @@ def schedule(db, pending, executor, submit, workers, *, retry=False):
 
 
 def main():
-    from functools import partial
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run-billable', action='store_true')
     parser.add_argument('--workers', type=int, choices=range(1, 9), default=6)
@@ -242,8 +252,9 @@ def main():
             marker = 'MC' + secrets.token_hex(6).upper()
             print('Preparing isolated source stores once', flush=True)
             pool = seed_pool(root, marker)
-            with ProcessPoolExecutor(max_workers=args.workers) as executor:
-                schedule(db, pending, executor, partial(worker, root, pool, marker), args.workers,
+            with ProcessPoolExecutor(max_workers=min(args.workers, len(pending)),
+                                     initializer=initialize_worker, initargs=(root, pool, marker)) as executor:
+                schedule(db, pending, executor, run_pair, args.workers,
                          retry=args.retry_failed)
             current = checkpoint(db)
             return int(any(current.get(p) != 'passed' for p in selected))
