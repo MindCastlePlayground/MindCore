@@ -469,7 +469,17 @@ python mindcore.py return --migration $transferDir --backup-dir .mindcore\backup
 
 Antigravity 按原 ID 写回 `conversations/<ID>.db`。Grok 需使用新版 MindCore 生成的源快照，以同时核对 `updates.jsonl`、会话摘要、模型历史及压缩检查点。一般的 Claude Code 会话快照也会保留本地的同会话子任务和文件历史；`session_flow.py verify` 会校验关联文件的原字节。
 
-Codex 回迁按原有顺序写入用户、助手和 compact 摘要，保留原线程日志中的加密记录。原线程尚未继续写入时，可用同一份迁移记录再次回迁，只追加目标端新增的内容。使用原模型提供方和模型配置运行 `codex resume <原线程ID>`，Codex 会把可加载的原加密条目和回迁内容带入下一次请求。当前 Codex 界面不会为这些回迁内容生成独立历史气泡。
+Codex 回迁按原有顺序写入用户、助手和 compact 摘要，保留原线程日志中的加密记录。原线程尚未继续写入时，可用同一份迁移记录再次回迁，只追加目标端新增的内容。使用原模型提供方和模型配置运行 `codex resume <原线程ID>`，Codex 会把可加载的原加密条目和回迁内容带入下一次请求。默认仅写入模型历史。
+
+**让回迁的问答也出现在 Codex 轮次列表。** 关闭目标线程，保留迁出时的备份目录。若接手端新增的都是完整问答，可运行下列命令。选择原生分支时另加 `--destination new`。
+
+```powershell
+python -B mindcore.py return --migration "<迁移目录>" --backup-dir ".mindcore\returns" --codex-visible-turns
+```
+
+MindCore 先由 Codex 写入模型历史，再向带序号的本地分页日志追加对应的显示事件，重新加载并逐条核对，回执的 `verifiedTurnIds` 列出已核对的轮次。已做过普通回迁且原端还没继续发言时，用相同迁移目录加这个选项可补显示，模型不会重复收到正文。重复执行会沿用已有轮次。已在 Codex CLI 0.177.1 和桌面宿主按 ID 读取时验证，窗口侧栏和实时刷新待验。
+
+若增量包含压缩事件、开场白或未答完的问题，请使用普通回迁。原线程已分叉时，可用下文的公开历史副本保留两边。遇到轮次核对失败时，模型历史可能已写入。保留备份并关闭该线程，使用同一迁移目录重试。
 
 OpenCode 把回迁内容排进原会话的持久输入队列，保留正文角色和压缩摘要。用同一数据目录在 CLI 或 Desktop 打开原会话并发出下一条消息，OpenCode 会按顺序载入各批回迁内容。待处理的回迁输入进入上下文后才会出现在 OpenCode 导出里。回执 `delivery` 给出消息 ID 和核验时的状态。`queued` 表示已入队，`consumed` 表示原会话已载入。再次执行同一次回迁会核对队列和历史。回迁时请暂停原端发言。投递前会再次读取历史和队列，但其他客户端仍可能在最后一次检查与写入之间发言。可用 `--opencode-home` 指定原数据目录。
 

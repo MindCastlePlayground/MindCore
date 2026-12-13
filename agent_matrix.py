@@ -262,6 +262,7 @@ def matrix(source=None, target=None, *, local=False):
                     'return_mode': ('opencode:queue' if source_storage == 'opencode' else 'append') if recover else None,
                     'new_branch': ('native' if source_storage in ('codex', 'claude') else 'projection') if recover else None,
                     'codex_visible_copy': '--codex-visible-copy' if recover and source_storage == 'codex' else None,
+                    'codex_visible_turns': '--codex-visible-turns' if recover and source_storage == 'codex' else None,
                 }
             rows.append({
                 'source': src,
@@ -280,6 +281,13 @@ def matrix(source=None, target=None, *, local=False):
                 'return_mode': ('opencode:queue' if source_storage == 'opencode' else 'append') if returning else None,
                 'new_branch': ('native' if source_storage in ('codex', 'claude') else 'projection') if returning else None,
                 'codex_visible_copy': '--codex-visible-copy' if returning and source_storage == 'codex' else None,
+                'codex_visible_turns': '--codex-visible-turns' if returning and source_storage == 'codex' else None,
+                'host_turn_replay': {
+                    'date': '2026-12-13', 'scope': 'codex-app-tools', 'restart': False,
+                    'destination': 'original' if dst == 'agy' else 'new',
+                    'displayed_turns': 2 if dst == 'agy' else 1,
+                    'new_marker_recalled': True if dst == 'dsh' else None,
+                } if src == 'codex-desktop' and dst in ('agy', 'dsh') else None,
                 'host_copy_replay': {
                     'date': '2026-12-13', 'scope': 'codex-app-tools', 'restart': False,
                     'imported_turns': 2, 'return_model': 'gpt-6-luna', 'delta_in_turn_list': True,
@@ -377,7 +385,7 @@ def render(rows):
     rows = list(rows)
     lines = ['Agent 能力矩阵（静态代码能力。桌面复验按迁移方向记录。委派后可见仅验证目标端。版本均为历史实测）']
     if any(r.get('codex_visible_copy') or (r.get('manual_context') or {}).get('codex_visible_copy') for r in rows):
-        lines.append('回到 Codex 原线程或原生分支时，新增问答进入模型上下文。要逐条查看，可用 --destination new --codex-visible-copy 创建公开历史副本，私有状态留在原件。')
+        lines.append('回到 Codex 原线程或原生分支时，新增问答默认进入模型上下文。关闭线程后，加 --codex-visible-turns 可在分页日志中显示完整问答。用 --destination new --codex-visible-copy 可另建公开历史副本，私有状态留在原件。')
     if any(r.get('host_copy_replay') for r in rows):
         lines.append('Codex Desktop → DSH → 独立副本已在宿主读到两轮问答并续聊，未重启。')
     if any('grok-ide' in (r['source'], r['target']) and r['relation'] != 'unverified' for r in rows):

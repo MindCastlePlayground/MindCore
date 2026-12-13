@@ -1164,6 +1164,9 @@ class PortableMigration:
         provider = SessionFlow.FORMATS[source['provider']]
         if getattr(args, 'codex_visible_copy', False) and provider != 'codex':
             raise ValueError('--codex-visible-copy 只适用于从 Codex 迁出的会话')
+        visible = getattr(args, 'codex_visible_turns', False)
+        if visible and provider != 'codex':
+            raise ValueError('--codex-visible-turns 只适用于从 Codex 迁出的会话')
         if provider not in ('codex', 'claude', 'opencode', 'cursor', 'grok-agents') and provider not in cls.RETURN_ADAPTERS:
             raise ValueError('此来源尚未支持写回原会话，支持情况见 matrix')
         if source['invalid_lines']:
@@ -1175,6 +1178,11 @@ class PortableMigration:
         if not delta['records']:
             print('外部会话没有新增正文或压缩记录')
             return 0
+        if visible:
+            import codex_turns
+            if any(row['kind'] != 'message' for row in delta['records']):
+                raise ValueError('Codex 显示轮次仅支持完整问答，增量含压缩事件')
+            codex_turns.groups(cls.codex_messages(delta))
         if getattr(args, 'destination', 'original') == 'new':
             return cls.return_branch(args, source, provider, delta)
         if provider not in ('codex', 'opencode') and not args.original_file:
@@ -1399,11 +1407,16 @@ class PortableMigration:
             prefix.write_bytes(raw)
         original = prefix.read_bytes()
         pending = {**delta, 'records': delta['records'][included:]}
+        display = {}
+        if included and getattr(args, 'codex_visible_turns', False):
+            raise ValueError('分支已继承模型增量，无法单独核对显示轮次，保留原分支')
         if pending['records']:
             cls.return_to_codex(args, run, original, session, pending, hashlib.sha256(original).hexdigest())
+            if getattr(args, 'codex_visible_turns', False):
+                display['verifiedTurnIds'] = json.loads((run / 'target.json').read_bytes())['verifiedTurnIds']
         elif not path.read_bytes().startswith(original):
             raise ValueError('Codex 新分支与首次回迁时的记录不符')
-        return {'threadId': session, 'path': str(path), 'retention': 'native-fork (sealed fields unverified)'}
+        return {'threadId': session, 'path': str(path), **display, 'retention': 'native-fork (sealed fields unverified)'}
 
     @staticmethod
     def return_to_claude(path, run, original, session, rows, binding=None):
@@ -1458,6 +1471,10 @@ class PortableMigration:
     @classmethod
     def return_to_codex(cls, args, run, original, session, delta, original_digest, binding=None):
         expected = cls.codex_messages(delta)
+        visible = getattr(args, 'codex_visible_turns', False)
+        if visible:
+            import codex_turns
+            codex_turns.validate_source(original, session)
         items = [{'type': 'message', 'role': role, 'content': [{
             'type': 'output_text' if role == 'assistant' else 'input_text', 'text': text,
         }]} for role, text in expected]
@@ -1476,6 +1493,8 @@ class PortableMigration:
             before = path.read_bytes()
             if not before.startswith(original):
                 raise ValueError('本地原会话与迁出时的历史快照不匹配')
+            if visible:
+                codex_turns.validate_source(before, session)
             previous = cls.codex_return_suffix(before[len(original):], session, len(expected))
             if previous != expected and previous[:1] != legacy:
                 if previous != expected[:len(previous)]:
@@ -1492,10 +1511,56 @@ class PortableMigration:
         saved = cls.codex_return_suffix(after[len(original):], session, len(expected)) if after.startswith(original) else []
         if saved != expected and saved[:1] != legacy:
             raise ValueError('磁盘历史核对失败，详见迁回前的备份')
-        Archive.json(run / 'target.json', {**(binding or {}), 'threadId': session, 'modelContextRows': len(delta['records']),
+        display = {}
+        if visible:
+            ids = cls.codex_display(args, path, session, original, after, expected, run, server.options)
+            display['verifiedTurnIds'] = ids
+            print(f'Codex 原生分页已核对 {len(ids)} 轮回迁问答')
+        Archive.json(run / 'target.json', {**(binding or {}), **display, 'threadId': session, 'modelContextRows': len(delta['records']),
                                           'previousHistorySha256': original_digest})
         print(f'原 Codex 会话 {session} 本次追加 {appended} 项，累计回迁 {len(expected)} 项续聊上下文')
         return 0
+
+    @classmethod
+    def codex_display(cls, args, path, session, original, after, expected, run, options):
+        import codex_turns
+        def inspect(raw):
+            shown = []
+            rows = cls.codex_return_suffix(raw[len(original):], session, len(expected), shown)
+            if not raw.startswith(original) or rows != expected:
+                raise ValueError('Codex 增量之后已有其他活动或旧格式交接，未补写显示轮次')
+            return shown
+
+        shown = inspect(after)
+        count = sum(size for _, size in shown)
+        if count < len(expected):
+            if not (run / path.name).exists():
+                Archive.clone(path, run / path.name)
+            after = codex_turns.append(path, after, session, expected[count:])
+            shown = inspect(after)
+        ids = [turn for turn, _ in shown]
+        wanted = set(ids)
+        def visible_in_history():
+            with Codex(args.codex_home, args.timeout) as codex:
+                if Codex.rollout_path(args.codex_home, codex.read(session)['path']) != path:
+                    raise ValueError('Codex 会话路径发生变化')
+                turns, items, _, _ = codex.history(session, args.page_size)
+            return (path.read_bytes().startswith(after)
+                    and [t['id'] for t in turns if t['id'] in wanted] == ids
+                    and Archive.target_records([i for i in items if i['turnId'] in wanted]) == expected)
+
+        if count == len(expected) and visible_in_history():
+            return ids
+        # A fresh resume refreshes the native index. Do not edit the client's SQLite tables.
+        server = Codex(args.codex_home, args.timeout)
+        server.options = options
+        with server as codex:
+            if Codex.rollout_path(args.codex_home, codex.read(session)['path']) != path:
+                raise ValueError('Codex 会话路径发生变化')
+            codex.call('thread/resume', {'threadId': session, 'excludeTurns': True})
+        if not visible_in_history():
+            raise ValueError('模型记录已保存，但 Codex 分页未核对通过。保留备份，关闭该线程后重试')
+        return ids
 
     @staticmethod
     def codex_injection_context(event, payload):
@@ -1526,13 +1591,25 @@ class PortableMigration:
             item in ('agents_md.instructions', 'environments.environment_context') for item in kinds)
 
     @classmethod
-    def codex_return_suffix(cls, raw, session, limit=None):
+    def codex_return_suffix(cls, raw, session, limit=None, shown=None):
+        import codex_turns
         rows = []
-        for line in raw.split(b'\n'):
+        displayed = 0
+        lines = iter(raw.split(b'\n'))
+        for line in lines:
             if not line.strip():
                 continue
             event = json.loads(line)
             payload = event.get('payload', {})
+            if (event.get('type') == 'event_msg' and payload.get('type') == 'task_started'
+                    and str(payload.get('turn_id')).startswith(codex_turns.PREFIX)):
+                size = codex_turns.verify_group(event, lines, session, rows[displayed:])
+                displayed += size
+                if shown is not None:
+                    shown.append((payload['turn_id'], size))
+                    if displayed == limit:
+                        break
+                continue
             if (event.get('type'), payload.get('type'), payload.get('thread_id')) == (
                     'event_msg', 'thread_settings_applied', session):
                 continue
@@ -1551,7 +1628,7 @@ class PortableMigration:
                 rows.append(None)
                 break
             rows.append((role, block.get('text')))
-            if len(rows) == limit:
+            if len(rows) == limit and shown is None:
                 break
         return rows
 
@@ -1637,7 +1714,10 @@ class Cli:
         merge.add_argument('--project', type=Path, help='新分支的项目目录')
         merge.add_argument('--branch-model', help='OpenCode 或 ZCode 新分支的 provider/model（ZCode 推理级别 high）')
         merge.add_argument('--allow-projection', action='store_true', help='允许新分支只继承正文和压缩段')
-        merge.add_argument('--codex-visible-copy', action='store_true',
+        views = merge.add_mutually_exclusive_group()
+        views.add_argument('--codex-visible-turns', action='store_true',
+                           help='向已关闭的 Codex 原线程或原生分支补写完整问答的显示轮次，并核对原生分页')
+        views.add_argument('--codex-visible-copy', action='store_true',
                            help='与 --destination new 一起使用，将公开历史导入独立 Codex 会话，私有状态留在原件')
         return_source = merge.add_mutually_exclusive_group(required=True)
         return_source.add_argument('--migration', type=Path, help='transfer 输出的本次操作记录目录')

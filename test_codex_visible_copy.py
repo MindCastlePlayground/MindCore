@@ -111,6 +111,42 @@ def main():
                 continue
             raise AssertionError(f"accepted --codex-visible-copy for {label}")
 
+        def handback(name, *options):
+            invoke("return", "--migration", migration, "--codex-home", codex_home,
+                   "--backup-dir", root / name, *options)
+            receipt = one(root / name, "return")
+            data = json.loads(receipt.read_bytes())
+            check(MigrationResume(receipt.parent, "codex").session == data["threadId"], "resume binding")
+            return data
+
+        handback("model-only")
+        hidden = original_path.read_bytes()
+        display = "--codex-visible-turns"
+        repaired = handback("display", display)
+        visible = original_path.read_bytes()
+        check(visible.startswith(hidden) and visible != hidden, "old model-only suffix was not retained")
+        check(repaired["threadId"] == source_id and len(repaired["verifiedTurnIds"]) == 1, "original ID")
+        check(handback("repeat", display)["verifiedTurnIds"] == repaired["verifiedTurnIds"], "turn IDs")
+        check(original_path.read_bytes() == visible, "duplicate display wrote to the original")
+        extra += [SessionFlow.row("more-u", "user", "Another question?"),
+                  SessionFlow.row("more-a", "assistant", "Next answer.")]
+        again = root / "again"
+        again.mkdir()
+        DshSession.return_rows(dsh_path, dsh_before_copy, receiver["sessionId"], extra[2:], again)
+        second = handback("second", display)
+        final = original_path.read_bytes()
+        check(final.startswith(visible) and len(second["verifiedTurnIds"]) == 2, "incremental return")
+        expected = [(r["role"], r["text"]) for r in seed_rows + extra]
+        projection = SessionFlow.projection(final, "codex")
+        check([(r["role"], r["text"]) for r in projection["records"]] == expected, "duplicate model text")
+        branch = handback("branch", "--destination", "new", display)
+        check(branch["threadId"] != source_id and len(branch["verifiedTurnIds"]) == 2, "branch turns")
+        check(original_path.read_bytes() == final, "fork changed parent")
+        for sid in (source_id, branch["threadId"]):
+            with Codex(codex_home, 60) as codex:
+                turns, items, _, _ = codex.history(sid, 2)
+            check(len(turns) == 3 and Archive.target_records(items)[-4:] == expected[-4:], "turn order")
+        print("PASS: visible model-only repair, retry, second return and native fork")
         print(f"PASS: copied DSH history into independent Codex thread {first['threadId']}; "
               "retry ID, resume binding, history, and rejection checks matched")
 

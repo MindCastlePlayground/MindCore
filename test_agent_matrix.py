@@ -12,10 +12,15 @@ def test_explicit_codex_visible_copy():
             row, = matrix(source, target)
             assert row['new_branch'] == 'native'
             assert row['codex_visible_copy'] == '--codex-visible-copy'
+            assert row['codex_visible_turns'] == '--codex-visible-turns'
+            assert '--codex-visible-turns' in render([row])
             assert '--destination new --codex-visible-copy' in render([row])
         takeout, = matrix(source, 'gemini-app')
         assert not takeout['codex_visible_copy']
         assert takeout['manual_context']['codex_visible_copy'] == '--codex-visible-copy'
+        assert takeout['manual_context']['codex_visible_turns'] == '--codex-visible-turns'
+    assert {(r['source'], r['target'], r['host_turn_replay']['destination']) for r in matrix()
+            if r['host_turn_replay']} == {('codex-desktop', 'agy', 'original'), ('codex-desktop', 'dsh', 'new')}
     assert not matrix('claude-code', 'dsh')[0]['codex_visible_copy']
     assert not matrix('codex', 'grok-bot')[0]['codex_visible_copy']
     checked = [r for r in matrix() if r['host_copy_replay']]

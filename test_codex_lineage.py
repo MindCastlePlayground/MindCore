@@ -1,6 +1,7 @@
 import hashlib
 import json
 import codex_lineage
+import codex_turns
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -43,6 +44,38 @@ def make_thread(sid, label, start=0, parent=None, size=0):
               {'ordinal': start + 1, 'type': 'response_item', 'payload':
                {'type': 'message', 'role': 'user', 'content': label}}]
     return b''.join(json.dumps(event).encode() + b'\n' for event in events)
+
+
+def test_display_events_only_match_the_original_injected_messages(tmp_path):
+    session = str(uuid4())
+    original = make_thread(session, 'base')
+    path = tmp_path / 'test.jsonl'
+    rows = [('user', 'Question'), ('assistant', 'First'), ('assistant', 'Second')]
+    injected = b''.join(json.dumps({
+        'ordinal': i, 'type': 'response_item', 'payload': {
+            'type': 'message', 'role': role, 'content': [{
+                'type': 'input_text' if role == 'user' else 'output_text', 'text': text}]
+        }}).encode() + b'\n' for i, (role, text) in enumerate(rows, 2))
+    base = original + injected
+    path.write_bytes(base)
+    result = codex_turns.append(path, base, session, rows)
+    suffix = result[len(original):]
+    seen = []
+    assert PortableMigration.codex_return_suffix(suffix, session, len(rows), seen) == rows
+    assert len(seen) == 1 and seen[0][1] == 3
+    assert SessionFlow.projection(base, 'codex') == SessionFlow.projection(result, 'codex')
+    changed = injected + result[len(base):].replace(b'Second', b'Other')
+    for forged in (changed, suffix.rsplit(b'\n', 2)[0], suffix.replace(session.encode(), b'unrelated')):
+        with pytest.raises(ValueError, match='回迁轮次'):
+            PortableMigration.codex_return_suffix(forged, session)
+    with pytest.raises(ValueError, match='变化'):
+        codex_turns.append(path, base, session, rows)
+    assert path.read_bytes() == result
+    with pytest.raises(ValueError, match='分页日志'):
+        codex_turns.validate_source(original, str(uuid4()))
+    for incomplete in (rows[:1], rows[1:], rows + rows[:1]):
+        with pytest.raises(ValueError):
+            codex_turns.groups(incomplete)
 
 
 def test_parent_prefixes_and_offline_replay(tmp_path):

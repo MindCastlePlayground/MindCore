@@ -451,7 +451,18 @@ python -B live_acceptance.py agy --transfer --agy-desktop-store --compact after 
 
 先回原生分支，再回原 ID，各执行两次。首次分支写入后，旧校验未识别 `memories.instructions` 和 `plugins.recommendations`，报历史不一致。只对自动生成的开发者说明补充识别，保留用户输入和注入正文的冲突检查。复测复用已有分支，核对原线程历史前缀及重复回迁不变。两条线程均由宿主用 `gpt-6-luna` 续聊，问题不含项目名。两者都答出仅在 Aider 增量中出现的新名字，本轮用量分别为 35,390 和 35,458 个 token。重新解析原线程和分支，三组问答的角色和原文逐项匹配，分支按分叉时的父线程字节范围读取。
 
-**原线程和原生分支的显示范围。** `thread/inject_items` 写入了模型上下文。两条线程的 `read_thread` 轮次列表都没有单列 Aider 那一问一答。原 ID 和原生分支仍有这一显示限制。
+**普通回迁的显示范围。** `thread/inject_items` 写入了模型上下文。两条线程的 `read_thread` 轮次列表都没有单列 Aider 那一问一答。下面另验显式补写显示记录。
+
+<a id="codex-visible-turns"></a>
+
+**原线程和原生分支逐轮显示。** 2026-12-13，Codex CLI 0.177.1。关闭合成线程后，`return --codex-visible-turns` 在模型历史之外追加原生导入格式的轮次事件，再经 app-server 重载和分页核对。下表的桌面读取使用 Codex Desktop 宿主按 ID 查询，未检查窗口侧栏、实时刷新和重启。
+
+| 方向 | 回迁及重开 | 真实续聊 |
+| --- | --- | --- |
+| Codex Desktop → agy → 原 ID | 在[先前只列出 5 轮的线程](#native-opening)补回 2 轮，宿主列出 7 轮，模型正文仍为 14 条。补写前 202,504 字节不变。见 `.mindcore/opening-kn0eddln/turns/return-v0kzgm3m/` | 原生 `gpt-6-luna` 回答了开场校验码，复述连续回复时漏掉第一段、混入下一问的回答。宿主列出 8 轮，CLI 读回 16 条。校验码已在原历史出现，不能单凭此题认定模型能读到回迁增量 |
+| 上述原 ID → DSH → Codex 原生分支 | DSH 隔离库添加一组合成问答，随机标记只出现在新问题。分支列出 9 轮，重试 ID 和文件不变，原线程 264,014 字节全部继承且未改。见同目录下 `branch-turns-45z15vkd/` | 宿主用原生 `gpt-6-luna` 追问，不附答案，返回准确标记。宿主再读有 10 轮，CLI 合并父线程前缀后读回 20 条。验证了跨端新增内容进入分支模型上下文，未单独核实加密字段在服务端的复用 |
+
+`python -B test_codex_visible_copy.py` 在隔离库验证旧回迁补显示、重复回迁、再追加一轮、回执重开、原生分支与公开副本。每轮只向模型写一次正文。另执行 `python -B -m pytest -q test_codex_lineage.py test_agent_matrix.py test_snapshot_compat.py test_migration_resume.py`，46 项通过，覆盖旧快照、模型历史与显示不匹配、写入冲突及分支边界。未将这两次复验重复计入双轮矩阵。
 
 **Codex Desktop → DSH → 公开历史副本。** 2026-12-13 在本机 `.mindcore/cc-visible-p7dq8ed6/` 用合成历史运行 `return --destination new --codex-visible-copy`。宿主读到两轮独立问答，分别来自迁出快照和 DSH 增量。向副本提问时没有附上随机码，原生 `gpt-6-luna` 准确答出只在 DSH 增量中出现的值。宿主再次读取有三轮。换回执目录重试得到同一 ID，回执可重新打开，原 Codex 文件与迁出快照逐字节一致。仅核对宿主轮次及续聊，未检查侧栏、窗口渲染或重启。
 
