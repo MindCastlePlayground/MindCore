@@ -162,7 +162,7 @@ def _claude_branch(source, raw, rows, project, home, identity, snapshot):
             timespec="milliseconds").replace("+00:00", "Z")
     encoded = ClaudeSession.encode(entries)
     records_bytes = ClaudeSession.encode(records)
-    directory = ClaudeSession.project_dir(home, project)
+    directory = ClaudeSession.project_dir(home, project, new_id)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{new_id}.jsonl"
     desired = records_bytes + encoded

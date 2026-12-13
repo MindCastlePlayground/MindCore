@@ -56,8 +56,12 @@ def forecast(row, now):
 
 class Console:
     def __init__(self, store, project, backups, void_home=None, zcode_home=None, gemini_takeout=None,
-                 workbuddy_home=None, grok_app_home=None, grok_ide_home=None, grok_agents_home=None):
+                 workbuddy_home=None, grok_app_home=None, grok_ide_home=None, grok_agents_home=None,
+                 claude_desktop_home=None):
         self.store = store
+        self.claude_desktop_home = claude_desktop_home.resolve() if claude_desktop_home else None
+        if self.claude_desktop_home and not (self.claude_desktop_home / 'claude-code-sessions').is_dir():
+            raise ValueError('--claude-desktop-home 需要包含 claude-code-sessions 的桌面数据目录')
         from void_history import VoidHistory
         self.void_home = VoidHistory.writable_home(void_home) if void_home else None
         from zcode_history import ZCodeHistory
@@ -330,6 +334,8 @@ class Console:
                 args.append('--session=' + data['session'])
             if self.offline.get(source):
                 args.extend(['--source-home', str(self.offline[source])])
+            elif source == 'claude-desktop' and data['session'].startswith('local_') and self.claude_desktop_home:
+                args.extend(['--source-home', str(self.claude_desktop_home)])
             if not context and self.offline.get(target):
                 args.extend(['--target-home', str(self.offline[target])])
             if route['relation'] == 'manual-file':
@@ -415,6 +421,9 @@ class Console:
                 receipt = Path(match[1].strip()).name if match else ''
                 if result.returncode:
                     err = result.stderr.decode('utf-8', 'replace')
+                    if source == 'claude-desktop' and op == 'transfer' and '多个 Claude 桌面索引' in err:
+                        outcome = '同一个桌面 ID 对应多份记录。请用 --claude-desktop-home 指定包含 claude-code-sessions 的目录并重启中控台。'
+                        raise ValueError(outcome)
                     if source == 'gemini-app' and op == 'return' and ('Gemini' in err or '交接' in err):
                         outcome = '请核对 Takeout 文件与聊天 ID，确保首问、交接码和后续问答完整。每份材料仅绑定一个聊天。'
                         raise ValueError(outcome)
@@ -601,7 +610,7 @@ def handler(console):
 def serve(args):
     view = Console(Jobs(args.state or DEFAULT_STATE), args.project, args.backup_dir,
                    args.void_home, args.zcode_home, args.gemini_takeout, args.workbuddy_home, args.grok_app_home,
-                   args.grok_ide_home, args.grok_agents_home)
+                   args.grok_ide_home, args.grok_agents_home, args.claude_desktop_home)
     with ThreadingHTTPServer(('127.0.0.1', args.port), handler(view)) as server:
         print(f'http://127.0.0.1:{server.server_port}/', flush=True)
         try:

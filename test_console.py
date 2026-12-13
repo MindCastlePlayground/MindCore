@@ -160,6 +160,20 @@ def test_console_visible_copy_requires_explicit_codex_source(tmp_path):
             view.command('return', request)
 
 
+def test_console_claude_desktop_index_home_only_for_local_ids(tmp_path):
+    desktop = tmp_path / 'Claude-3p'
+    (desktop / 'claude-code-sessions').mkdir(parents=True)
+    jobs = Jobs(tmp_path / 'jobs.db')
+    with patch('agent_matrix.inventory', return_value={'dsh': {}, 'claude-desktop': {}}):
+        view = Console(jobs, tmp_path, tmp_path / 'backup', claude_desktop_home=desktop)
+        with pytest.raises(ValueError, match='claude-code-sessions'):
+            Console(jobs, tmp_path, tmp_path / 'backup', claude_desktop_home=tmp_path)
+    data = dict(source='claude-desktop', target='dsh', compact='none', session='local_123')
+    cmd = view.command('transfer', data)[0]
+    assert cmd[cmd.index('--source-home') + 1] == str(desktop)
+    assert '--source-home' not in view.command('transfer', dict(data, session='123'))[0]
+
+
 def test_summary_form_and_host_scope(tmp_path):
     clients = {'dsh': {}, 'codex-desktop': {}, 'codex': {}, 'aider': {}}
     with patch('agent_matrix.inventory', return_value=clients):

@@ -36,15 +36,27 @@ class ClaudeSession:
         if desktop_home:
             roots = [desktop_home]
         elif os.name == 'nt':
-            roots = [Path(os.environ['APPDATA']) / 'Claude']
-            packages = Path(os.environ['LOCALAPPDATA']) / 'Packages'
+            local = Path(os.environ['LOCALAPPDATA'])
+            roots = [Path(os.environ['APPDATA']) / 'Claude', local / 'Claude-3p', local / 'Claude-Data']
+            packages = local / 'Packages'
             roots.extend(folder / 'LocalCache' / 'Roaming' / 'Claude' for folder in packages.glob('Claude_*'))
         else:
             roots = [Path.home() / 'Library' / 'Application Support' / 'Claude',
                      Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'Claude']
         pattern = f'claude-code-sessions/*/*/{native_id}.json'
-        path = cls.single_source((match for root in roots for match in root.glob(pattern)), native_id)
-        return cls.desktop_source(path, home)
+        indexes = {match.resolve() for root in roots for match in root.glob(pattern) if match.is_file()}
+        if len(indexes) <= 1:
+            return cls.desktop_source(cls.single_source(indexes, native_id), home)
+        # Desktop can retain the same local ID across personal and third-party profiles.
+        try:
+            resolved = [cls.desktop_source(index, home) for index in sorted(indexes)]
+        except (KeyError, ValueError, OSError, TypeError) as error:
+            raise ValueError('多个 Claude 桌面索引无法核对，请用 --source-home 或 --source-file 指定') from error
+        path, project, title = resolved[0]
+        if any(p.resolve() != path.resolve() or cwd.resolve() != project.resolve()
+               for p, cwd, _ in resolved[1:]):
+            raise ValueError('多个 Claude 桌面索引指向不同会话或项目，请用 --source-home 或 --source-file 指定')
+        return path, project, title if all(t == title for _, _, t in resolved) else None
 
     @staticmethod
     def single_source(paths, identity):
@@ -53,10 +65,39 @@ class ClaudeSession:
             raise ValueError(f'找到 {len(matches)} 份 Claude 会话 {identity}，请核对数据目录或用 --source-file 指定')
         return matches.pop()
 
+    @classmethod
+    def project_dir(cls, home, project, session=None):
+        project = project.resolve()
+        key = cls.project_key(project)
+        base = home / 'projects'
+        if len(key) <= 200:
+            return base / key
+        # Older imports used the full directory name. Reuse an existing
+        # transcript on retry, but put new sessions in the native directory.
+        legacy = base / key
+        if (session and re.fullmatch(r'[a-fA-F0-9-]+', session) and len(key) <= 255
+                and (legacy / f'{session}.jsonl').is_file()):
+            return legacy
+        return base / (key[:200] + '-' + cls.project_suffix(project))
+
     @staticmethod
-    def project_dir(home, project):
-        name = re.sub(r'[^A-Za-z0-9-]', '-', str(project.resolve()))
-        return home / 'projects' / name
+    def project_key(project):
+        return re.sub(r'[^A-Za-z0-9-]', '-', str(project))
+
+    @staticmethod
+    def project_suffix(project):
+        # Claude Code hashes the original UTF-16 path as a signed 32-bit
+        # integer, then appends its absolute value in base 36.
+        raw = str(project).encode('utf-16-le', 'surrogatepass')
+        value = 0
+        for i in range(0, len(raw), 2):
+            value = (31 * value + raw[i] + (raw[i + 1] << 8)) & 0xffffffff
+        value = min(value, 2**32 - value)
+        suffix = ''
+        while value:
+            value, digit = divmod(value, 36)
+            suffix = '0123456789abcdefghijklmnopqrstuvwxyz'[digit] + suffix
+        return suffix or '0'
 
     @classmethod
     def desktop_source(cls, metadata, home=None):
@@ -64,15 +105,33 @@ class ClaudeSession:
         session = str(UUID(record['cliSessionId']))
         if record['sessionId'] != metadata.stem or not metadata.stem.startswith('local_'):
             raise ValueError('请指定原生 Claude Desktop Code 的 local_*.json 会话索引')
-        for field in ('cwd', 'originCwd'):
+        home = home or cls.home()
+        candidates = []
+        for field in ('cwd', 'originCwd', 'worktreePath'):
             value = record.get(field)
-            if not value or not Path(value).is_absolute():
+            if not isinstance(value, str) or not value or not Path(value).is_absolute():
                 continue
             project = Path(value)
-            transcript = cls.project_dir(home or cls.home(), project) / f'{session}.jsonl'
+            transcript = cls.project_dir(home, project, session) / f'{session}.jsonl'
             if transcript.is_file():
                 return transcript, project, record.get('title')
-        raise ValueError('找不到 Desktop Code 会话对应的 Claude JSONL，请核对 --claude-home')
+            candidates.append(project)
+        matches = {}
+        projects = home / 'projects'
+        for project in candidates:
+            # A Desktop worktree may be indexed by the original junction path.
+            for key in dict.fromkeys((cls.project_key(project), cls.project_key(project.resolve()))):
+                directories = [projects / key]
+                if len(key) > 200:
+                    directories.extend(projects.glob(key[:200] + '-?*'))
+                for folder in directories:
+                    transcript = folder / f'{session}.jsonl'
+                    if transcript.is_file():
+                        matches.setdefault(transcript.resolve(), project)
+        if not matches:
+            raise ValueError('找不到 Desktop Code 会话对应的 Claude JSONL，请核对 --claude-home')
+        path = cls.single_source(matches, session)
+        return path, matches[path], record.get('title')
 
     @classmethod
     def compact_text(cls, text):
@@ -139,7 +198,7 @@ class ClaudeSession:
     def import_rows(cls, home: Path, project: Path, rows: list, identity: str, title: str):
         # The stable ID links repeated imports of the same source bytes to one session.
         session = str(uuid5(cls.NAMESPACE, identity))
-        directory = cls.project_dir(home, project)
+        directory = cls.project_dir(home, project, session)
         path = directory / f'{session}.jsonl'
         entries = list(cls.entries(rows, session, project))
         directory.mkdir(parents=True, exist_ok=True)

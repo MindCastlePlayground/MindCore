@@ -451,7 +451,11 @@ python -B live_acceptance.py agy --transfer --agy-desktop-store --compact after 
 
 桌面历史、压缩、快照兼容、分支、矩阵和中控台定向用例共通过 46 项。并发执行的回迁测试曾因时间戳相同共用目录，改为每次独占目录后，DSH 与 Kimi 双向回原会话均通过（`roundtrip-20261212T224844891576Z`、`roundtrip-20261212T224845052617Z`），另测回新会话 4/4（`run-20261212T224722833876Z`）。
 
-**其他桌面。** 本机 Claude Code 2.1.284 低于[官方 `--desktop --resume` 入口](https://code.claude.com/docs/en/desktop#coming-from-the-cli)要求的 2.1.285。[桌面内 `/resume`](https://code.claude.com/docs/en/desktop#coming-from-the-cli) 是另一条可继续原会话的路径，须确认应用使用同一配置目录。桌面采用[第三方推理配置](https://code.claude.com/docs/en/llm-gateway-connect#desktop-app)，不能直接沿用 CLI 回环的 `ANTHROPIC_BASE_URL`。Antigravity 独立配置还需[登录](https://antigravity.google/docs/install/)和[定位会话](https://antigravity.google/docs/search/)。把 CLI 会话导入为副本不能证明桌面打开了原 ID。
+**Claude Desktop 6.28899.6.0 的索引与长路径。** 2026-12-13 只读核对本机 `Claude-3p` 的 142 条索引及对应 JSONL 路径，未读取日常会话正文。原定位规则指定目录后找到 135 条。补充长目录和工作树路径后，指定该配置可定位 142 条。跨配置自动查找有 111 条可直接确定，31 条因索引冲突要求指定目录。不能从文件定位推断桌面窗口已显示这些会话。
+
+按[官方会话存储说明](https://code.claude.com/docs/en/agent-sdk/sessions)处理超过 200 个字符的项目目录名。用临时版 Claude Code 2.1.346 在 229 字符的项目路径中创建原生记录，核对了 207 字符的目录名。再用 2.1.284 和 2.1.346 分别在隔离库中重开 MindCore 写入的长路径会话。两次均使用本地回环响应，核对同一 ID、原文件前缀、回复追加和再次读取，未产生重复文件。另用临时版经隔离网关调用一次真实 Go `kimi-k3`，重开后按合成 `Claude-3p` 索引迁出到 DSH，3 条记录及源文件原字节核对通过。
+
+**桌面启动限制。** 本机 Claude Code 2.1.284 低于[官方桌面启动入口](https://code.claude.com/docs/en/desktop#coming-from-the-cli)要求的 2.1.285。临时版 2.1.346 已识别 `--desktop --resume`。本机交互终端用合成会话实测，当前 API 渠道被启动器拒绝。未改日常配置，未验证窗口打开。[桌面内 `/resume`](https://code.claude.com/docs/en/desktop#coming-from-the-cli) 还需应用使用同一配置目录。桌面采用[第三方推理配置](https://code.claude.com/docs/en/llm-gateway-connect#desktop-app)，不能直接沿用 CLI 回环的 `ANTHROPIC_BASE_URL`。Antigravity 独立配置还需[登录](https://antigravity.google/docs/install/)和[定位会话](https://antigravity.google/docs/search/)。把 CLI 会话导入为副本不能证明桌面打开了原 ID。
 
 **Gemini App 只读迁出。** 用两条交错的合成聊天验证 `MyActivity.json`，选中的活动保留对象原文，源文件字节不变。另一条的标记未进入快照、迁入内容或压缩材料。迁出前和接收后两次真实 Go 摘要分别消耗 474 和 679 个 token，常规测试改用模拟响应逐项检查发送内容。另用 `python -B test_readonly_replay.py --run-go --go-model kimi-k3 --source gemini-app` 验证 Aider 续聊，单独计费。桌面和手机宽度的中控台截图在 `.mindcore/ui-dregodoy/takeout*.png`。未访问实际账号或验证 Gemini App 写回。
 

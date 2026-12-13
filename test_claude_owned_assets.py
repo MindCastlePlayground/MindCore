@@ -65,20 +65,44 @@ def test_owned_assets_are_archived_and_verified(tmp_path):
     assert SessionFlow.verify(legacy / "session.json") == plain
 
 
-@pytest.mark.parametrize("selector", ("file", "id"))
+def test_claude_long_project_suffix():
+    assert ClaudeSession.project_suffix("C:/Project/" + "x" * 210) == "pnzfym"
+
+
+@pytest.mark.parametrize("selector", ("file", "id", "long", "legacy", "worktree"))
 def test_desktop_code_index_roundtrip(tmp_path, selector):
     project = tmp_path / "project"
-    project.mkdir()
+    if selector in ("long", "legacy"):
+        project = project / ("x" * 80)
+        project = project / ("y" * max(1, 221 - len(str(project))))
+    project.mkdir(parents=True)
     cli_home, desktop_home = tmp_path / "claude", tmp_path / "desktop"
     rows = [{"id": "fixture-user", "kind": "message", "role": "user", "text": "原桌面会话"}]
     delta = [{"id": "fixture-reply", "kind": "message", "role": "assistant", "text": "目标新增内容"}]
     session, transcript = ClaudeSession.import_rows(cli_home, project, rows, "desktop-index", "fixture")
+    if selector in ("long", "legacy"):
+        key = ClaudeSession.project_key(project)
+        assert transcript.parent.name.startswith(key[:200] + "-")
+        assert len(transcript.parent.name) <= 207
+        if selector == "legacy":
+            previous = transcript.parent.with_name(key)
+            transcript.parent.rename(previous)
+            transcript = previous / transcript.name
+            retry = ClaudeSession.import_rows(cli_home, project, rows, "desktop-index", "fixture")
+            assert retry == (session, transcript)
+            from argparse import Namespace
+            from mindcore import Migration
+            options = Namespace(project=project, source_dir=None, claude_home=cli_home, session=None)
+            assert Migration.source_files(options)[2] == [transcript]
     baseline = transcript.read_bytes()
     local_id = "local_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     index = desktop_home / "claude-code-sessions" / "account" / "org" / f"{local_id}.json"
     index.parent.mkdir(parents=True)
+    fields = {"cwd": str(project)}
+    if selector == "worktree":
+        fields = {"cwd": str(tmp_path / "checkout"), "worktreePath": str(project)}
     index_data = json.dumps({"sessionId": local_id, "cliSessionId": session,
-                             "cwd": str(project), "title": "Desktop fixture"}).encode()
+                             **fields, "title": "Desktop fixture"}).encode()
     index.write_bytes(index_data)
     sources = (["--source-file", str(index)] if selector == "file" else
                ["--session", local_id, "--source-home", str(desktop_home)])
@@ -111,3 +135,32 @@ def test_desktop_code_index_roundtrip(tmp_path, selector):
     assert reopened.read_bytes().startswith(baseline)
     assert index.read_bytes() == index_data
     assert target.read_bytes() == target_after
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop profile layout")
+def test_desktop_profile_mirrors_and_conflicts(tmp_path, monkeypatch):
+    local, roaming, cli = tmp_path / "local", tmp_path / "roaming", tmp_path / "cli"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("APPDATA", str(roaming))
+    project = tmp_path / "project"
+    project.mkdir()
+    native = "local_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    rows = [SessionFlow.row("user", "user", "fixture")]
+    sid, transcript = ClaudeSession.import_rows(cli, project, rows, "first", "fixture")
+    profile = local / "Claude-3p"
+    def index(root, session, title):
+        path = root / "claude-code-sessions" / "account" / "org" / (native + ".json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(dict(sessionId=native, cliSessionId=session,
+                                        cwd=str(project), title=title)), encoding="utf8")
+    index(profile, sid, "personal")
+    assert ClaudeSession.desktop_by_id(cli, native) == (transcript, project, "personal")
+    other = local / "Packages/Claude_fixture/LocalCache/Roaming/Claude"
+    index(other, sid, "alternative")
+    assert ClaudeSession.desktop_by_id(cli, native) == (transcript, project, None)
+    sid2, transcript2 = ClaudeSession.import_rows(cli, project, rows, "second", "other")
+    index(other, sid2, "other")
+    with pytest.raises(ValueError, match="--source-home"):
+        ClaudeSession.desktop_by_id(cli, native)
+    assert ClaudeSession.desktop_by_id(cli, native, profile)[0] == transcript
+    assert ClaudeSession.desktop_by_id(cli, native, other)[0] == transcript2

@@ -296,7 +296,12 @@ class Migration:
         if not project.is_dir():
             raise ValueError('项目路径必须是目录')
         claude_home = getattr(args, 'claude_home', None) or Path(os.environ.get('CLAUDE_CONFIG_DIR', Path.home() / '.claude'))
-        folder = (args.source_dir or ClaudeSession.project_dir(claude_home, project)).resolve(strict=True)
+        folder = args.source_dir or ClaudeSession.project_dir(claude_home, project, args.session)
+        if not args.source_dir and not args.session:
+            legacy = claude_home / 'projects' / ClaudeSession.project_key(project)
+            if legacy != folder and len(legacy.name) <= 255 and legacy.is_dir():
+                folder = legacy
+        folder = folder.resolve(strict=True)
         files = sorted(folder.glob('*.jsonl'))
         if args.session:
             files = [file for file in files if file.stem.casefold() == args.session]
@@ -1566,6 +1571,7 @@ class Cli:
         console.add_argument('--project', type=Path, default=Path.cwd())
         console.add_argument('--backup-dir', type=Path, default=Path('.mindcore/migrations'))
         console.add_argument('--port', type=int, default=8767)
+        console.add_argument('--claude-desktop-home', type=Path, help='为 local_ 会话 ID 指定包含 claude-code-sessions 的 Claude Desktop 数据目录')
         console.add_argument('--void-home', type=Path, help='启用 Void 写入，指定关闭窗口后的独立用户数据目录')
         console.add_argument('--zcode-home', type=Path, help='启用 ZCode 写入，指定关闭窗口后的独立 .zcode 目录')
         console.add_argument('--workbuddy-home', type=Path, help='启用 WorkBuddy 写入，指定关闭窗口后的独立 .workbuddy 目录')

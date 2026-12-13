@@ -362,7 +362,17 @@ python mindcore.py transfer --from grok-agents --session $agentHostId --to codex
 python mindcore.py transfer --from trae-ide --source-file .\exports\demo.chat.json --to dsh --project . --backup-dir .mindcore\backups
 ```
 
-读取 Desktop Code 索引时，工具会找到实际 JSONL，并沿用索引里的项目和标题。使用 `local_` ID 时，`--source-home` 指向包含 `claude-code-sessions` 的 Desktop 数据目录，`--claude-home` 指向保存实际 JSONL 的 Claude Code 数据目录。使用普通 UUID 时，`--source-home` 指向 Claude Code 数据目录。迁入 Desktop Code 时，工具先写入本地 Claude Code 会话，再输出接入链接。也可以在 Desktop Code 里用 `/resume` 选择会话，或用 CLI 2.1.285 及以上版本运行 `claude --desktop --resume <ID>`。本机 2.1.284 的帮助中没有这个选项。客户端需要登录并能找到同一个 Claude Code 数据目录。若用 `--target-home` 创建隔离测试目录，需让目标客户端使用该目录。[Claude Code Desktop 文档](https://code.claude.com/docs/en/desktop#coming-from-the-cli)
+使用 `local_` ID 时，MindCore 会按桌面索引查找 Claude Code 的 JSONL。Windows 自动查找范围包括 `Claude-3p`、`Claude-Data`、漫游配置及商店应用目录。多份索引指向同一文件和项目时可直接迁出，标题不一致时不沿用标题。若指向不同会话或无法核对，请指定包含 `claude-code-sessions` 的桌面数据目录。例如使用第三方推理配置时，可以这样操作
+
+```powershell
+$desktopHome = Join-Path $env:LOCALAPPDATA 'Claude-3p'
+python mindcore.py transfer --from claude-desktop --session $localId --source-home $desktopHome --to dsh --backup-dir .mindcore/backups
+python mindcore.py console --project . --backup-dir .mindcore/backups --claude-desktop-home $desktopHome
+```
+
+`$localId` 填入完整的 `local_…` 标识。CLI 的 `--claude-home` 指向实际保存 JSONL 的 Claude Code 目录。使用普通 UUID 时，`--source-home` 直接指向 Claude Code 数据目录，中控台的桌面目录选项对普通 UUID 无效。
+
+迁入 Desktop Code 时，工具先写入本地 Claude Code 会话，再输出接入链接。也可在 Desktop 的本地项目里用 `/resume` 选择会话。用 Claude 订阅登录、CLI 至少为 2.1.285 时，可在交互终端运行 `claude --desktop --resume <ID>`。这个启动入口不接受 API 渠道或模型参数。两端要能找到同一个 Claude Code 目录。若用 `--target-home` 创建隔离测试目录，需让目标客户端使用该目录。[Claude Code Desktop 文档](https://code.claude.com/docs/en/desktop#coming-from-the-cli)
 
 读取压缩的 DSH 日志和写入 DSH 目标都需要 PATH 上的 `zstd`。DSH Desktop 和 CLI 共享 `DSH_HOME`，默认使用 `~/.dsh`。导入后可在 Desktop 中选择对应项目和会话，也可用 DSH SDK 的 `session/resume` 恢复。试迁移时，从设置了同一个 `DSH_HOME` 的终端启动已退出的 Desktop。无文件头的 DSH JSONL 和脱离 `state.json` 的 Kimi wire 需要加 `--native-session`。[DeepSeek Harness Desktop 说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)
 
