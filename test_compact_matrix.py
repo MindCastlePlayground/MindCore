@@ -200,14 +200,23 @@ def add_turn(case, target, home, data, project, cli, delta):
                       TIMEOUT, cli, delta=delta)
 
 
-def check_original(case, source, origin, cli, migration, delta, *return_args):
+def check_original(case, source, origin, cli, migration, continued, delta, *return_args):
     queue = _return_alias(source) == "opencode"
     before, rows, _ = _read_return_history(source, origin, cli)
     check(rows == canonical(origin["rows"]), "source changed before return")
     previous = None
     for attempt in range(2):
-        invoke("return", "--migration", migration, "--backup-dir", case / f"return-{attempt}",
+        directory = case / f"return-{attempt}"
+        invoke("return", "--migration", migration, "--backup-dir", directory,
                "--timeout", TIMEOUT, *return_args)
+        path, result = receipt(directory, "return")
+        archive = result["continuation"]
+        snapshot = SessionFlow.verify(path.parent / archive["snapshot"])
+        check(snapshot["raw_sha256"] == archive["rawSha256"]
+              and snapshot["provider"] == archive["provider"]
+              and snapshot["native_session_id"] == archive["sessionId"]
+              and canonical(snapshot["records"]) == canonical(continued),
+              "continuation archive does not match receiving history")
         if queue:
             current = verify_opencode_queue(origin["home"], origin["session"], before,
                                             cli, origin["project"], TIMEOUT, batches=(delta,))
@@ -279,7 +288,7 @@ def run_case(case, source, target, mode, origins, cli, responses):
         original = Path(origin["address"][1])
         check(original.read_bytes() == origin["file_bytes"], "read-only export was modified")
         return "read-only"
-    return check_original(case, source, origin, cli, path.parent, delta, *return_args)
+    return check_original(case, source, origin, cli, path.parent, continued, delta, *return_args)
 
 
 def run_group(mode, payer, routes, origins, cli, root, token, live):
@@ -351,7 +360,8 @@ def main():
         project = root / "project"
         project.mkdir()
         cli = Path(OpenCodeSession.executable(None, desktop=True)).resolve(strict=True)
-        origins = seed(root, project, fixture(token), cli)
+        sources = {src for routes in groups.values() for src, dst in routes}
+        origins = seed(root, project, fixture(token), cli, sources=sources)
         print(f"seeded={len(origins)}", flush=True)
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
             futures = [pool.submit(run_group, mode, payer, routes, origins, cli, root, token, args.run_go)

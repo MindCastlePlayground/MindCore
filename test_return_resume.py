@@ -55,6 +55,13 @@ def returned(root, migration, src, destination, session, project, home, *, branc
     invoke('return', '--migration', migration, '--backup-dir', output, '--destination', destination, *options)
     folder, = output.glob('return-*')
     binding = MigrationResume(folder, receipt_runners(src)[0])
+    archive = binding.receipt['continuation']
+    snapshot = SessionFlow.verify(folder / archive['snapshot'])
+    inbound = json.loads((migration / 'target.json').read_bytes())
+    assert snapshot['provider'] == archive['provider'] == 'dsh'
+    assert snapshot['native_session_id'] == archive['sessionId'] == inbound['sessionId']
+    assert snapshot['raw_sha256'] == archive['rawSha256']
+    assert (folder / 'continuation' / snapshot['raw_file']).read_bytes() == Path(inbound['path']).read_bytes()
     assert binding.home == (branch_home or home) and binding.project == project
     assert (binding.session == session) == (destination == 'original')
     return binding
@@ -65,7 +72,7 @@ def diagnose(src, dest, exc):
     print(src, dest, type(exc).__name__, Path(frame.filename).name, frame.lineno, flush=True)
 
 
-def offline(root, pool, src):
+def offline(root, pool, src, destinations):
     case = root / src
     origin = Source(pool, src, case)
     if src in ('workbuddy', 'zcode'):
@@ -75,7 +82,7 @@ def offline(root, pool, src):
         origin.address[origin.address.index('--source-home') + 1] = str(home)
     migration, _ = transfer(case, src, origin.address, pool['project'], pool['cli'], 'MC' + secrets.token_hex(6).upper())
     passed = 0
-    for dest in ('new', 'original'):
+    for dest in destinations:
         try:
             binding = returned(case, migration, src, dest, origin.session, pool['project'], origin.home)
             agent = binding.agent
@@ -91,6 +98,21 @@ def offline(root, pool, src):
         except Exception as exc:
             diagnose(src, dest, exc)
     return passed
+
+
+def offline_checks(root, pool, sources, destinations, workers):
+    # Each invocation changes sys.argv. Separate processes keep CLI state private,
+    # and both destinations for a source share one isolated migration.
+    sources = sorted(sources, key=lambda src: not src.startswith(('opencode', 'codex')))
+    if workers == 1 or len(sources) <= 1:
+        return sum(offline(root, pool, src, destinations) for src in sources)
+    with ProcessPoolExecutor(max_workers=min(workers, len(sources))) as executor:
+        checks = []
+        for src in sources:
+            keys = (src, 'claude-code') if src.startswith('codex') else (src,)
+            fixtures = {**pool, 'origins': {key: pool['origins'][key] for key in keys}}
+            checks.append(executor.submit(offline, root, fixtures, src, destinations))
+        return sum(check.result() for check in checks)
 
 
 def live(root, src, dest):
@@ -167,11 +189,12 @@ def main():
         parser.error('checkpoints apply to --run-billable only')
     if args.all_local and args.source:
         parser.error('choose --all-local or --source')
+    requested = list(dict.fromkeys(args.destination or ('new', 'original')))
+    destinations = [dest for dest in ('new', 'original') if dest in requested]
     if args.run_billable:
         sources = SOURCES if args.all_local else list(dict.fromkeys(
             args.source or ['dsh', 'opencode', 'kimi-code', 'aider']))
-        destinations = list(dict.fromkeys(args.destination or ('new', 'original')))
-        selected = [(dest, src) for dest in destinations for src in sources]
+        selected = [(dest, src) for dest in requested for src in sources]
         if args.state:
             args.state.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(args.state or ':memory:', timeout=30)) as db:
@@ -187,12 +210,16 @@ def main():
             return int(passed != len(selected))
     with tempfile.TemporaryDirectory(prefix='mcback-') as tmp:
         root = Path(tmp).resolve()
-        pool = seed_pool(root, 'MC' + secrets.token_hex(6).upper())
-        sources = args.source or [s for s in pool['origins'] if receipt_runners(s) and s != 'gemini-cli']
-        # CLI invocation changes sys.argv, so run the in-process checks serially.
-        checked = sum(offline(root, pool, src) for src in sources)
-        print(f'matched={checked}/{2*len(sources)}')
-        return int(checked != 2*len(sources))
+        started = time.monotonic()
+        print('Preparing isolated return fixtures', flush=True)
+        sources = list(dict.fromkeys(args.source or SOURCES))
+        pool = seed_pool(root, 'MC' + secrets.token_hex(6).upper(), sources=sources)
+        expected = len(destinations) * len(sources)
+        ready = time.monotonic()
+        print(f'cases={expected} workers={min(args.workers, len(sources))} setup={ready-started:.1f}s', flush=True)
+        checked = offline_checks(root, pool, sources, destinations, args.workers)
+        print(f'matched={checked}/{expected} checks={time.monotonic()-ready:.1f}s')
+        return int(checked != expected)
 
 
 if __name__ == '__main__':

@@ -159,7 +159,8 @@ def matrix_run(root, prefix="run"):
     return path
 
 
-def seed_sources(run_root, project, rows, opencode_cli):
+def seed_sources(run_root, project, rows, opencode_cli, *, aliases=SOURCE_ALIASES):
+    stores = {STORAGE[alias] for alias in aliases}
     homes = {name: run_root / "source-homes" / name
              for name in set(STORAGE.values()) - {"codex"}}
     for home in homes.values():
@@ -168,14 +169,17 @@ def seed_sources(run_root, project, rows, opencode_cli):
 
     claude_id, claude_path = ClaudeSession.import_rows(
         homes["claude"], project, rows, "matrix-claude-source", TITLE)
-    homes["codex"], codex_id = seed_codex(run_root / "codex-seed", project, homes["claude"], claude_id)
-
-    opencode_seed_run = run_root / "opencode-seed"
-    opencode_seed_run.mkdir(parents=True, exist_ok=True)
-    opencode_id, _ = OpenCodeSession.import_rows(homes["opencode"], project, rows,
-                                                "matrix-opencode-source", TITLE,
-                                                OPEN_CODE_MODEL, opencode_seed_run,
-                                                opencode_cli, None)
+    # These two seeds launch external runtimes. A filtered replay should not start either unnecessarily.
+    codex_id = opencode_id = None
+    if "codex" in stores:
+        homes["codex"], codex_id = seed_codex(run_root / "codex-seed", project, homes["claude"], claude_id)
+    if "opencode" in stores:
+        opencode_seed_run = run_root / "opencode-seed"
+        opencode_seed_run.mkdir(parents=True, exist_ok=True)
+        opencode_id, _ = OpenCodeSession.import_rows(homes["opencode"], project, rows,
+                                                    "matrix-opencode-source", TITLE,
+                                                    OPEN_CODE_MODEL, opencode_seed_run,
+                                                    opencode_cli, None)
     dsh_id, _ = DshSession.import_rows(homes["dsh"], project, rows, "matrix-dsh-source", TITLE)
     kimi_id, _ = KimiSession.import_rows(homes["kimi"], project, rows, "matrix-kimi-source", TITLE)
     agy_id, _ = AgySession.import_rows(homes["agy"], project, rows, "matrix-agy-source", TITLE)
@@ -208,7 +212,7 @@ def seed_sources(run_root, project, rows, opencode_cli):
            "workbuddy": workbuddy_id}
     source_archives = {}
     # Ensure each seeded physical source really projects to the expected rows.
-    for alias in SOURCE_ALIASES:
+    for alias in aliases:
         source_format = SessionFlow.FORMATS[alias]
         if alias == "claude-code" or alias == "claude-desktop":
             raw = claude_path.read_bytes()
@@ -265,7 +269,7 @@ def seed_sources(run_root, project, rows, opencode_cli):
             }}
         else:
             source_archives[alias] = raw
-    return homes, ids, source_archives
+    return homes, {alias: ids[alias] for alias in aliases}, source_archives
 
 
 def source_options(alias, home, session_id, project, opencode_cli, *, use_file=False):

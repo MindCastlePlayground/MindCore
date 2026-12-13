@@ -251,7 +251,7 @@ def main():
             root = Path(temp).resolve()
             marker = 'MC' + secrets.token_hex(6).upper()
             print('Preparing isolated source stores once', flush=True)
-            pool = seed_pool(root, marker)
+            pool = seed_pool(root, marker, sources={src for src, dst in pending})
             with ProcessPoolExecutor(max_workers=min(args.workers, len(pending)),
                                      initializer=initialize_worker, initargs=(root, pool, marker)) as executor:
                 schedule(db, pending, executor, run_pair, args.workers,

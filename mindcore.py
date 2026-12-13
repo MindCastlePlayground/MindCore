@@ -842,7 +842,8 @@ class PortableMigration:
         return hashlib.sha256(json.dumps(rows, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
 
     @classmethod
-    def target_history(cls, receipt, locator, timeout, initial=False, opencode_cli=None, *, resume_profile=None):
+    def target_history(cls, receipt, locator, timeout, initial=False, opencode_cli=None, *, resume_profile=None,
+                       continuation=None):
         resume = resume_profile is not None
         provider = receipt['provider']
         if receipt.get('delivery') == 'manual-context':
@@ -851,6 +852,7 @@ class PortableMigration:
         session = receipt.get('sessionId') or receipt['threadId']
         home = Path(locator['targetHome']) if locator.get('targetHome') else None
         actual_project = None
+        assets = {}
         if kind == 'grok-agents':
             from grok_agents_return import target_history
             raw = target_history(home, session, Path(locator['project']))
@@ -861,7 +863,6 @@ class PortableMigration:
             from cursor_return import independent
             if not independent(home):
                 raise ValueError('请核对 Grok Build IDE 目标配置')
-            assets = {}
             raw, project, _ = CursorHistory.source(home, session, assets=assets)
             if (not project or project.resolve() != Path(locator['project'])
                     or state_report(assets)['issues']):
@@ -910,10 +911,16 @@ class PortableMigration:
                 raw, hint, _ = codex_lineage.resolve(raw, read_parent)
         if resume and (not actual_project or Path(actual_project).resolve(strict=True) != Path(locator['project'])):
             raise ValueError('目标会话的原生项目与迁移回执不一致')
-        native = SessionFlow.projection(raw, provider, hint, claude_version=locator.get(
-            'claudeProjection', SessionFlow.CLAUDE_BEFORE_PLACEHOLDER_FILTER))
+        version = locator.get('claudeProjection', SessionFlow.CLAUDE_BEFORE_PLACEHOLDER_FILTER)
+        native = SessionFlow.projection(raw, provider, hint, claude_version=version)
         if native['invalid_lines'] or native['native_session_id'] != session:
             raise ValueError('目标历史有无法解析的记录或会话 ID 不一致')
+        if continuation is not None:
+            # Keep the exact read used for the delta, even if the receiving client appends again.
+            if kind == 'claude':
+                assets = SessionFlow.claude_assets(path, provider, raw)
+            continuation.update(raw=raw, provider=provider, owned_assets=assets, claude_version=version,
+                                native_hint=hint if kind in ('dsh', 'kimi', 'grok') else None)
         return native['records']
 
     @classmethod
@@ -1051,15 +1058,18 @@ class PortableMigration:
             raise ValueError('迁移记录与原会话快照不一致')
         if getattr(args, 'takeout_chat', None) and receipt['provider'] != 'gemini-app':
             raise ValueError('--takeout-chat 只能用于从 Gemini App 回迁')
+        args.continuation = {'provider': receipt['provider']}
         if receipt['provider'] == 'gemini-app':
-            records, args.chat_export_bytes = context_handoff.takeout_history(
+            records, args.continuation['raw'] = context_handoff.takeout_history(
                 args.migration, receipt, args.chat_export, args.takeout_chat)
+            args.continuation['native_hint'] = args.takeout_chat
         elif receipt['provider'] == 'trae-ide':
-            records, args.chat_export_bytes = cls.chat_delta_source(args, receipt)
+            records, args.continuation['raw'] = cls.chat_delta_source(args, receipt)
         else:
             if getattr(args, 'chat_export', None):
                 raise ValueError('--chat-export 仅用于 TRAE IDE 或 Gemini App 手动交接后的回迁')
-            records = cls.target_history(receipt, locator, args.timeout, opencode_cli=args.opencode_cli)
+            records = cls.target_history(receipt, locator, args.timeout, opencode_cli=args.opencode_cli,
+                                         continuation=args.continuation)
         length = cls.verify_prefix(records, locator)
         if receipt['provider'] == 'gemini-app' and len(records) > length:
             context_handoff.bind_chat(args.migration, args.takeout_chat)
@@ -1105,12 +1115,17 @@ class PortableMigration:
     @staticmethod
     def return_directory(args):
         run = Migration.run_dir(args)
-        raw = getattr(args, 'chat_export_bytes', None)
-        if raw is not None:
-            # Archive exactly the bytes checked against the receipt, including opaque parts.
-            chat = getattr(args, 'takeout_chat', None)
-            SessionFlow.capture_raw(raw, 'gemini-app' if chat else 'trae-ide', run / 'continuation', chat)
-        return run
+        material = getattr(args, 'continuation', None)
+        if material is None:
+            return run, {}
+        folder = run / 'continuation'
+        snapshot = SessionFlow.capture_raw(output=folder, **material)
+        checked = SessionFlow.verify(folder / 'session.json')
+        if checked['invalid_lines'] or checked['raw_sha256'] != snapshot['raw_sha256']:
+            raise ValueError('接手端快照无法核对，未写回来源')
+        return run, {'continuation': {'snapshot': 'continuation/session.json',
+                                     'provider': checked['provider'], 'sessionId': checked['native_session_id'],
+                                     'rawSha256': checked['raw_sha256']}}
 
     @classmethod
     def return_history(cls, args):
@@ -1135,11 +1150,11 @@ class PortableMigration:
             raise ValueError('请通过 --original-file 指定原会话的本地日志')
         if provider == 'dsh' and source['raw_file'] != 'native.jsonl.zstd':
             raise ValueError('回迁 DSH 需要原生 v4 Zstandard 日志的迁出快照')
-        run = cls.return_directory(args)
+        run, archive = cls.return_directory(args)
         original = args.original.with_name(source['raw_file']).read_bytes()
         session = delta['resume']['session_id']
         from migration_resume import return_binding
-        binding = return_binding(args, source, delta)
+        binding = {**archive, **return_binding(args, source, delta)}
         if provider == 'opencode':
             rows = delta['records']
             delivery = OpenCodeSession.return_rows(args.opencode_home, original, session, rows, run, args.timeout,
@@ -1159,7 +1174,7 @@ class PortableMigration:
                 from grok_agents_return import return_original
                 path = return_original(args.original_file, original, session, delta['records'], run)
                 label = 'Agents Window'
-            Archive.json(run / 'target.json', {'sessionId': session, 'path': str(path),
+            Archive.json(run / 'target.json', {**archive, 'sessionId': session, 'path': str(path),
                                                'textAndCompactRows': len(delta['records']),
                                                'previousHistorySha256': source['raw_sha256']})
             print(f'{label} 原会话 {session} 已核对 {len(delta["records"]) // 2} 轮续聊')
@@ -1187,7 +1202,7 @@ class PortableMigration:
         if not project or not Path(project).is_dir():
             raise ValueError('回新会话需要可用的原项目目录或 --project')
         project = Path(project).resolve()
-        run = cls.return_directory(args)
+        run, archive = cls.return_directory(args)
         rows = delta['records']
         origin = source['native_session_id']
         if provider == 'codex':
@@ -1207,6 +1222,7 @@ class PortableMigration:
                       originalSha256=source['raw_sha256'], deltaRows=len(rows), project=str(project))
         from migration_resume import return_binding
         result.update(return_binding(args, source, delta, branch=result))
+        result.update(archive)
         Archive.json(run / 'target.json', result)
         print(f"新分支 {result.get('sessionId') or result['threadId']}，{result['retention']}")
         return 0

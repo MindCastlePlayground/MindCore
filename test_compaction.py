@@ -463,3 +463,97 @@ def test_roundtrip_smaller_new_prefix_and_original_bytes(tmp_path, mode, capsys)
         assert Cli.main() != 0
     assert '其他新增内容' in capsys.readouterr().err
     assert b'local edit' in path.read_bytes() and b'follow-up answer' not in path.read_bytes()
+
+
+@pytest.mark.parametrize('compact', ['before', 'after'])
+@pytest.mark.parametrize('destination', ['original', 'new'])
+def test_claude_compaction_return_archives_checked_receiver(tmp_path, compact, destination):
+    project = tmp_path / 'project'
+    project.mkdir()
+    rows = [SessionFlow.row(str(i), 'user' if i % 2 == 0 else 'assistant', f'old-{i}') for i in range(8)]
+    original, source_path = ClaudeSession.import_rows(tmp_path / 'a', project, rows, 'sample', 'test')
+    with patch.object(TextTurn, 'run', return_value={'text': 'carry marker'}):
+        cli('transfer', '--from', 'claude-code', '--session', original, '--source-home', tmp_path/'a',
+            '--to', 'claude-desktop', '--target-home', tmp_path/'b', '--compact', compact, '--keep-recent', 2,
+            '--backup-dir', tmp_path)
+    migration = next(tmp_path.glob('transfer-*'))
+    receipt = json.loads((migration / 'target.json').read_bytes())
+    target, session = Path(receipt['path']), receipt['sessionId']
+
+    # Add private Claude fields and a session-owned tool asset after migration.
+    receiver = [json.loads(line) for line in target.read_bytes().splitlines()]
+    assistant = next(event for event in receiver if event.get('type') == 'assistant')
+    assistant['message']['content'].append({'type': 'thinking', 'thinking': 'receiver private thought',
+                                             'signature': 'signed-by-receiver'})
+    receiver_raw = ClaudeSession.encode(receiver)
+    target.write_bytes(receiver_raw)
+    tool_asset = target.parent / session / 'tool-results' / 'result.txt'
+    tool_asset.parent.mkdir(parents=True)
+    tool_asset.write_bytes(b'receiver tool result\x00bytes')
+    tip = ClaudeSession.tip(receiver_raw, session)
+    delta = [SessionFlow.row('return-user', 'user', 'return request'),
+             SessionFlow.row('return-assistant', 'assistant', 'return answer')]
+    with target.open('ab') as stream:
+        stream.write(ClaudeSession.encode(ClaudeSession.entries(delta, session, project, tip)))
+    checked_receiver = target.read_bytes()
+    source_before = source_path.read_bytes()
+
+    args = ['return', '--migration', migration, '--backup-dir', tmp_path, '--original-file', source_path]
+    if destination == 'new':
+        args += ['--destination', 'new']
+    cli(*args)
+
+    run = next(tmp_path.glob('return-*'))
+    continuation = run / 'continuation' / 'session.json'
+    archived = SessionFlow.verify(continuation)
+    raw_path = continuation.with_name(archived['raw_file'])
+    archived_raw = raw_path.read_bytes()
+    assert archived_raw == checked_receiver
+    assert b'signed-by-receiver' in archived_raw and b'receiver private thought' in archived_raw
+    owned = next(asset for asset in archived['owned_assets'] if asset['path'].endswith('tool-results/result.txt'))
+    assert (continuation.parent / 'assets' / owned['path']).read_bytes() == b'receiver tool result\x00bytes'
+    # Later receiver writes do not rewrite the evidence captured for this return.
+    with target.open('ab') as stream:
+        stream.write(ClaudeSession.encode(ClaudeSession.entries(
+            [SessionFlow.row('later', 'user', 'after snapshot')], session, project,
+            ClaudeSession.tip(target.read_bytes(), session))))
+    assert SessionFlow.verify(continuation)['raw_sha256'] == archived['raw_sha256']
+    assert raw_path.read_bytes() == checked_receiver
+
+    if destination == 'original':
+        assert source_path.read_bytes().startswith(source_before)
+        result = source_path.read_bytes()
+    else:
+        assert source_path.read_bytes() == source_before
+        branch = json.loads((run / 'target.json').read_bytes())
+        assert branch['sessionId'] != original
+        result = Path(branch['path']).read_bytes()
+    assert b'return answer' in result
+    assert b'signed-by-receiver' not in result and b'receiver private thought' not in result
+
+
+def test_claude_return_archive_failure_does_not_write_source(tmp_path, capsys):
+    project = tmp_path / 'project'
+    project.mkdir()
+    rows = [SessionFlow.row('old-user', 'user', 'old question'),
+            SessionFlow.row('old-answer', 'assistant', 'old answer')]
+    original, source_path = ClaudeSession.import_rows(tmp_path / 'a', project, rows, 'sample', 'test')
+    with patch.object(TextTurn, 'run', return_value={'text': 'carry marker'}):
+        cli('transfer', '--from', 'claude-code', '--session', original, '--source-home', tmp_path/'a',
+            '--to', 'claude-desktop', '--target-home', tmp_path/'b', '--compact', 'after', '--keep-recent', 1,
+            '--backup-dir', tmp_path)
+    migration = next(tmp_path.glob('transfer-*'))
+    receipt = json.loads((migration / 'target.json').read_bytes())
+    target, session = Path(receipt['path']), receipt['sessionId']
+    tip = ClaudeSession.tip(target.read_bytes(), session)
+    with target.open('ab') as stream:
+        stream.write(ClaudeSession.encode(ClaudeSession.entries(
+            [SessionFlow.row('u', 'user', 'new question'), SessionFlow.row('a', 'assistant', 'new answer')],
+            session, project, tip)))
+    before = source_path.read_bytes()
+    with patch.object(SessionFlow, 'capture_raw', side_effect=OSError('archive write failed')):
+        with patch.object(sys, 'argv', ['mindcore.py', 'return', '--migration', str(migration),
+                                        '--backup-dir', str(tmp_path), '--original-file', str(source_path)]):
+            assert Cli.main() != 0
+    assert 'archive write failed' in capsys.readouterr().err
+    assert source_path.read_bytes() == before

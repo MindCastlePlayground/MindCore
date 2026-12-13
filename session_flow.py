@@ -486,7 +486,8 @@ class SessionFlow:
                 'invalid_lines': invalid, 'records': cls.portable_rows(source_format, records)}
 
     @classmethod
-    def capture_raw(cls, raw, provider, output, native_hint=None, owned_assets=None, *, codex_parent=None):
+    def capture_raw(cls, raw, provider, output, native_hint=None, owned_assets=None, *, codex_parent=None,
+                    claude_version=CLAUDE_PROJECTION):
         source_format = cls.FORMATS[provider]
         if source_format == 'claude-chat':
             selected = ClaudeChatExport.select(raw, native_hint)
@@ -502,8 +503,8 @@ class SessionFlow:
         effective, prefixes = raw, []
         if source_format == 'codex':
             effective, native_hint, prefixes = codex_lineage.resolve(raw, codex_parent)
-        manifest = cls.projection(effective, provider, native_hint)
-        if source_format == 'claude':
+        manifest = cls.projection(effective, provider, native_hint, claude_version=claude_version)
+        if source_format == 'claude' and claude_version == cls.CLAUDE_PROJECTION:
             manifest['claude_projection'] = cls.CLAUDE_PROJECTION
         if source_format == 'zcode':
             manifest['zcode_projection'] = cls.ZCODE_PROJECTION

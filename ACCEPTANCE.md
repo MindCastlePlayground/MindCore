@@ -30,6 +30,10 @@
 
 ### 凭迁移回执接手，再按任务号续聊
 
+**回迁前保留接手端记录。** 2026-12-13 用 Claude Code 合成历史迁往 Antigravity Desktop 独立库，接收后调用原生 agy ACP 压缩。两次真实续聊均从历史答对口令，每轮回迁都核对快照中的接手端、会话 ID、原生数据摘要和完整公开记录。重复回迁没有重复追加。原生通道未报告摘要 token 数。此项未操作桌面窗口。
+
+离线用 DSH 迁往 20 个原生目标，逐一验证迁后压缩、续写和回迁快照。另用 DSH、Grok Build IDE、Agents Window 分别迁往 Claude Code 和 TRAE IDE 手动导入文件，6 个迁前压缩方向通过。经 DSH 中转回到 17 个入口的原会话和新分支，34 项均逐字节核对接手端日志。Claude 的 4 种压缩时机和回迁目的地组合保留了接手端签名及工具文件，写回的对话没有混入接手端私有思考。模拟快照写入失败时，来源保持原样。以上为新增快照的覆盖范围。
+
 **中控台接手。** 2026-12-13 用 Chrome 桌面宽 1400 和移动宽 390 操作隔离项目。将 Antigravity Desktop 合成会话迁入 agy，在流转记录中按 Enter 打开续聊，发送不含口令的原话。第一次答对后按 Esc 关闭，刷新页面，取回答复并再问一次。两次任务的原生 ID 相同，第二次挂在第一次任务下，回迁前来源文件逐字节未变。回到原 ID 后从回迁记录再问，第三次也答对。三次均使用原生 agy ACP，未测试桌面窗口投递。重启中控台后，两条记录能分别读取自己的最新答复，通用状态未包含口令。
 
 从 TRAE IDE 合成导出文件迁入 DSH 后，记录显示只读迁出并提供续聊，不提供回迁。打开续聊后替换回执，发送返回 HTTP 400，草稿保留，未生成新任务。截图在本机 `.mindcore/receipt-ui-35hc5tyj/`，包括 `desktop.png`、`mobile.png`、`returned-chat.png`、`readonly.png` 和 `stale.png`。沿用[控制台分区参考](https://www.pinterest.com/pin/866239309606773349/)和[表单分组参考](https://www.pinterest.com/pin/866239309608227504/)，将续聊与回迁放在对应记录内，窄屏保留会话标识、答复和输入框。
@@ -48,7 +52,9 @@
 | 直连 OpenCode Go | Codex CLI 和 Desktop 使用 gpt-6-luna。OpenCode、Kimi 的 CLI 和 Desktop 及 Aider 使用 kimi-k3 | 14/14 |
 | 隔离测试网关连接 Go kimi-k3 | Claude Code、Claude Desktop、DSH CLI 和 Desktop、Grok Build CLI、Grok App、WorkBuddy、ZCode | 16/16 |
 
-`python -B test_return_resume.py` 只检查项目、身份和历史，34/34 通过。要重新调用模型，运行 `python -B test_return_resume.py --run-billable --all-local --workers 6 --state .mindcore/return-checks.sqlite`。复用同一进度库可跳过已通过项，另加 `--retry-failed` 重试失败项。单项可将 `--all-local` 换成 `--source agy-desktop --destination original`。进度库与迁入双轮测试分开保存。`matrix --local` 的 `return_resume_replay` 按中转方向标记上述实测。
+`python -B test_return_resume.py --workers 6` 离线检查项目、身份、历史和快照，34/34 通过。本机这次准备耗时 22 秒，执行耗时 22.4 秒。不同来源用独立进程，同一来源的原会话和新分支共用一次迁移。可用 `--source agy-desktop --destination original` 仅复查指定方向。来源筛选也适用于压缩和双轮续聊测试，准备数据时按需启动 Codex 和 OpenCode。
+
+要重新调用模型，运行 `python -B test_return_resume.py --run-billable --all-local --workers 6 --state .mindcore/return-checks.sqlite`。复用同一进度库可跳过已通过项，另加 `--retry-failed` 重试失败项。单项可将 `--all-local` 换成 `--source agy-desktop --destination original`。进度库与迁入双轮测试分开保存。`matrix --local` 的 `return_resume_replay` 按中转方向标记上述实测。
 
 **离线检查。** `python -B test_compact_matrix.py --offline --workers 8` 通过 880/880 个存储组合，覆盖 440 个方向的迁前和迁后压缩。22 个来源可向 17 个有后台续聊入口的目标迁移，共 374 个方向。5 个桌面目标还可以显式选择配对的 CLI，因此每种压缩时机有 484 种执行选择，两种时机合计 968 次。测试运行实际 CLI，在入队前拦截任务，核对执行端、项目、会话 ID 或历史文件、模型和会话库目录。覆盖 16 个不同执行端，未调用模型或打开窗口。调整模型与历史检查后，另用 Gemini App 迁前压缩复测 Codex Desktop、OpenCode Desktop、Aider、ZCode、Kimi Desktop，5/5 通过。
 

@@ -106,8 +106,8 @@ def _readonly_sources(root: Path, project: Path, rows: list[dict]) -> dict:
     return origins
 
 
-def seed(root: Path, project: Path, rows: list, cli: Path, *, short=False) -> dict:
-    """Create and verify the 22 isolated source shapes consumed by inbound tests."""
+def seed(root: Path, project: Path, rows: list, cli: Path, *, short=False, sources=None) -> dict:
+    """Prepare source fixtures for inbound tests, including dependencies used by isolate()."""
     root = Path(root).resolve()
     project = Path(project).resolve(strict=True)
     cli = Path(cli).resolve(strict=True)
@@ -121,9 +121,16 @@ def seed(root: Path, project: Path, rows: list, cli: Path, *, short=False) -> di
 
     seed_root = root / "source-seed"
     seed_root.mkdir()
-    homes, ids, archives = seed_sources(seed_root, project, rows, cli)
+    available = set(COMMON) | {"grok-ide", "grok-agents", *READONLY}
+    wanted = available.copy() if sources is None else set(sources)
+    if not wanted or not wanted <= available:
+        raise ValueError("unknown or empty source selection")
+    if wanted & {"codex", "codex-desktop"}:
+        wanted.add("claude-code")
+    aliases = tuple(alias for alias in COMMON if alias in wanted)
+    homes, ids, archives = seed_sources(seed_root, project, rows, cli, aliases=aliases)
     origins = {}
-    for alias in COMMON:
+    for alias in aliases:
         source_home = homes[source_key(alias)]
         isolated_home = root / "sources" / alias
         isolated_home.parent.mkdir(parents=True, exist_ok=True)
@@ -174,9 +181,9 @@ def seed(root: Path, project: Path, rows: list, cli: Path, *, short=False) -> di
     }
     origins.update(_readonly_sources(root / "readonly", project, rows))
 
-    expected = set(COMMON) | {"grok-ide", "grok-agents", *READONLY}
-    if set(origins) != expected or len(origins) != 22:
-        raise RuntimeError(f"expected 22 source fixtures, found {len(origins)}")
+    origins = {alias: origin for alias, origin in origins.items() if alias in wanted}
+    if set(origins) != wanted:
+        raise RuntimeError(f"missing source fixtures: {wanted - set(origins)}")
     for alias, origin in origins.items():
         if origin["project"].resolve() != project or _canonical(origin["rows"]) != _canonical(rows):
             raise RuntimeError(f"source {alias} does not share the requested project and rows")

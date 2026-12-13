@@ -200,14 +200,23 @@ def exercise(root, source, target, mode, provider, model, project, home, marker,
         if not writable:
             assert path.read_bytes() == before and 'returnPoint' not in receipt
             continue
-        cli('return', '--migration', migration, '--backup-dir', root)
+        output = root / f'back-{index}'
+        cli('return', '--migration', migration, '--backup-dir', output)
+        path, = output.glob('return-*/target.json')
+        ref = json.loads(path.read_bytes())['continuation']
+        snapshot = SessionFlow.verify(path.parent / ref['snapshot'])
+        assert snapshot['provider'] == ref['provider'] == target
+        assert snapshot['native_session_id'] == ref['sessionId'] == (receipt.get('sessionId') or receipt['threadId'])
+        assert snapshot['raw_sha256'] == ref['rawSha256']
+        assert [(r['kind'], r['role'], r['text']) for r in snapshot['records']] == [
+            (r['kind'], r['role'], r['text']) for r in current]
         returned, history = inspect(sid)
         if source == 'claude-code':
             assert returned.startswith(before)
         assert history == original + [(r['role'], r['text']) for r in current[len(initial):]]
         cli('return', '--migration', migration, '--backup-dir', root)
         assert (returned, history) == inspect(sid)
-        emit(step='return', turn=index, exactDelta=True, idempotent=True)
+        emit(step='return', turn=index, exactDelta=True, idempotent=True, continuationVerified=True)
     if source in ('grok-ide', 'grok-agents'):
         branches = root / 'branches'
         for _ in range(2):

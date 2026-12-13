@@ -50,12 +50,17 @@ class SnapshotCompatibilityTests(unittest.TestCase):
             source = {'records': old['records'][:1], 'raw_sha256': 'seed',
                       'provider': 'dsh', 'native_session_id': 'original'}
             args = SimpleNamespace(migration=root, timeout=1, original_file=None, codex_home=None,
+                                   action='return', backup_dir=root,
                                    opencode_home=None, opencode_cli=None)
             for expected in (['placeholder', 'question', 'answer'], ['question', 'answer']):
                 receipt['returnPoint'] = locator
                 (root / 'target.json').write_text(json.dumps(receipt), encoding='utf-8')
                 returned = PortableMigration.automatic_delta(args, source)
                 self.assertEqual([row['id'] for row in returned['records']], expected)
+                run, archive = PortableMigration.return_directory(args)
+                saved = run / archive['continuation']['snapshot']
+                self.assertEqual(saved.with_name('native.jsonl').read_bytes(), raw)
+                self.assertEqual(SessionFlow.verify(saved)['records'], source['records'] + returned['records'])
                 locator['claudeProjection'] = SessionFlow.CLAUDE_PROJECTION
 
     def test_codex_return_accepts_runtime_context_but_detects_conflicting_text(self):

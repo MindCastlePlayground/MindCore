@@ -474,6 +474,14 @@ python mindcore.py return --original $claudeSnapshot --original-file $originalCl
 
 Claude Code 的增量会接在原历史链上，可用原 ID 执行 `claude --resume <ID>`。回迁逐字节保留原历史，包括已有的签名思考、加密记录和原生压缩段。使用原会话的账号和模型配置续聊。外部 Agent 生成的增量仅携带可读历史和压缩摘要。
 
+**核对接手端的历史。** 用 `return --migration` 回到原会话或新分支时，MindCore 先保存并校验本次计算增量所用的接手端记录。校验失败会停止写回。回迁目录的 `target.json` 在 `continuation` 中记录快照位置、接手端、会话 ID 和原始数据的 SHA-256。可以随时复查该次回迁的内容。
+
+```powershell
+python -B session_flow.py verify --snapshot "<回迁目录>\continuation\session.json"
+```
+
+快照保存客户端提供的会话原件或单会话导出，覆盖范围取决于该客户端。Claude 的会话专属工具文件和文件历史也会归档。签名和私有字段留在快照内，不插入其他模型的对话。每次回迁会占用额外磁盘空间，请把备份目录当作含有完整会话的私有数据保管。旧回执和直接传入独立快照的回迁仍按原方式使用。
+
 ## 生成按需加载的委派技能
 
 ```powershell

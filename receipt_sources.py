@@ -21,7 +21,7 @@ from test_transfer_matrix import canonical
 TIMEOUT = 60
 
 
-def seed_pool(run, marker):
+def seed_pool(run, marker, *, sources=None):
     """Seed the shared project and one reusable fixture per source alias."""
     if not re.fullmatch(r"MC[A-F0-9]{12}", marker):
         raise ValueError("invalid synthetic verification code")
@@ -37,7 +37,7 @@ def seed_pool(run, marker):
         SessionFlow.row("receipt-u2", "user", "Wait for my next question."),
         SessionFlow.row("receipt-a2", "assistant", "Ready."),
     ]
-    return {"project": project, "origins": seed(run, project, rows, cli, short=True), "cli": cli}
+    return {"project": project, "origins": seed(run, project, rows, cli, short=True, sources=sources), "cli": cli}
 
 
 class Source:
