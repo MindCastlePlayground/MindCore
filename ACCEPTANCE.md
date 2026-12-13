@@ -464,6 +464,8 @@ python -B live_acceptance.py agy --transfer --agy-desktop-store --compact after 
 
 `python -B test_codex_visible_copy.py` 在隔离库验证旧回迁补显示、重复回迁、再追加一轮、回执重开、原生分支与公开副本。每轮只向模型写一次正文。另执行 `python -B -m pytest -q test_codex_lineage.py test_agent_matrix.py test_snapshot_compat.py test_migration_resume.py`，46 项通过，覆盖旧快照、模型历史与显示不匹配、写入冲突及分支边界。未将这两次复验重复计入双轮矩阵。
 
+**中控台逐轮显示。** 在 Chrome 用独立 Codex 库和合成 DSH 增量测试。1400 像素宽用 Tab 和空格勾选，切换到公开副本时选项清空并隐藏，切回原会话后执行成功。390 像素宽度重新打开默认不勾选，方向键选择原生分支，按 Enter 提交。两次各核对 1 轮。再给 DSH 增加一条没有回答的问题，提交返回 HTTP 400，两个 Codex 文件长度和回执数均未变化。截图在本机 `.mindcore/turns-ui-urw50dhf/turns-*.png`。沿用 [Free UI Kits](https://www.pinterest.com/pin/866239309608227504/) 的设置分组，将显示选项放在回迁位置下方，便于窄屏在同一区域选择目的地和查看条件。
+
 **Codex Desktop → DSH → 公开历史副本。** 2026-12-13 在本机 `.mindcore/cc-visible-p7dq8ed6/` 用合成历史运行 `return --destination new --codex-visible-copy`。宿主读到两轮独立问答，分别来自迁出快照和 DSH 增量。向副本提问时没有附上随机码，原生 `gpt-6-luna` 准确答出只在 DSH 增量中出现的值。宿主再次读取有三轮。换回执目录重试得到同一 ID，回执可重新打开，原 Codex 文件与迁出快照逐字节一致。仅核对宿主轮次及续聊，未检查侧栏、窗口渲染或重启。
 
 在另一份隔离库中，来源含一条合成压缩段和一轮问答，DSH 追加一轮。副本用回执经 `opencode-go/gpt-6-luna` 真实续聊一次，答对随机码。重新读取的前五条记录类型、角色和内容一致，新增两条问答，原件未改。此例使用已有压缩段，没有调用摘要模型。离线复测可运行 `python -B test_codex_visible_copy.py`，覆盖换目录重试、分页读取、两端原件和错误参数。

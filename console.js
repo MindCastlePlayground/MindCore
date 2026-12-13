@@ -253,7 +253,12 @@ async function submit(event){
   const form=event.currentTarget, fd=new FormData(form), data=Object.fromEntries(fd)
   const op=form.id==='pool'?'quota':form.id
   if(op==='quota'){data.reset=new Date(data.reset).getTime()/1000;data.agents=fd.getAll('agents')}
-  if(op==='return'){data.projection=data.destination==='new'&&rf.projection.checked;if(data.destination!=='new')delete data['branch-model'];$('back').close()}
+  if(op==='return'){
+    data.projection=data.destination==='new'&&!rf.projection.disabled&&rf.projection.checked
+    data.visibleTurns=!rf.visibleTurns.disabled&&rf.visibleTurns.checked
+    if(data.destination!=='new')delete data['branch-model']
+    $('back').close()
+  }
   busy=true;preview();notify(op==='quota'?'正在保存…':'正在核对会话与回执，请保留页面…')
   try{
     const result=await api(op,data)
@@ -302,16 +307,21 @@ $('history').onclick=e=>{
   rf.destination.onchange=()=>{
     const existing=rf.destination.value!=='new'
     const info=$('codexReturnInfo')
+    const independent=rf.destination.value==='codex-visible-copy'
+    rf.visibleTurns.parentElement.hidden=rf.visibleTurns.disabled=!capabilities?.codex_visible_turns||independent
+    if(rf.visibleTurns.disabled)rf.visibleTurns.checked=false
     info.hidden=!codex
-    info.textContent=!codex?'':rf.destination.value==='codex-visible-copy'?
+    info.textContent=!codex?'':independent?
       '在独立会话中逐条查看迁出时的正文、压缩段和接手后的新增问答。签名、密文和工具状态留在原件。':
-      (existing?'追加到原会话。':'从迁出位置创建原生分支，保留原会话。')+'模型能使用新增问答，聊天列表不会逐条显示。'
+      (existing?'追加到原会话。':'从迁出位置创建原生分支，保留原会话。')+
+      (rf.visibleTurns.checked?'请先关闭目标线程。仅支持完整问答，新增内容不能包含压缩事件。':'模型能使用新增问答，聊天记录不会逐条显示。')
     $('branch').hidden=existing||codex
     rf.projection.disabled=existing||native
     rf.projection.required=!rf.projection.disabled
     model.disabled=existing||model.parentElement.hidden
     model.required=!existing&&open
   }
+  rf.visibleTurns.onchange=rf.destination.onchange
   rf.destination.onchange()
   $('back').showModal()
 }

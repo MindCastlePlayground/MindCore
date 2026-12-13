@@ -151,11 +151,22 @@ def test_console_visible_copy_requires_explicit_codex_source(tmp_path):
         for destination in ('original', 'new'):
             ordinary = view.command('return', dict(request, destination=destination))[0]
             assert '--codex-visible-copy' not in ordinary and '--destination=' + destination in ordinary
+            assert '--codex-visible-turns' not in ordinary
+            visible = dict(request, destination=destination, visibleTurns=True)
+            command = view.command('return', visible)[0]
+            assert '--codex-visible-turns' in command and '--destination=' + destination in command
+        assert row['codex_visible_turns'] == '--codex-visible-turns'
+        for invalid in (dict(request, visibleTurns=True), dict(visible, visibleTurns='false'),
+                        dict(visible, projection=True), {**visible, 'branch-model': 'other/model'}):
+            with pytest.raises(ValueError, match='显示回迁轮次'):
+                view.command('return', invalid)
         with pytest.raises(ValueError, match='回执已变化'):
             view.command('return', dict(request, sha256='old'))
         with pytest.raises(ValueError, match='原提供方'):
             view.command('return', {**request, 'branch-model': 'other/model'})
         item['source'] = 'claude-code'
+        with pytest.raises(ValueError, match='显示回迁轮次'):
+            view.command('return', visible)
         with pytest.raises(ValueError, match='Codex'):
             view.command('return', request)
 

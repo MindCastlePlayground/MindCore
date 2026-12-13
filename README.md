@@ -471,7 +471,7 @@ Antigravity 按原 ID 写回 `conversations/<ID>.db`。Grok 需使用新版 Mind
 
 Codex 回迁按原有顺序写入用户、助手和 compact 摘要，保留原线程日志中的加密记录。原线程尚未继续写入时，可用同一份迁移记录再次回迁，只追加目标端新增的内容。使用原模型提供方和模型配置运行 `codex resume <原线程ID>`，Codex 会把可加载的原加密条目和回迁内容带入下一次请求。默认仅写入模型历史。
 
-**让回迁的问答也出现在 Codex 轮次列表。** 关闭目标线程，保留迁出时的备份目录。若接手端新增的都是完整问答，可运行下列命令。选择原生分支时另加 `--destination new`。
+**让回迁的问答也出现在 Codex 轮次列表。** 关闭目标线程，保留迁出时的备份目录。若接手端新增的都是完整问答，在中控台打开“回迁”，选择原会话或原生分支，勾选“在 Codex 聊天记录中逐轮显示新增问答”。也可运行下列命令。选择原生分支时另加 `--destination new`。
 
 ```powershell
 python -B mindcore.py return --migration "<迁移目录>" --backup-dir ".mindcore\returns" --codex-visible-turns

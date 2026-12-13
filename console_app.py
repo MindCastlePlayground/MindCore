@@ -107,7 +107,8 @@ class Console:
                     route['manual_context'].update(return_mode=None, new_branch=None, return_input=None,
                                                    return_condition=None, requires_linked_cli=False)
             if self.offline.get(route['target'], True) is None:
-                route.update(relation='unverified', return_mode=None, new_branch=None, codex_visible_copy=None)
+                route.update(relation='unverified', return_mode=None, new_branch=None, codex_visible_copy=None,
+                             codex_visible_turns=None)
         self.clients = {r['source']: r['source_installation'] for r in self.routes}
         with store.connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS pools(name TEXT PRIMARY KEY, data TEXT NOT NULL)')
@@ -279,7 +280,7 @@ class Console:
                                         'compact_before','compact_after','source_file_condition','return_condition',
                                         'source_read_only','source_id_condition','target_condition','desktop_replay',
                                         'host_live','host_replay','host_return_replay','dispatch_desktop_replay',
-                                        'codex_visible_copy','host_copy_replay')}
+                                        'codex_visible_copy','host_copy_replay','codex_visible_turns','host_turn_replay')}
                     for r in self.routes]}
 
     def quota(self, data):
@@ -385,6 +386,11 @@ class Console:
             copy = destination == 'codex-visible-copy'
             args = ['return', '--migration', str(self.backups / item['name']),
                     '--destination=' + ('new' if copy else destination)]
+            if data.get('visibleTurns', False) is not False:
+                if (data['visibleTurns'] is not True or copy or target not in ('codex', 'codex-desktop')
+                        or data.get('branch-model') or data.get('projection')):
+                    raise ValueError('显示回迁轮次仅适用于 Codex 原会话或原生分支')
+                args.append('--codex-visible-turns')
             if copy:
                 if target not in ('codex', 'codex-desktop') or data.get('branch-model') or data.get('projection'):
                     raise ValueError('公开历史副本只适用于从 Codex 迁出的会话，沿用原提供方')
@@ -430,6 +436,16 @@ class Console:
                 receipt = Path(match[1].strip()).name if match else ''
                 if result.returncode:
                     err = result.stderr.decode('utf-8', 'replace')
+                    if op == 'return' and data.get('visibleTurns') is True:
+                        if '显示轮次需要' in err or '显示轮次仅支持' in err:
+                            outcome = '新增内容须从提问开始且每个问题都有回答，不能有压缩事件。要仅带回上下文，请取消勾选显示选项。'
+                        elif '分页日志' in err:
+                            outcome = '此线程缺少带序号的 Codex 分页日志，无法补写显示轮次。'
+                        elif '其他活动' in err or '已有其他新增内容' in err:
+                            outcome = '原会话已有其他活动，无法继续追加。请核对两边的历史，或另建公开历史副本。'
+                        else:
+                            outcome = '回迁轮次未核对通过。模型历史可能已写入，请保留备份，关闭目标线程后用同一记录重试。'
+                        raise ValueError(outcome)
                     if source == 'grok-bot' and op == 'transfer' and 'Grok Bot session index' in err:
                         outcome = '找不到唯一聊天。请核对 Grok Bot 侧栏 ID，并确认绑定的缓存目录中只有一份对应索引。'
                         raise ValueError(outcome)
@@ -548,6 +564,10 @@ class Console:
                         outcome = f"已创建 Codex 公开历史副本 {branch['threadId']}，核对通过 {branch['verifiedPublicRows']} 条记录"
                     else:
                         outcome = '已回迁至新会话 ' + (branch.get('threadId') or branch['sessionId'])
+                if op == 'return' and receipt and data.get('visibleTurns') is True:
+                    verified = json.loads((self.backups / receipt / 'target.json').read_bytes())
+                    label = '原会话' if data['destination'] == 'original' else '原生分支'
+                    outcome = f"已在 Codex {label}核对 {len(verified['verifiedTurnIds'])} 轮回迁问答 · {verified['threadId']}"
                 if op == 'return' and receipt and target in ('opencode', 'opencode-desktop') and data['destination'] == 'original':
                     delivery = json.loads((self.backups / receipt / 'target.json').read_bytes())['delivery']
                     outcome = {'queued': '已入队，原会话下次发言时载入',
