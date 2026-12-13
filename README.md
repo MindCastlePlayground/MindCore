@@ -457,7 +457,9 @@ python mindcore.py return --migration $transferDir --destination new --backup-di
 
 上次回迁写入的上下文可能没有轮次 ID。此时只有原线程新增部分与接手端增量开头完全一致，才能继承已回迁的部分并补齐后续内容。遇到分叉、原历史变化或客户端无法核对分支边界时，停止追加。原生中断提示保存在快照中，只有客户端明确标为宿主生成的提示才从新迁移的可读历史中排除。
 
-**在 Codex 里逐条查看接手端问答。** 对从 Codex CLI 或 Desktop 迁出的会话执行
+**在 Codex 里逐条查看接手端问答。** 在中控台的「本项目的流转」中找到从 Codex CLI 或 Desktop 迁出的记录，点击「回迁」，选择「公开历史副本 · 逐条查看」。完成后，找到带「公开历史副本」标记的新记录，点「续聊」即可接着工作。每次重新打开回迁窗口，默认仍选原会话。
+
+也可以在命令行执行
 
 ```powershell
 python mindcore.py return --migration $transferDir --destination new --codex-visible-copy --backup-dir .mindcore\backups

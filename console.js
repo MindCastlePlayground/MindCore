@@ -150,6 +150,7 @@ function renderMatrix() {
     '<br>完整历史和仅摘要两种模式均在独立配置下通过续聊、重启和回迁。')
   if(rows.some(r=>r.host_replay))notes.push('<strong>Codex Desktop</strong> · 完整历史和仅摘要均通过桌面应用的线程接口续聊并回迁，尚未验证窗口重启。')
   if(rows.some(r=>r.host_return_replay))notes.push('<strong>经 Aider 回迁</strong> · 迁出前压缩后，原线程和新分支均能答出新增内容。新增内容进入模型上下文，未逐条显示为聊天消息。')
+  if(rows.some(r=>r.host_copy_replay))notes.push('<strong>经 DSH 回迁</strong> · Codex Desktop 的公开历史副本可在宿主逐条读取问答，已验证续聊。')
   if(rows.some(r=>r.host_live))notes.push('<strong>同一项目的 Codex 线程</strong> · 获授权后可由桌面应用投递至空闲线程。MindCore 负责收件。')
   if(delegated.length)notes.push('<strong>委派后可见</strong> · '+delegated.map(r=>
     esc(r.target)+' '+esc(r.dispatch_desktop_replay.tested_version)).join('、')+
@@ -219,7 +220,7 @@ function render() {
   $('totals').innerHTML=['cli','desktop'].map(k=>'<div><div class="metric">'+names.filter(n=>state.clients[n].kind===k).length+'</div><small>'+(k==='cli'?'命令行':'桌面入口')+'</small></div>').join('')
   $('recordCount').textContent=state.records.length+' 次'
   $('history').innerHTML=state.records.map((r,i)=>{
-    const label=r.destination?(r.destination==='new'?'已回新会话':'已回原会话'):r.contextFile?'交接材料':r.chatFile?'手动导入':modes[r.mode]
+    const label=r.returnMethod==='codex-visible-copy'?'公开历史副本':r.destination?(r.destination==='new'?'已回新会话':'已回原会话'):r.contextFile?'交接材料':r.chatFile?'手动导入':modes[r.mode]
     const details=r.contextFile?'<p class="note">首问 · '+esc(r.openingPrompt)+'</p>':''
     const resume=r.via.length?'<button class="primary" data-resume="'+i+'">续聊</button>':''
     const action=r.destination?'':r.canReturn?'<button class="subtle" data-return="'+i+'">回迁</button>':
@@ -273,13 +274,19 @@ $('history').onclick=e=>{
   if(e.target.dataset.return===undefined)return
   const r=state.records[+e.target.dataset.return]
   $('return').reset();rf.namedItem('name').value=r.name
+  rf.sha256.value=r.sha256
   $('backInfo').textContent=r.target+' → '+r.source+' · '+(r.contextFile||r.chatFile||r.id)
   rf['chat-export'].parentElement.hidden=rf['chat-export'].disabled=!r.chatFile
   rf['takeout-chat'].parentElement.hidden=rf['takeout-chat'].disabled=!r.contextFile
   const route=state.routes.find(row=>row.source===r.source&&row.target===r.target)
-  const native=(route?.manual_context||route)?.new_branch==='native'
+  const capabilities=r.contextFile?route?.manual_context:route
+  const native=capabilities?.new_branch==='native'
+  const codex=!!capabilities?.codex_visible_copy
+  const copy=rf.destination.querySelector('[value="codex-visible-copy"]')
+  copy.hidden=copy.disabled=!codex
+  rf.destination.options[1].textContent=codex?'新会话 · 原生分支':'新会话'
   const open=r.source.startsWith('opencode'), model=rf['branch-model']
-  $('nativeBranch').hidden=!native
+  $('nativeBranch').hidden=!native||codex
   rf.projection.parentElement.hidden=native
   rf.projection.parentElement.lastChild.textContent=['grok-ide','grok-agents'].includes(r.source)?
     '新会话可保留开头摘要和完整公开问答，私有记录与附件留在原会话':'允许只带正文和压缩段的新分支'
@@ -287,7 +294,12 @@ $('history').onclick=e=>{
   model.placeholder=open?'填写 provider/model':'可选，填写 provider/model'
   rf.destination.onchange=()=>{
     const existing=rf.destination.value!=='new'
-    $('branch').hidden=existing
+    const info=$('codexReturnInfo')
+    info.hidden=!codex
+    info.textContent=!codex?'':rf.destination.value==='codex-visible-copy'?
+      '在独立会话中逐条查看迁出时的正文、压缩段和接手后的新增问答。签名、密文和工具状态留在原件。':
+      (existing?'追加到原会话。':'从迁出位置创建原生分支，保留原会话。')+'模型能使用新增问答，聊天列表不会逐条显示。'
+    $('branch').hidden=existing||codex
     rf.projection.disabled=existing||native
     rf.projection.required=!rf.projection.disabled
     model.disabled=existing||model.parentElement.hidden

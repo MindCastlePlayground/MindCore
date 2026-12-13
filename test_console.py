@@ -133,6 +133,33 @@ def test_desktop_evidence_follows_the_source_and_does_not_open_an_unconfigured_r
     assert all(r['target'] == 'zcode' and not r['live'] and r['relation'] == 'unverified' for r in delegated)
 
 
+def test_console_visible_copy_requires_explicit_codex_source(tmp_path):
+    clients = {'dsh': {}, 'codex-desktop': {}, 'codex': {}, 'claude-code': {}}
+    with patch('agent_matrix.inventory', return_value=clients):
+        view = Console(Jobs(tmp_path / 'jobs.db'), tmp_path, tmp_path / 'backup')
+    routes = view.state()['routes']
+    row, = [r for r in routes if r['host_copy_replay']]
+    assert (row['source'], row['target'], row['codex_visible_copy']) == (
+        'codex-desktop', 'dsh', '--codex-visible-copy')
+    item = dict(name='transfer-demo', source='codex-desktop', target='dsh',
+                canReturn=True, sha256='current')
+    request = dict(name=item['name'], destination='codex-visible-copy', sha256='current')
+    with patch.object(view, 'transfers', return_value=[item]):
+        command, source, target = view.command('return', request)
+        assert (source, target) == ('dsh', 'codex-desktop')
+        assert '--destination=new' in command and '--codex-visible-copy' in command
+        for destination in ('original', 'new'):
+            ordinary = view.command('return', dict(request, destination=destination))[0]
+            assert '--codex-visible-copy' not in ordinary and '--destination=' + destination in ordinary
+        with pytest.raises(ValueError, match='回执已变化'):
+            view.command('return', dict(request, sha256='old'))
+        with pytest.raises(ValueError, match='原提供方'):
+            view.command('return', {**request, 'branch-model': 'other/model'})
+        item['source'] = 'claude-code'
+        with pytest.raises(ValueError, match='Codex'):
+            view.command('return', request)
+
+
 def test_summary_form_and_host_scope(tmp_path):
     clients = {'dsh': {}, 'codex-desktop': {}, 'codex': {}, 'aider': {}}
     with patch('agent_matrix.inventory', return_value=clients):

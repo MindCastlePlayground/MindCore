@@ -99,7 +99,7 @@ class Console:
                     route['manual_context'].update(return_mode=None, new_branch=None, return_input=None,
                                                    return_condition=None, requires_linked_cli=False)
             if self.offline.get(route['target'], True) is None:
-                route.update(relation='unverified', return_mode=None, new_branch=None)
+                route.update(relation='unverified', return_mode=None, new_branch=None, codex_visible_copy=None)
         self.clients = {r['source']: r['source_installation'] for r in self.routes}
         with store.connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS pools(name TEXT PRIMARY KEY, data TEXT NOT NULL)')
@@ -184,6 +184,7 @@ class Console:
                 result.append({'name': p.parent.name, 'when': p.stat().st_mtime,
                                'sha256': hashlib.sha256(raw).hexdigest(), 'via': runners,
                                'destination': destination if returned else None, 'model': data.get('requestedModel'),
+                               'returnMethod': data.get('returnMethod') if returned else None,
                                'goBound': binding.get('codexProvider') == 'mindcore_go',
                                'source': data.get('sourceProvider'), 'target': data['provider'],
                                'id': data.get('threadId') or data.get('sessionId'), 'canReturn': can_return,
@@ -268,7 +269,8 @@ class Console:
                                         'new_branch','transport','native_resume_by_id','resume_model_condition','manual_context',
                                         'compact_before','compact_after','source_file_condition','return_condition',
                                         'source_read_only','source_id_condition','target_condition','desktop_replay',
-                                        'host_live','host_replay','host_return_replay','dispatch_desktop_replay')}
+                                        'host_live','host_replay','host_return_replay','dispatch_desktop_replay',
+                                        'codex_visible_copy','host_copy_replay')}
                     for r in self.routes]}
 
     def quota(self, data):
@@ -359,8 +361,19 @@ class Console:
             item = next((r for r in self.transfers() if r['name'] == data['name'] and r['canReturn']), None)
             if not item:
                 raise ValueError('当前项目未找到可回迁的记录')
+            if 'sha256' in data and data['sha256'] != item['sha256']:
+                raise ValueError('迁移回执已变化，请重新打开回迁选项')
             source, target = item['target'], item['source']
-            args = ['return', '--migration', str(self.backups / item['name']), '--destination=' + data['destination']]
+            destination = data['destination']
+            if destination not in ('original', 'new', 'codex-visible-copy'):
+                raise ValueError('未知的回迁位置')
+            copy = destination == 'codex-visible-copy'
+            args = ['return', '--migration', str(self.backups / item['name']),
+                    '--destination=' + ('new' if copy else destination)]
+            if copy:
+                if target not in ('codex', 'codex-desktop') or data.get('branch-model') or data.get('projection'):
+                    raise ValueError('公开历史副本只适用于从 Codex 迁出的会话，沿用原提供方')
+                args.append('--codex-visible-copy')
             if item.get('chatFile'):
                 args.extend(['--chat-export', str(self.chat_path(data.get('chat-export', '')))])
             if item.get('contextFile'):
@@ -508,9 +521,12 @@ class Console:
                                     '窗口显示待验证。原生私有状态和附件未迁入')
                     else:
                         outcome += f'。{label} 迁入回执未能确认目标独立目录与完整问答投影，窗口显示待验证'
-                if op == 'return' and receipt and data['destination'] == 'new':
+                if op == 'return' and receipt and data['destination'] in ('new', 'codex-visible-copy'):
                     branch = json.loads((self.backups / receipt / 'target.json').read_bytes())
-                    outcome = '已回迁至新会话 ' + (branch.get('threadId') or branch['sessionId'])
+                    if branch.get('returnMethod') == 'codex-visible-copy':
+                        outcome = f"已创建 Codex 公开历史副本 {branch['threadId']}，核对通过 {branch['verifiedPublicRows']} 条记录"
+                    else:
+                        outcome = '已回迁至新会话 ' + (branch.get('threadId') or branch['sessionId'])
                 if op == 'return' and receipt and target in ('opencode', 'opencode-desktop') and data['destination'] == 'original':
                     delivery = json.loads((self.backups / receipt / 'target.json').read_bytes())['delivery']
                     outcome = {'queued': '已入队，原会话下次发言时载入',
