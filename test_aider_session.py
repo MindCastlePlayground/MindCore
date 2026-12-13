@@ -35,11 +35,35 @@ class AiderSessionTests(unittest.TestCase):
         _, path = AiderSession.import_rows(self.home, self.project, self.rows, "source", "Title")
         with path.open("a", encoding="utf-8") as stream:
             stream.write("#### Follow-up\n\nNew answer.\n")
+        AiderSession.verify_import_prefix(path)
         _, rows, opaque, invalid = AiderSession.parse(path.read_bytes())
         self.assertEqual([row["text"] for row in rows],
                          ["Please inspect this.", "I found a small issue.", "Summary to retain.",
                           "Follow-up", "New answer."])
         self.assertEqual((opaque, invalid), (0, []))
+
+    def test_import_prefix_rejects_changed_markdown_with_identical_portable_rows(self):
+        _, path = AiderSession.import_rows(self.home, self.project, self.rows, "source", "Title")
+        original = path.read_bytes()
+        for text in (b"Please inspect this.", b"I found a small issue.", b"Summary to retain."):
+            with self.subTest(text=text):
+                edited = original.replace(text, b"Changed Markdown")
+                path.write_bytes(edited)
+                self.assertEqual(AiderSession.parse(edited)[1], self.rows)
+                with self.assertRaisesRegex(ValueError, "Markdown"):
+                    AiderSession.verify_import_prefix(path)
+
+    def test_import_prefix_requires_import_header_and_end_marker(self):
+        native = self.root / "native.md"
+        native.write_bytes(b"#### Native prompt\n\nNative answer.\n")
+        with self.assertRaisesRegex(ValueError, "MindCore 导入头"):
+            AiderSession.verify_import_prefix(native)
+
+        _, path = AiderSession.import_rows(self.home, self.project, self.rows, "source", "Title")
+        original = path.read_bytes()
+        path.write_bytes(original.removesuffix(b"# mindcore-imported-history-end\n"))
+        with self.assertRaisesRegex(ValueError, "MindCore 导入结束标记"):
+            AiderSession.verify_import_prefix(path)
 
     def test_real_aider_tool_block_banner_and_token_lines_are_not_reply_text(self):
         sid, path = AiderSession.import_rows(self.home, self.project, self.rows[:2], "source", "Title")

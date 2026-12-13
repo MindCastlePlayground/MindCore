@@ -22,11 +22,12 @@ import time
 from unittest.mock import patch
 
 import go_provider
-from agent_matrix import matrix
+from agent_matrix import matrix, receipt_runners
 from compaction import Compaction, cost, digest, summary_usage
 from compact_matrix_fixtures import isolate, seed
 from go_material import MODEL, build_prompt, check_response
 from mindcore import Cli, PortableMigration
+from mindcore_mcp import Server
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
 from test_cursor_archive import native_fixture
@@ -147,7 +148,8 @@ def invoke(*args):
 
 
 def target_profile(case, target, project):
-    home = case / "target"
+    folder = {"workbuddy": ".workbuddy", "zcode": ".zcode", "gemini-cli": ".gemini"}
+    home = case / folder.get(target, "target")
     if target == "grok-ide":
         home, *_ = native_fixture(home)
         workspace = home / "User/workspaceStorage/workspace-fixture/workspace.json"
@@ -157,6 +159,30 @@ def target_profile(case, target, project):
     elif target != "grok-app":
         home.mkdir()
     return home
+
+
+def check_resume(case, path, data, home, project):
+    """Exercise the real CLI through enqueue, without sending another prompt."""
+    target = data["provider"]
+    models = {"aider": "opencode-go/" + MODEL, "workbuddy": "fixture"}
+    for agent in receipt_runners(target):
+        options = ["--model", models[target]] if target in models else []
+        with patch.object(Server, "enqueue", return_value={"job_id": "fixture", "status": "queued"}) as enqueue:
+            invoke("call", "--state", case / "jobs.db", "--mode", "resume", "--to", agent,
+                   "--migration", path.parent, "--text", "Continue the fixture.", *options)
+        spec = enqueue.call_args.args[1]
+        check(spec["resume_session"] == (data.get("sessionId") or data["threadId"])
+              and spec["agent"] == agent and Path(spec["cwd"]) == project
+              and spec["model"] == models.get(target, data.get("requestedModel")),
+              "wrong receipt destination")
+        profile = spec["profile"]
+        addresses = [*profile.get("store_paths", {}).values()]
+        if target == "gemini-cli":
+            addresses = [Path(profile["store_paths"]["GEMINI_CLI_HOME"]) / ".gemini"]
+        if profile.get("home"):
+            addresses.append(profile["home"])
+        check(bool(addresses) and all(Path(value).is_relative_to(home) for value in addresses),
+              "wrong receipt store")
 
 
 def add_turn(case, target, home, data, project, cli, delta):
@@ -198,7 +224,7 @@ def run_case(case, source, target, mode, origins, cli, responses):
     origin = isolate(case, source, origins, cli)
     project = origin["project"]
     home = target_profile(case, target, project)
-    options = ["--model", OPEN_CODE_MODEL] if _return_alias(target) == "opencode" else []
+    options = ["--model", OPEN_CODE_MODEL] if _return_alias(target) in ("opencode", "zcode") else []
     with patch("go_provider.complete", responses.summary):
         invoke("transfer", "--from", source, *origin["address"], "--project", project, "--to", target,
                "--target-home", home, "--backup-dir", case / "operations",
@@ -228,6 +254,7 @@ def run_case(case, source, target, mode, origins, cli, responses):
     locator = point or {"targetHome": str(home), "project": str(project),
                         "targetOpenCodeDb": data.get("database")}
     projected = PortableMigration.target_history(data, locator, TIMEOUT, opencode_cli=cli)
+    check_resume(case, path, data, home, project)
     delta = responses.continue_from(projected)
     check(cost(projected) == plan["projectedBudget"], "wrong estimated cost for native history")
     add_turn(case, target, home, data, project, cli, delta)

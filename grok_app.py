@@ -109,7 +109,7 @@ class GrokAppHistory:
         return cls._list(cls._raw(home, app_id))
 
     @classmethod
-    def source(cls, home, session, *, paired=True):
+    def source(cls, home, session, *, paired=True, active=False):
         entry = cls.entry(home, session)
         project = cls._project(home, entry)
         data = cls._raw(home, session)
@@ -120,7 +120,9 @@ class GrokAppHistory:
                 "projectionVersion": 2}
         if (paired and project and entry.get("agentSessionId") and not cls.is_default(home)
                 and cls.independent(home)):
-            root = cls.writable_home(home)
+            # The host must be running for an API continuation. This path is
+            # read-only and still checks both histories and the index below.
+            root = cls._safe(Path(home).absolute()) if active else cls.writable_home(home)
             cli_id = cls._id(entry["agentSessionId"])
             path = cls._cli_path(root, project, cli_id)
             if path.is_file() and all(path.with_name(name).is_file() for name in ("summary.json", "chat_history.jsonl")):

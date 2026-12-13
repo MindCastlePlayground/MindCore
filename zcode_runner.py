@@ -26,7 +26,7 @@ def profile(settings):
     return {"transport": "zcode", "home": str(home)}
 
 
-def _validate(job, home):
+def validate(job, home):
     model = job.get("model")
     if not model or model.startswith(Runner.GO_PREFIX):
         raise AgentError("ZCode 需指定与独立配置匹配的 provider/model，未启用自动 Go 注入")
@@ -93,7 +93,7 @@ def _invoke(job, store, home):
 def run(job, store):
     try:
         home = ZCodeHistory.writable_home(profile(job["profile"])["home"])
-        _validate(job, home)
+        validate(job, home)
         session, reply = _invoke(job, store, home)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise AgentError("无法启动 ZCode 或核对独立配置、会话与模型，请关闭占用该库的窗口") from exc

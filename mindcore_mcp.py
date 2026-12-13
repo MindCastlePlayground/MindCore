@@ -264,7 +264,7 @@ class Server:
         if resume and (resume.startswith('-') or len(resume) > 256 or any(char.isspace() for char in resume)):
             raise AgentError('原生会话 ID 无效')
 
-    def dispatch(self, args):
+    def dispatch(self, args, *, migration=None):
         name = args['agent']
         if name not in self.profiles:
             raise AgentError(f'尚未配置 {name} 的启动方式')
@@ -311,6 +311,15 @@ class Server:
             resume = previous['session_id']
             if model is None:
                 model = spec.get('model')
+            if spec.get('migration'):
+                from migration_resume import MigrationResume
+                reference = spec['migration']
+                migration = MigrationResume(reference['directory'], name, expected=reference)
+        if migration:
+            if (mode != 'resume' or migration.agent != name or resume != migration.session
+                    or cwd != migration.project or args.get('handoff')):
+                raise AgentError('续聊方式、执行端、项目或会话 ID 与迁移回执不符')
+            model = migration.model(model)
         self.validate_session(resume)
         if 'codex_app_turn' in args:
             if mode != 'live' or name != 'codex-desktop' or not resume or not prompt.strip():
@@ -324,13 +333,17 @@ class Server:
         elif mode == 'live':
             profile, resume = self.live_profile(name, resume)
         else:
-            if name == 'agy' and resume_job:
+            if migration:
+                profile = migration.profile(self.profiles[name], model)
+            elif name == 'agy' and resume_job:
                 profile = Runner.resume_agy_profile(self.profiles[name], spec.get('profile', {}))
             else:
                 profile = Runner.profile(name, self.profiles[name])
             resume = self.native_session(name, profile, resume)
         spec = {**args, 'mode': mode, 'prompt': prompt, 'cwd': str(cwd), 'profile': profile, 'resume_session': resume,
                 'model': model}
+        if migration:
+            spec['migration'] = migration.reference
         if args.get('wake_caller'):
             route = self.callers.get(args.get('caller'))
             if not route or not route.get('session_id'):
@@ -356,6 +369,9 @@ class Server:
             spec['wake_route'] = {'agent': agent, 'mode': caller_mode, 'cwd': str(caller_cwd), 'resume_session': session,
                                   'profile': caller_profile, 'model': caller_model}
         result = self.enqueue(self.store, spec)
+        if migration:
+            result.update(session_id=resume, agent=name, target=migration.receipt['provider'],
+                          cwd=str(cwd), model=model, transport=profile['transport'])
         if 'codex_app_turn' in args:
             result.update(host_action='send_message_to_thread', sent_by_mindcore=False,
                           thread_id=resume, previous_turn_id=args['codex_app_turn'],
@@ -422,7 +438,7 @@ class Server:
         return cls.enqueue(store, {**route, 'prompt': prompt, 'wake_notification': True},
                            wake_parent=job_id, retry_wake=retry)
 
-    def invoke(self, name, args):
+    def invoke(self, name, args, *, migration=None):
         if self.compact_tools and name not in self.COMPACT_TOOLS:
             raise AgentError('精简 MCP 未公开此工具')
         want = self.TOOLS.get(name)
@@ -440,7 +456,7 @@ class Server:
             case 'matrix':
                 return matrix(**args)
             case 'dispatch':
-                return self.dispatch(args)
+                return self.dispatch(args, migration=migration)
             case 'status':
                 deadline = time.monotonic() + max(0, min(15, args.get('wait_seconds', 0)))
                 while True:
@@ -479,7 +495,7 @@ class Server:
                 failed = False
                 try:
                     result = self.invoke(params['name'], params.get('arguments', {}))
-                except (AgentError, OSError, ValueError, KeyError, sqlite3.Error) as error:
+                except (RuntimeError, OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError) as error:
                     result, failed = {'error': str(error)}, True
                 return {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False)}], 'isError': failed}
         return None
@@ -523,7 +539,7 @@ class TaskCLI:
         call.add_argument('--config', type=Path)
         call.add_argument('--to', dest='agent', required=True)
         call.add_argument('--mode', choices=('new', 'resume', 'live'), required=True)
-        call.add_argument('--cwd', type=Path, default=Path.cwd())
+        call.add_argument('--cwd', type=Path, help='工作目录。按迁移回执续聊时默认使用迁入项目')
         call.add_argument('--model')
         call.add_argument('--caller')
         call.add_argument('--parent-job-id', help='关联已有的直接上级委派任务')
@@ -535,6 +551,7 @@ class TaskCLI:
         session = call.add_mutually_exclusive_group()
         session.add_argument('--session', dest='resume_session')
         session.add_argument('--resume-job-id')
+        session.add_argument('--migration', type=Path, help='按迁移目录中的回执续接目标会话，仅用于 resume')
         task = call.add_mutually_exclusive_group(required=True)
         task.add_argument('--text')
         task.add_argument('--file', type=Path)
@@ -566,23 +583,37 @@ class TaskCLI:
             fields = Server.TOOLS[operation][1]
             data = {key: value for key, value in vars(args).items() if key in fields and value is not None}
             roots = [Path.cwd().resolve()]
+            store = Jobs(args.state)
+            migration = None
             if calling:
                 if args.codex_app_turn is not None and args.bridge_home:
                     raise AgentError('请选择 Codex Desktop 宿主收件或 Bridge 管道绑定中的一种')
                 data['prompt'] = args.text if args.text is not None else args.file.read_text(encoding='utf-8')
-                data['cwd'] = str(args.cwd.resolve(strict=True))
+                if args.migration:
+                    if args.mode != 'resume' or args.handoff or args.bridge_home or args.codex_app_turn:
+                        raise AgentError('--migration 仅用于按回执续聊，不能同时指定交接文件或原位投递参数')
+                    from migration_resume import MigrationResume
+                    migration = MigrationResume(args.migration, args.agent)
+                    data['resume_session'] = migration.session
+                cwd = args.cwd or (migration.project if migration else None)
+                if cwd is None and args.resume_job_id:
+                    previous = store.spec(args.resume_job_id)
+                    if previous.get('migration') and previous.get('caller') == args.caller:
+                        cwd = Path(previous['cwd'])
+                cwd = cwd or Path.cwd()
+                data['cwd'] = str(cwd.resolve(strict=True))
                 roots.append(Path(data['cwd']))
                 if args.handoff:
                     handoff = args.handoff.resolve(strict=True)
                     data['handoff'] = str(handoff)
                     roots.append(handoff)
-            server = Server(Jobs(args.state), getattr(args, 'config', None), roots)
+            server = Server(store, getattr(args, 'config', None), roots)
             if calling:
                 server.bridge_home = args.bridge_home or server.bridge_home or DEFAULT_HOME
-            result = server.invoke(operation, data)
+            result = server.invoke(operation, data, migration=migration)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
-        except (AgentError, OSError, ValueError, KeyError, sqlite3.Error) as error:
+        except (RuntimeError, OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError) as error:
             print(f'MindCore：{error}', file=sys.stderr)
             return 1
 

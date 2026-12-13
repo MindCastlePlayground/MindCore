@@ -72,7 +72,8 @@ class Runner:
 
     @classmethod
     def prompt(cls, job):
-        if job.get('wake_notification') or job.get('text_only'):
+        # A migrated conversation continues in the user's voice, even on later turns.
+        if job.get('migration') or job.get('wake_notification') or job.get('text_only'):
             return job['prompt']
         # These clients derive sidebar titles from the start of the first user message.
         if job.get('agent') in ('zcode', 'dsh', 'dsh-desktop', 'kimi-code', 'kimi-desktop'):
@@ -89,6 +90,22 @@ class Runner:
         if not path:
             raise AgentError(f'找不到 Agent 启动程序 {name}')
         return path
+
+    @staticmethod
+    def store_paths(kind, home, database=None):
+        if kind == 'opencode':
+            if home is None:
+                return {'OPENCODE_DB': str(database)}
+            env = OpenCodeSession._environment(home)
+            return {k: env[k] for k in ('XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME',
+                    'XDG_CACHE_HOME', 'OPENCODE_CONFIG_DIR', 'OPENCODE_DB', 'OPENCODE_DATA_DIR')}
+        variables = {'codex': 'CODEX_HOME', 'claude': 'CLAUDE_CONFIG_DIR', 'dsh': 'DSH_HOME',
+                     'grok': 'GROK_HOME', 'kimi': 'KIMI_CODE_HOME', 'gemini': 'GEMINI_CLI_HOME',
+                     'aider': 'MINDCORE_AIDER_HOME'}
+        if kind == 'gemini' and home.name != '.gemini':
+            raise AgentError('Gemini CLI 只读取用户目录下的 .gemini，请把会话目录指定为 <独立目录>/.gemini')
+        directory = home.parent if kind == 'gemini' else home
+        return {variables[kind]: str(directory.resolve())}
 
     @staticmethod
     def agy_directories(args):
@@ -173,12 +190,23 @@ class Runner:
                 any(char in arg for char in '%!"&|<>^\r\n') for arg in command
             ):
                 raise AgentError('Windows 包装器仅支持 ACP 和普通启动参数，请指定实际可执行文件')
+        env = cls.environment(profile)
+        return subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=(subprocess.PIPE if profile['transport'] in
+                                                               ('codex', 'claude') else subprocess.DEVNULL),
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                                encoding='utf-8', errors='strict', bufsize=1)
+
+    @classmethod
+    def environment(cls, profile):
         allowed = cls.SYSTEM_ENV | cls.CLI_ENV.get(profile['transport'], set()) | set(profile.get('inherit_env', ()))
         env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
         for key, value in profile.get('env', {}).items():
             env[key] = os.path.expandvars(value)
         for name in profile.get('omit_env', ()):
             env.pop(name, None)
+        # Paths captured in a receipt are literal, not profile templates.
+        env.update(profile.get('store_paths', {}))
         if profile.get('go_model'):
             from go_provider import api_key
             try:
@@ -196,11 +224,7 @@ class Runner:
                         'baseURL': cls.GO_URL, 'apiKey': '{env:OPENCODE_GO_API_KEY}',
                     }}},
                 })
-        return subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=(subprocess.PIPE if profile['transport'] in
-                                                               ('codex', 'claude') else subprocess.DEVNULL),
-                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-                                encoding='utf-8', errors='strict', bufsize=1)
+        return env
 
     @classmethod
     def run(cls, job, store):

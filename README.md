@@ -61,6 +61,26 @@ python mindcore.py call --mode live --to claude-desktop --session $claudeSession
 
 Codex 旧管道绑定使用 `--codex-pipe` 与 `--codex-thread`。当前本机旧管道探测失败。`live` 失败会返回错误，用户可自行决定是否改用后台续接。
 
+### 用迁移回执接着聊
+
+把 `$migration` 设为这次 `transfer` 生成的 `transfer-…` 目录，其中有 `target.json` 和 `source/session.json`。下例接手迁入 Antigravity Desktop 独立库的会话。先关闭使用该库的桌面实例，再明确选择原厂 `agy` 后台运行时。无需复制会话 ID、修改 `AGY_HOME` 或切换工作目录。
+
+```powershell
+$first = python mindcore.py call --mode resume --to agy --migration $migration --caller review --text '从上次停下的地方继续，列出剩余风险' | ConvertFrom-Json
+python mindcore.py job status $($first.job_id) --wait-seconds 15
+```
+
+按回执接手和随后按任务号续聊时，MindCore 原样发送你的提问，不附加子任务的委派指令。第一轮结束后，可用同一调用方和任务号续聊。命令默认沿用迁入项目。若使用非默认 `--state` 或 `--config`，后续命令也要指定同一份。
+
+```powershell
+python mindcore.py call --mode resume --to agy --resume-job-id $($first.job_id) --caller review --text '只给出最优先处理的一项'
+```
+
+- 用 `matrix --local --from <来源> --to <迁入端>` 查“回执续聊”列。`migration_resume_via` 列出可填入 `call --to` 的执行端。`—` 表示没有这条后台接手路径。Grok Build IDE、Agents Window 和 Void 可以接收历史，需在各自客户端继续。
+- 入队前核对原始快照、目标项目、原生会话库、会话 ID 或历史文件，以及迁入时的历史前缀。后续任务还核对回执内容。显式 `--cwd`、启动配置与回执冲突，或旧回执缺少必要信息时停止。可另行核实原生 ID 后使用 `--session`。`--migration` 与 `--session`、`--resume-job-id`、`--handoff` 互斥，只用于 `resume`。需要向已打开的窗口发消息时另选 `live`。
+- 续聊模型优先用本次指定的 `--model`，其次沿用上次任务或迁入时登记的模型。`--compact-model` 只负责摘要。Aider 要显式选 `--model opencode-go/kimi-k3` 等 Go 模型。WorkBuddy 和 ZCode 的后台配置目录分别须为独立用户目录下的 `.workbuddy` 和 `.zcode`。ZCode 迁入时用 `--model provider/model` 绑定模型，已有会话须与原生绑定一致。
+- 从 TRAE IDE 或 Gemini App 导出的历史可凭新回执在接收端续聊，源端保持只读。可回迁的来源用同一目录[带回新增问答](#把续聊内容迁回原会话)。回执和源快照请一并保存。
+
 ### 在 Codex Desktop 内向另一个已打开的线程发任务
 
 这是 Codex 官方工具和 MindCore 配合使用的路径。**发送由桌面宿主完成，MindCore 负责登记、核对和收件。** 需要用户明确授权，发起端须能使用 `read_thread` 和 `send_message_to_thread`，且当前进程有宿主提供的 `CODEX_THREAD_ID`。仅支持本机可读取的目标会话。插件生成命令见 `python mindcore.py plugin --help`。
@@ -79,7 +99,7 @@ python mindcore.py call --to codex-desktop --mode live --session $targetId --cod
 
 ### 选择计费渠道
 
-默认走所选 Agent 的原生配置。显式使用 OpenCode Go 时，只从进程或 Windows 当前用户环境读取 `OPENCODE_GO_API_KEY`。Codex 迁入和首次续接都要显式指定 Go，保留同一提供方。Kimi 的 Go 配置只注入执行进程。Aider 使用独立历史文件，续接标识是 `aider-file:…`，当前运行入口只接受 Go。
+默认走所选 Agent 的原生配置。显式使用 OpenCode Go 时，只从进程或 Windows 当前用户环境读取 `OPENCODE_GO_API_KEY`。Codex 使用 Go 时需在迁入时明确选择。按迁移回执续聊会沿用已登记的提供方，直接按会话 ID 续接时也要显式指定同一提供方。Kimi 的 Go 配置只注入执行进程。Aider 使用独立历史文件，续接标识是 `aider-file:…`，当前运行入口只接受 Go。
 
 ```powershell
 python mindcore.py call --mode new --to kimi-code --model opencode-go/kimi-k3 --text '检查 README 的启动步骤'
@@ -320,7 +340,7 @@ python mindcore.py transfer --from claude-code --session $claudeId --to opencode
 
 Antigravity CLI 默认使用 `~/.gemini/antigravity-cli`。本机目录名含 `1.1.22`，实际 `agy --version` 返回 `1.5.10`。迁移时用 `--source-home` 或 `--target-home` 指定会话目录。`agy acp --help` 支持用 `--gemini-dir` 指向父目录，再用 `--app-data-dir` 指定子目录名。MindCore 启动 ACP 时会把显式指定的目录转换成这两个参数。
 
-要用 CLI 接着聊一条迁入独立桌面库的会话，请先关闭使用该库的桌面实例。将下面的目录换成迁移时的 `--target-home`，把 `$sessionId` 设为回执中的 `sessionId`，`$project` 设为迁入时的项目目录。示例提交一次后台续聊，使用原厂模型。MindCore 会读取 `AGY_HOME` 并为 ACP 指定会话库，直接运行原厂 `agy` 不会据此切换目录。
+有迁移目录时可直接[用迁移回执接着聊](#用迁移回执接着聊)。只有会话 ID 时，请先关闭使用该独立库的桌面实例。将下面的目录换成迁移时的 `--target-home`，把 `$sessionId` 设为回执中的 `sessionId`，`$project` 设为迁入时的项目目录。示例提交一次后台续聊，使用原厂模型。MindCore 会读取 `AGY_HOME` 并为 ACP 指定会话库，直接运行原厂 `agy` 不会据此切换目录。
 
 ```powershell
 $previousHome = $env:AGY_HOME
@@ -336,7 +356,7 @@ try {
 
 Grok Build 默认使用 `~/.grok`，也接受 `GROK_HOME`。Grok 的原生压缩摘要可能存于会话目录下的 `compaction_checkpoints`。提供原目录中的 `updates.jsonl` 可以一起读取和备份这些检查点。[Antigravity CLI 恢复会话](https://antigravity.google/docs/cli/commands/resume) · [Grok Build 会话文档](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/17-sessions.md)
 
-Gemini CLI 的源目录和目标目录默认为 `~/.gemini`。设置 `GEMINI_CLI_HOME` 时，使用该目录下的 `.gemini`。从独立日志或缺少项目索引的旧目录读取时，传入 `--project` 指定工作区。压缩摘要和空压缩点保存为 Gemini 历史记录，以便重开后仍可读且可进入模型上下文。旧版完整 JSON 可迁出。需要回迁时，先用新版 Gemini CLI 打开旧会话，生成 JSONL 后再启动迁移。[Gemini CLI 会话管理](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/session-management.md)
+Gemini CLI 的源目录和目标目录默认为 `~/.gemini`。设置 `GEMINI_CLI_HOME` 时，使用该目录下的 `.gemini`。要通过原生 CLI 压缩或按回执续聊，独立库须按 `<独立目录>/.gemini` 命名。从独立日志或缺少项目索引的旧目录读取时，传入 `--project` 指定工作区。压缩摘要和空压缩点保存为 Gemini 历史记录，以便重开后仍可读且可进入模型上下文。旧版完整 JSON 可迁出。需要回迁时，先用新版 Gemini CLI 打开旧会话，生成 JSONL 后再启动迁移。[Gemini CLI 会话管理](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/session-management.md)
 
 ```powershell
 python mindcore.py transfer --from agy --session $agyId --to grok --backup-dir .mindcore\backups

@@ -25,6 +25,45 @@
 
 **复测口径。** 逐个方向取最后一次执行结果。加入 Void 读写前，正向首轮 224/225，Antigravity Desktop → OpenCode 在并发导出时报错，单独复测通过。原会话回迁首轮 81/100，修复 Aider 历史解析后，分别以 Aider 作来源和目标复测，各通过 10/10，交集为 Aider 自身。原始报告在本机 `.mindcore/transfer-matrix/`，正向对应 `run-20261212T194634848243Z` 和 `run-20261212T195321516601Z`，回迁对应 `roundtrip-20261212T194801945131Z`、`roundtrip-20261212T195813543470Z` 和 `roundtrip-20261212T200412040170Z`。
 
+<a id="receipt-resume"></a>
+
+### 凭迁移回执接手，再按任务号续聊
+
+**离线检查。** `python -B test_compact_matrix.py --offline --workers 8` 通过 880/880 个存储组合，覆盖 440 个方向的迁前和迁后压缩。22 个来源可向 17 个有后台续聊入口的目标迁移，共 374 个方向。5 个桌面目标还可以显式选择配对的 CLI，因此每种压缩时机有 484 种执行选择，两种时机合计 968 次。测试运行实际 CLI，在入队前拦截任务，核对执行端、项目、会话 ID 或历史文件、模型和会话库目录。覆盖 16 个不同执行端，未调用模型或打开窗口。调整模型与历史检查后，另用 Gemini App 迁前压缩复测 Codex Desktop、OpenCode Desktop、Aider、ZCode、Kimi Desktop，5/5 通过。
+
+**12 个方向通过真实后台续聊，共 24 轮。** 用临时项目和合成历史，随机口令只写在迁出前的对话中。首次 `call --mode resume --migration` 从回执确定项目和会话，第二次按 `--resume-job-id` 接续。每轮都经后台进程执行，核对模型答复、原生 ID 或 Aider 文件、目标新增记录、收件和确认。执行环境故意指向另一个空目录，确认没有读写该目录。前两次试验的第二轮显式传入相同项目，其余十次省略项目，按任务记录恢复。
+
+| 来源 → 接收端 | 摘要处理 | 实际续聊 | 回迁检查 |
+| --- | --- | --- | --- |
+| Gemini App → Aider | 迁前 Go，522 个 token | Go `kimi-k3` | 原导出文件不变 |
+| TRAE IDE → Aider | 完整历史 | Go `kimi-k3` | 原导出文件不变 |
+| Claude Code → agy CLI | 迁后 agy 原生 | agy 原生 | 原 ID |
+| Claude Code → Antigravity Desktop 库 | 迁后 Go，459 个 token | 指定 `agy`，原生 ACP | 原 ID |
+| Claude Code → Kimi Code | 迁前 Go，563 个 token | Go `kimi-k3` | 原 ID |
+| Claude Code → Codex | 完整历史 | Go `gpt-6-luna` | 原 ID |
+| Claude Code → OpenCode | 完整历史 | Go `kimi-k3` | 原 ID |
+| Grok Build IDE → agy CLI | 迁后 agy 原生 | agy 原生 | 原 ID 和新分支 |
+| Grok Build Agents Window → Antigravity Desktop 库 | 迁前 Go，440 个 token | 指定 `agy`，原生 ACP | 原 ID 和新分支 |
+| agy CLI → Aider | 迁前 agy 原生 | Go `kimi-k3` | 原 ID |
+| Grok Build IDE → Kimi Code | 完整历史 | Go `kimi-k3` | 原 ID 和新分支 |
+| Grok Build Agents Window → agy CLI | 完整历史 | agy 原生 | 原 ID 和新分支 |
+
+10 个可回迁的方向每轮只追加一问一答，逐轮重复回迁，原记录和上次已写入的部分均保持不变。前 10 个方向核对了提问内容和模型答复。移除回执续聊中的子任务指令后，最后两个方向还逐字核对了目标历史中的用户原话，矩阵以 `exact_prompt_verified` 标记。普通任务委派保留原有指令。
+
+4 个以 Grok Build 为来源的方向均另建了新分支，两次执行得到同一个新 ID，完整问答一致。这些测试读写独立合成库，未打开已登录的 Grok Build 窗口。`agy` 读取独立桌面库也不证明桌面窗口可见。
+
+**用量。** 上表 4 次 Go 摘要统一用 `kimi-k3`，共报告 1,984 个 token。24 轮续聊中，10 轮用 agy 原生模型，14 轮用显式 Go 模型。续聊和 agy 原生摘要未统一取得 token 数，仍按未知记录。实测中另有两次 agy 原生摘要用于发现和定位下述问题，用量未知。这里的用量与[分组压缩矩阵](#compact-matrix)分别统计。
+
+**agy 迁前压缩后回迁。** 首次运行发现 agy 1.5.10 打开来源库后，SQLite 快照在偏移 27、95、98、99 处发生变化，表结构、所有表的记录及会话 ID 均相同。回迁现在只允许 SQLite 文件头的变更计数、版本校验计数和写入库版本在首次追加前发生差异。其余字节仍参与检查。写入前再次核对加锁后的快照。修复后通过上表最后一项，原始快照保持不变。`test_agy_session.py` 另测其他头字段、原有步骤和私有记录被修改时的处理。
+
+**复测。** `test_receipt_replay.py` 只在显式提供 `--run-billable` 时运行。可用下列命令分别核对两种压缩时机和两类 Grok Build 会话。测试会消耗对应额度并在结束后清理临时库。
+
+```powershell
+python -B -u test_receipt_replay.py --run-billable --source agy --target aider --compact before --compact-provider native
+python -B -u test_receipt_replay.py --run-billable --source grok-ide --target agy --compact after --compact-provider native
+python -B -u test_receipt_replay.py --run-billable --source grok-agents --target agy-desktop --compact before --compact-provider opencode-go
+```
+
 <a id="compact-matrix"></a>
 
 ### 迁前和接收后压缩 · 440 个方向各测两次

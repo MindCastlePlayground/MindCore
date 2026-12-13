@@ -47,12 +47,12 @@ class Codex:
     SOURCE = 'claude'
     SESSIONS = 'SESSIONS'
 
-    def __init__(self, home, timeout):
-        self.cli = shutil.which('codex.exe') or shutil.which('codex')
+    def __init__(self, home, timeout, profile=None):
+        self.cli = profile['command'] if profile else shutil.which('codex.exe') or shutil.which('codex')
         if not self.cli:
             raise ValueError('找不到 Codex CLI')
-        self.env = {**os.environ, 'CODEX_HOME': str(home)}
-        self.options = []
+        self.env = Runner.environment(profile) if profile else {**os.environ, 'CODEX_HOME': str(home)}
+        self.options = list(profile.get('args', ())) if profile else []
         self.timeout = timeout
         self.events = queue.Queue()
         self.pending = []
@@ -502,8 +502,8 @@ class PortableMigration:
         return (override or Path(os.environ.get(variable, Path.home() / folder))).resolve()
 
     @staticmethod
-    def codex_source(home, session, timeout):
-        with Codex(home.resolve(strict=True), timeout) as codex:
+    def codex_source(home, session, timeout, *, profile=None):
+        with Codex(home.resolve(strict=True), timeout, profile=profile) as codex:
             thread = codex.read(str(UUID(session)))
         if thread['status']['type'] == 'active' or not thread['path']:
             raise ValueError('Codex 会话正在运行或缺少本地历史文件')
@@ -788,14 +788,16 @@ class PortableMigration:
         cls.save_return_point(args, receipt, data, source, home, project, rows)
         if 'returnPoint' in receipt and mapping['sourceCwd']:
             receipt['returnPoint']['originalProject'] = mapping['sourceCwd']
-        Archive.json(run / 'target.json', receipt)
         if args.target in ('kimi-code', 'kimi-desktop'):
             try:
                 model = KimiSession.bind(home, project, session, path, args.model, args.timeout)
             except (AgentError, OSError, ValueError) as error:
+                receipt['modelBindingFailed'] = True
+                Archive.json(run / 'target.json', receipt)
                 raise ValueError(f'Kimi 会话 {session} 已写入，原生模型绑定失败：{error}') from None
             if model:
                 print(f'Kimi 已绑定模型 {model}')
+        Archive.json(run / 'target.json', receipt)
         return 0
 
     @staticmethod
@@ -819,11 +821,13 @@ class PortableMigration:
         return hashlib.sha256(json.dumps(rows, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
 
     @classmethod
-    def target_history(cls, receipt, locator, timeout, initial=False, opencode_cli=None):
+    def target_history(cls, receipt, locator, timeout, initial=False, opencode_cli=None, *, resume_profile=None):
+        resume = resume_profile is not None
         provider = receipt['provider']
         kind = SessionFlow.FORMATS[provider]
         session = receipt.get('sessionId') or receipt['threadId']
         home = Path(locator['targetHome']) if locator.get('targetHome') else None
+        actual_project = None
         if kind == 'grok-agents':
             from grok_agents_return import target_history
             raw = target_history(home, session, Path(locator['project']))
@@ -841,7 +845,8 @@ class PortableMigration:
                 raise ValueError('Grok Build IDE 目标项目已改变、仍在生成或会话状态不完整')
             hint = session
         elif kind in ('void', 'zcode', 'workbuddy', 'grok-app'):
-            raw, _, _ = cls.RETURN_ADAPTERS[kind].source(home, session)
+            kwargs = {'active': True} if kind == 'grok-app' and resume else {}
+            raw, actual_project, _ = cls.RETURN_ADAPTERS[kind].source(home, session, **kwargs)
             if kind == 'grok-app':
                 snap = json.loads(raw)
                 if not snap.get('cliSnapshot') or snap.get('agentSessionId') != receipt.get('agentSessionId'):
@@ -849,17 +854,33 @@ class PortableMigration:
             hint = session
         elif kind == 'opencode' and not initial:
             executable = opencode_cli or (Path(locator['opencodeCli']) if locator.get('opencodeCli') else None)
-            raw = OpenCodeSession.export_session(home, Path(locator['project']), session, executable,
-                                                 locator.get('targetOpenCodeDb')).encode('utf-8')
+            raw = OpenCodeSession.export_session(
+                home, Path(locator['project']), session, executable, locator.get('targetOpenCodeDb'),
+                environment=Runner.environment(resume_profile) if resume else None,
+            ).encode('utf-8')
+            if resume:
+                exported = json.loads(raw)
+                info = exported['info']
+                location = info.get('location') or exported.get('location') or {}
+                actual_project = location.get('directory') or info.get('directory')
             hint = None
         else:
             if kind == 'codex':
-                path, _, _ = cls.codex_source(home, session, timeout)
+                path, actual_project, _ = cls.codex_source(home, session, timeout, profile=resume_profile)
+            elif resume:
+                reader = ClaudeSession if kind == 'claude' else cls.FILE_ADAPTERS[kind]
+                path, actual_project, _ = reader.source(home, session)
+                if kind == 'aider':
+                    AiderSession.verify_import_prefix(path)
+                if kind != 'gemini' and path.resolve(strict=True) != Path(receipt['path']).resolve(strict=True):
+                    raise ValueError('目标会话路径与迁移回执不一致')
             elif kind == 'gemini' and not initial:
                 path, _, _ = GeminiSession.source(home, session)
             else:
                 path = Path(receipt['export' if kind == 'opencode' else 'path'])
             raw, hint = SessionFlow.read(path, provider)
+        if resume and (not actual_project or Path(actual_project).resolve(strict=True) != Path(locator['project'])):
+            raise ValueError('目标会话的原生项目与迁移回执不一致')
         native = SessionFlow.projection(raw, provider, hint, claude_version=locator.get(
             'claudeProjection', SessionFlow.CLAUDE_BEFORE_PLACEHOLDER_FILTER))
         if native['invalid_lines'] or native['native_session_id'] != session:
@@ -867,24 +888,32 @@ class PortableMigration:
         return native['records']
 
     @classmethod
-    def save_return_point(cls, args, receipt, data, source, home, project, projected=None):
+    def can_return(cls, args, receipt, data, source):
         kind = SessionFlow.FORMATS[data['provider']]
         if kind not in ('codex', 'claude', 'opencode', 'cursor', 'grok-agents') and kind not in cls.RETURN_ADAPTERS:
-            return
+            return False
         if kind == 'grok-agents' and receipt['grokAgentsState']['issues']:
-            return
+            return False
         if kind == 'cursor':
             from cursor_return import independent
             if args.source_file or not independent(args.source_home) or receipt['grokIdeState']['issues']:
-                return
+                return False
         if kind == 'void' and (args.source_file or not args.source_home or VoidHistory.is_default(args.source_home)):
-            return
+            return False
         if kind == 'zcode' and (args.source_file or not ZCodeHistory.supports_return(args.source_home)):
-            return
+            return False
         if kind == 'grok-app' and (args.source_file or not args.source_home or not json.loads(source).get('cliSnapshot')):
-            return
+            return False
         if kind == 'workbuddy' and (args.source_file or not args.source_home or
                 args.source_home.resolve().is_relative_to((Path.home() / '.workbuddy').resolve())):
+            return False
+        return True
+
+    @classmethod
+    def save_return_point(cls, args, receipt, data, source, home, project, projected=None):
+        kind = SessionFlow.FORMATS[data['provider']]
+        returning = cls.can_return(args, receipt, data, source)
+        if not returning and receipt['provider'] not in (*Runner.DEFAULTS, 'agy-desktop'):
             return
         projected = data['records'] if projected is None else projected
         locator = {'project': str(project), 'rowCount': len(projected),
@@ -899,6 +928,9 @@ class PortableMigration:
             locator['targetOpenCodeDb'] = receipt['database']
         if args.opencode_cli:
             locator['opencodeCli'] = str(args.opencode_cli.resolve())
+        if not returning:
+            cls.seal_prefix(args, receipt, locator, projected, 'resumePoint')
+            return
         if kind == 'codex' and not args.source_file:
             locator['originalCodexHome'] = str((args.source_home or args.codex_home).resolve())
         if kind == 'opencode':
@@ -950,6 +982,10 @@ class PortableMigration:
                 locator['originalAiderHome'] = str(source_home)
             if kind == 'gemini' and not args.source_file:
                 locator['originalGeminiHome'] = str(source_home)
+        cls.seal_prefix(args, receipt, locator, projected, 'returnPoint')
+
+    @classmethod
+    def seal_prefix(cls, args, receipt, locator, projected, field):
         try:
             prefix = cls.target_history(receipt, locator, args.timeout, initial=True)[:locator['rowCount']]
             keys = ('kind', 'role', 'text')
@@ -957,10 +993,21 @@ class PortableMigration:
                     != [tuple(row[key] for key in keys) for row in projected]):
                 raise ValueError('目标会话的起始正文和压缩段与迁出的内容不一致')
         except (OSError, ValueError, KeyError, RpcError, subprocess.SubprocessError) as error:
-            print(f'自动回迁不可用：{error}。可用续聊前后的快照执行回迁。', file=sys.stderr)
+            if field == 'resumePoint':
+                print(f'无法按回执续聊，{error}', file=sys.stderr)
+            else:
+                print(f'自动回迁不可用：{error}。可用续聊前后的快照执行回迁。', file=sys.stderr)
             return
         locator['prefixSha256'] = cls.history_digest(prefix)
-        receipt['returnPoint'] = locator
+        receipt[field] = locator
+
+    @classmethod
+    def verify_prefix(cls, records, locator):
+        length = locator['rowCount']
+        if type(length) is not int or length < 1 or len(records) < length or (
+                cls.history_digest(records[:length]) != locator['prefixSha256']):
+            raise ValueError('目标会话的起始历史与迁出时不一致，操作已停止')
+        return length
 
     @classmethod
     def automatic_delta(cls, args, source):
@@ -977,9 +1024,7 @@ class PortableMigration:
             if getattr(args, 'chat_export', None):
                 raise ValueError('--chat-export 仅用于 TRAE IDE 手动交接后的回迁')
             records = cls.target_history(receipt, locator, args.timeout, opencode_cli=args.opencode_cli)
-        length = locator['rowCount']
-        if cls.history_digest(records[:length]) != locator['prefixSha256']:
-            raise ValueError('目标会话的起始历史与迁出时不一致，回迁已停止')
+        length = cls.verify_prefix(records, locator)
         original_file = locator.get('originalFile') or locator.get('originalClaudeFile')
         if not args.original_file and locator.get('originalGeminiHome'):
             original_file, _, _ = GeminiSession.source(Path(locator['originalGeminiHome']), source['native_session_id'])

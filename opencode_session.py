@@ -169,7 +169,7 @@ class OpenCodeSession:
         return actual_id, out_path
 
     @classmethod
-    def export_session(cls, data_home, project, session_id, executable=None, database=None) -> str:
+    def export_session(cls, data_home, project, session_id, executable=None, database=None, *, environment=None) -> str:
         """Return the native JSON export of one OpenCode session.
 
         When `data_home` is None, the CLI uses the caller's current OpenCode
@@ -186,7 +186,7 @@ class OpenCodeSession:
             data_home = Path(data_home).resolve(strict=True)
             if not data_home.is_dir():
                 raise ValueError(f"OpenCode source home 不是目录：{data_home}")
-        env = cls._environment(data_home, database)
+        env = cls._environment(data_home, database) if environment is None else environment
         raw = cls._run(cli, env, ["session", "export", session_id, "--standalone"], project)
         try:
             exported = json.loads(raw)

@@ -171,6 +171,18 @@ class AgySession:
         # Step payloads and generation metadata may carry provider-private data.
         return native, records, 0, invalid
 
+    @staticmethod
+    def same_snapshot(original: bytes, current: bytes) -> bool:
+        """Opening the store in agy can update SQLite's writer version and change counters."""
+        if current == original:
+            return True
+        if len(current) != len(original) or len(original) < 100:
+            return False
+        # File change counter (24..27), version-valid-for and SQLite version (92..99).
+        # Compare every other byte, including schema, user_version and private records.
+        return (original[:24] == current[:24] and original[28:92] == current[28:92]
+                and memoryview(original)[100:] == memoryview(current)[100:])
+
     @classmethod
     def return_rows(cls, path: Path, original: bytes, session: str, rows: list, backup: Path) -> Path:
         """Append portable steps to an existing Antigravity trajectory transactionally."""
@@ -201,7 +213,7 @@ class AgySession:
 
         current_snapshot = cls.snapshot(path)
         append_rows = normalized
-        if current_snapshot != original:
+        if not cls.same_snapshot(original, current_snapshot):
             if not cls._same_database_prefix(original, current_snapshot):
                 raise ValueError("Antigravity original history or metadata changed since snapshot")
             current_native, current_rows, _, current_invalid = cls.parse(current_snapshot, session)

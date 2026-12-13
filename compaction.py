@@ -94,18 +94,9 @@ class TextTurn:
         profile = Runner.profile(agent, settings)
         if home and agent not in ('zcode', 'workbuddy', 'agy'):
             kind = SessionFlow.FORMATS[agent]
-            variables = {'codex': 'CODEX_HOME', 'claude': 'CLAUDE_CONFIG_DIR', 'dsh': 'DSH_HOME',
-                         'grok': 'GROK_HOME', 'kimi': 'KIMI_CODE_HOME',
-                         'gemini': 'GEMINI_CLI_HOME', 'aider': 'MINDCORE_AIDER_HOME'}
-            directory = home.parent if kind == 'gemini' else home
-            if kind == 'opencode':
-                from opencode_session import OpenCodeSession
-                env = OpenCodeSession._environment(home)
-                overrides = {k: env[k] for k in ('XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME',
-                    'XDG_CACHE_HOME', 'OPENCODE_CONFIG_DIR', 'OPENCODE_DB', 'OPENCODE_DATA_DIR')}
-            else:
-                overrides = {variables[kind]: str(directory.resolve())}
+            overrides = Runner.store_paths(kind, home)
             profile['env'] = {**profile.get('env', {}), **overrides}
+            profile['store_paths'] = overrides
         with tempfile.TemporaryDirectory(prefix='mindcore-compact-') as cwd:
             job = {'agent': agent, 'profile': profile, 'cwd': cwd, 'model': model, 'prompt': prompt,
                    'job_id': 'compaction', 'text_only': True}

@@ -8,6 +8,29 @@ from agy_session import AgySession
 
 
 class AgyReturnTests(unittest.TestCase):
+    def test_native_compaction_only_changes_sqlite_writer_header(self):
+        with tempfile.TemporaryDirectory(prefix="mindcore-agy-header-") as temp:
+            root = Path(temp)
+            row = {"kind": "message", "role": "user", "text": "synthetic"}
+            session, path = AgySession.import_rows(root / "home", root, [row], "header-case", "fixture")
+            current = AgySession.snapshot(path)
+            original = bytearray(current)
+            for offset in (27, 95, 98, 99):
+                original[offset] ^= 1
+            original = bytes(original)
+            self.assertTrue(AgySession.same_snapshot(original, current))
+            for offset in (23, 28, 40, 60, 91, 100, len(current) - 1):
+                changed = bytearray(current)
+                changed[offset] ^= 1
+                self.assertFalse(AgySession.same_snapshot(original, bytes(changed)))
+            delta = [{"kind": "message", "role": "assistant", "text": "returned"}]
+            AgySession.return_rows(path, original, session, delta, root)
+            self.assertEqual((root / "original-antigravity.db").read_bytes(), current)
+            appended = AgySession.snapshot(path)
+            self.assertEqual([r["text"] for r in AgySession.parse(appended)[1]], ["synthetic", "returned"])
+            AgySession.return_rows(path, original, session, delta, root)
+            self.assertEqual(AgySession.snapshot(path), appended)
+
     def test_append_preserves_unknown_rows_checkpoint_and_conversation_id(self):
         with tempfile.TemporaryDirectory(prefix="mindcore-agy-return-") as temp:
             root = Path(temp)

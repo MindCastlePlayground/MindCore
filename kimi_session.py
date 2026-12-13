@@ -418,7 +418,21 @@ class KimiSession:
             if model:
                 raise
             return None
-        config_path = home / 'config.toml'
+        default, model_env = cls.model_env(home, model)
+        if not model and not default:
+            return None
+        profile = {**Runner.DEFAULTS['kimi-code'], 'command': command, 'env': {'KIMI_CODE_HOME': str(home)}}
+        profile['inherit_env'] = [*profile['inherit_env'], *model_env]
+        Acp.prepare(profile, project, session, model, timeout)
+        current = cls.bound_model(wire)
+        if not current or (model and current != model):
+            raise AgentError('Kimi 未写入所选模型的会话绑定')
+        return current
+
+    @classmethod
+    def model_env(cls, home, model):
+        """Return the configured default model and safe API key environment names."""
+        config_path = Path(home) / 'config.toml'
         try:
             with config_path.open('rb') as stream:
                 config = tomllib.load(stream)
@@ -427,23 +441,17 @@ class KimiSession:
         except tomllib.TOMLDecodeError:
             raise ValueError(f'Kimi 配置格式无效：{config_path}') from None
         default = config.get('default_model')
-        if not model and not default:
-            return None
         models = config.get('models', {})
         providers = config.get('providers', {})
-        profile = {**Runner.DEFAULTS['kimi-code'], 'command': command, 'env': {'KIMI_CODE_HOME': str(home)}}
-        inherited = list(profile['inherit_env'])
+        env_names = []
         for alias in (default, model):
             provider = providers.get(models.get(alias, {}).get('provider'), {})
             key_name = provider.get('api_key_env')
-            if isinstance(key_name, str):
-                inherited.append(key_name.upper())
-        profile['inherit_env'] = inherited
-        Acp.prepare(profile, project, session, model, timeout)
-        current = cls.bound_model(wire)
-        if not current or (model and current != model):
-            raise AgentError('Kimi 未写入所选模型的会话绑定')
-        return current
+            if isinstance(key_name, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key_name):
+                normalized = key_name.upper()
+                if normalized not in env_names:
+                    env_names.append(normalized)
+        return default, tuple(env_names)
 
     @staticmethod
     def bound_model(wire):

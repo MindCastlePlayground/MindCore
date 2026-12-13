@@ -53,6 +53,49 @@ DESKTOP_RUNTIME = {'codex-desktop': 'codex', 'claude-desktop': 'claude-code',
                    'opencode-desktop': 'opencode'}
 
 
+# Synthetic histories, real background jobs. Never infer GUI visibility from a reply.
+RECEIPT_REPLAYS = {
+    # (source, destination): (compression, summary model, continuation model)
+    ('claude-code', 'agy'): ('after', 'native', 'native'),
+    ('claude-code', 'agy-desktop'): ('after', 'opencode-go/kimi-k3', 'native'),
+    ('claude-code', 'kimi-code'): ('before', 'opencode-go/kimi-k3', 'opencode-go/kimi-k3'),
+    ('claude-code', 'codex'): ('none', None, 'opencode-go/gpt-6-luna'),
+    ('claude-code', 'opencode'): ('none', None, 'opencode-go/kimi-k3'),
+    ('agy', 'aider'): ('before', 'native', 'opencode-go/kimi-k3'),
+    ('gemini-app', 'aider'): ('before', 'opencode-go/kimi-k3', 'opencode-go/kimi-k3'),
+    ('trae-ide', 'aider'): ('none', None, 'opencode-go/kimi-k3'),
+    ('grok-ide', 'agy'): ('after', 'native', 'native'),
+    ('grok-agents', 'agy-desktop'): ('before', 'opencode-go/kimi-k3', 'native'),
+    ('grok-ide', 'kimi-code'): ('none', None, 'opencode-go/kimi-k3'),
+    ('grok-agents', 'agy'): ('none', None, 'native'),
+}
+
+
+def receipt_replay(source, target):
+    tested = RECEIPT_REPLAYS.get((source, target))
+    if not tested:
+        return None
+    phase, summary, continuation = tested
+    return {
+        'date': '2026-12-13', 'scope': 'isolated-background',
+        'executor': 'agy' if target == 'agy-desktop' else target,
+        'compact': phase, 'summary_model': summary, 'continuation_model': continuation,
+        'turns': 2, 'same_session': True, 'inbox_ack': True,
+        'exact_prompt_verified': (source, target) in {('grok-ide', 'kimi-code'), ('grok-agents', 'agy')},
+        'return_original': source not in READ_ONLY,
+        'return_branch': 'projection' if source in TEXT_PAIR_TARGETS else None,
+    }
+
+
+def receipt_runners(target):
+    """Explicit executors for a migrated store, independent of live delivery."""
+    if target == 'agy-desktop':
+        return ('agy',)
+    if not isinstance(target, str) or target not in Runner.DEFAULTS:
+        return ()
+    return (target, DESKTOP_RUNTIME[target]) if target in DESKTOP_RUNTIME else (target,)
+
+
 def matrix(source=None, target=None, *, local=False):
     """Return directed source-to-target capabilities for registered clients."""
     clients = inventory() if local else dict.fromkeys((*CLIENTS, *PROFILE_TARGETS, *READ_ONLY))
@@ -111,19 +154,22 @@ def matrix(source=None, target=None, *, local=False):
             tested_version = DESKTOP_REPLAYS.get((src, dst))
             runnable = dst in runtimes
             returning = relation != 'unverified' and src not in READ_ONLY
-            can_compact = relation not in ('unverified', 'manual-file')
+            can_import = relation not in ('unverified', 'manual-file')
             aider_target = dst == 'aider'
             if aider_target:
                 transport = 'aider'
             else:
                 transport = Runner.DEFAULTS.get(dst, {}).get('transport', '—')
-            compact_before = compact_options(src) if can_compact else []
-            compact_after = compact_options(dst) if can_compact else []
+            compact_before = compact_options(src) if can_import else []
+            compact_after = compact_options(dst) if can_import else []
             rows.append({
                 'source': src,
                 'target': dst,
                 'relation': relation,
                 'transfer_blockers': blockers,
+                'migration_resume_via': [name for name in receipt_runners(dst)
+                                         if name in runtimes] if can_import else [],
+                'migration_resume_replay': receipt_replay(src, dst),
                 'source_storage': source_storage,
                 'target_storage': target_storage,
                 'return_mode': ('opencode:queue' if source_storage == 'opencode' else 'append') if returning else None,
@@ -231,8 +277,10 @@ def render(rows):
     if any(r.get('acp_store_replay') for r in rows):
         tested = '、'.join(r['source'] for r in rows if r.get('acp_store_replay'))
         lines.append(f'{tested} → agy-desktop 已用 agy acp 在独立桌面库续聊和回迁。桌面窗口显示待验。')
+    if any(r.get('migration_resume_via') for r in rows):
+        lines.append('“回执续聊”显示 call --mode resume --migration 可选的 --to。后台续聊不向已打开的窗口投递。')
     headers = ('来源', '目标', '迁移', '回迁', '新建', '续接', '原位', '双端协作', '后台协议',
-               '迁前压缩', '迁后压缩', '桌面复验', '委派后可见')
+               '迁前压缩', '迁后压缩', '桌面复验', '委派后可见', '回执续聊')
     relation_labels = {'clone': '克隆', 'shared-storage': '同格式', 'cross-storage': '跨存储',
                        'unverified': '待核', 'separate-homes': '分库存储', 'manual-file': '手动文件'}
     blocker_labels = {'source-read-unverified': '来源读取待验', 'target-write-unverified': '目标写入待验',
@@ -276,7 +324,8 @@ def render(rows):
                      '宿主续聊（未重启）' if row.get('host_replay') else
                      '回原线程及分支续聊' if row.get('host_return_replay') else
                      (row.get('desktop_replay') or {}).get('tested_version', '—'),
-                     (row.get('dispatch_desktop_replay') or {}).get('tested_version', '—')))
+                     (row.get('dispatch_desktop_replay') or {}).get('tested_version', '—'),
+                     '/'.join(row.get('migration_resume_via', ())) or '—'))
 
     def width(value):
         return sum(2 if unicodedata.east_asian_width(char) in 'FWA' else 1 for char in str(value))

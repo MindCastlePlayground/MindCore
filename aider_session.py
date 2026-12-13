@@ -154,6 +154,37 @@ class AiderSession:
         return path, project, title
 
     @classmethod
+    def verify_import_prefix(cls, path):
+        """Check the Markdown Aider will restore from a MindCore import."""
+        raw = Path(path).read_bytes()
+        if not raw.startswith(cls.HEADER.encode() + b"\n"):
+            raise ValueError("Aider 历史没有可校验的 MindCore 导入头")
+        boundary = b"\n" + cls._IMPORT_END.encode() + b"\n"
+        content, marker, _ = raw.partition(boundary)
+        if not marker:
+            raise ValueError("Aider 历史缺少 MindCore 导入结束标记")
+        prefix = content + marker
+        metadata = prefix.split(b"\n", 2)[1]
+        tag = b"# mindcore-session: "
+        try:
+            if not metadata.startswith(tag):
+                raise ValueError("missing session metadata")
+            token = metadata[len(tag):]
+            details = json.loads(base64.urlsafe_b64decode(token + b"=" * (-len(token) % 4)))
+            if (not isinstance(details, dict) or details.get("format") != 1
+                    or any(not isinstance(details.get(key), str) for key in ("identity", "title", "project"))):
+                raise ValueError("invalid session metadata")
+            _, rows, _, invalid = cls.parse(prefix)
+            if invalid or not rows:
+                raise ValueError("missing or invalid imported rows")
+            expected = cls._render(cls._normalize(rows), details["identity"],
+                                   details["title"], details["project"]).encode("utf-8")
+        except ValueError:
+            raise ValueError("Aider 历史的 MindCore 导入元数据无效") from None
+        if expected != prefix:
+            raise ValueError("Aider 导入时的 Markdown 正文与迁入记录不一致")
+
+    @classmethod
     def parse(cls, raw, native_hint=None):
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8", errors="strict")

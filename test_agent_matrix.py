@@ -18,6 +18,33 @@ def test_inventory_and_independent_registrations():
     assert all(client in Runner.DEFAULTS for client in CLIENTS)
 
 
+def test_migration_resume_requires_import_and_explicit_executor():
+    assert matrix('gemini-app', 'dsh-desktop')[0]['migration_resume_via'] == ['dsh-desktop', 'dsh']
+    agy = matrix('dsh', 'agy-desktop')[0]
+    assert agy['migration_resume_via'] == ['agy'] and not agy['resume']
+    assert '--migration' in render([agy])
+    for target in ('trae-ide', 'gemini-app', 'grok-agents', 'grok-ide', 'void'):
+        assert matrix('codex', target)[0]['migration_resume_via'] == []
+    with patch('agent_matrix.inventory', return_value={'dsh': {}, 'agy-desktop': {}, 'unknown': {}}):
+        assert matrix('dsh', 'agy-desktop', local=True)[0]['migration_resume_via'] == []
+        assert matrix('unknown', 'dsh', local=True)[0]['migration_resume_via'] == []
+
+
+def test_receipt_replay_documents_only_the_tested_direction_and_store():
+    tested = [r for r in matrix() if r['migration_resume_replay']]
+    assert len(tested) == 12
+    assert all(r['migration_resume_replay']['executor'] in r['migration_resume_via'] for r in tested)
+    assert sum(r['migration_resume_replay']['return_original'] for r in tested) == 10
+    assert {(r['source'], r['target']) for r in tested if r['migration_resume_replay']['exact_prompt_verified']} == {
+        ('grok-ide', 'kimi-code'), ('grok-agents', 'agy'),
+    }
+    assert not matrix('agy', 'grok-ide')[0]['migration_resume_replay']
+    row = matrix('grok-agents', 'agy-desktop')[0]
+    result = row['migration_resume_replay']
+    assert (result['executor'], result['continuation_model'], result['return_branch']) == ('agy', 'native', 'projection')
+    assert not row['desktop_replay'] and not row['live']
+
+
 def test_matrix_counts_and_directed_relationships():
     rows = matrix()
     sources = len(PortableMigration.SOURCES)

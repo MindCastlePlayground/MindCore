@@ -9,6 +9,25 @@ from session_flow import SessionFlow
 
 
 class KimiCompactionImportTests(unittest.TestCase):
+    def test_model_env_returns_default_and_only_environment_variable_names(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            (home / "config.toml").write_text(
+                'default_model = "default-alias"\n'
+                '[models.default-alias]\nprovider = "default-provider"\n'
+                '[models.selected-alias]\nprovider = "selected-provider"\n'
+                '[models.unsafe-alias]\nprovider = "unsafe-provider"\n'
+                '[providers.default-provider]\napi_key_env = "DEFAULT_TOKEN"\n'
+                '[providers.selected-provider]\napi_key_env = "selected_secret"\n'
+                '[providers.unsafe-provider]\napi_key_env = "TOKEN=value"\n',
+                encoding="utf-8",
+            )
+
+            default, names = KimiSession.model_env(home, "selected-alias")
+
+            self.assertEqual(default, "default-alias")
+            self.assertEqual(names, ("DEFAULT_TOKEN", "SELECTED_SECRET"))
+
     def test_context_message_count_folds_loop_steps_tools_and_compaction(self):
         records = [
             {"type": "context.append_message", "message": {"role": "user"}},
