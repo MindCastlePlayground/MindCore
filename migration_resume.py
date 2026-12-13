@@ -46,6 +46,7 @@ def return_binding(args, source, delta, *, branch=None):
               'projectMapping': {'primary': str(project)}, 'resumePoint': point}
     if kind == 'codex':
         home = args.codex_home
+        point['codexProjection'] = source.get('codex_projection', SessionFlow.CODEX_BEFORE_ABORT_FILTER)
         # The source model is not the one chosen for the intermediate client.
         from codex_lineage import uses_go
         with args.original.with_name(source['raw_file']).open('rb') as stream:

@@ -453,6 +453,10 @@ python mindcore.py return --migration $transferDir --destination new --backup-di
 
 默认 `original` 只追加目标端的增量。选择 `new` 时，Codex 在原数据目录用原生分支，Claude 按快照复制事件、重建 ID 链并带上会话专属资产。受保护字段在新 ID 下能否继续生效仍取决于原服务。其他来源须显式加 `--allow-projection`，仅继承可迁移的正文和压缩段。OpenCode 还须加 `--branch-model provider/model`。可用 `--branch-home` 指定新数据目录。没有增量时不创建空分支。
 
+**先回 Codex 原会话，再开新分支。** 接手端继续工作后，对同一份迁移记录执行 `return --migration "<迁移目录>" --destination new`。如果迁出时的最后一轮已完成，MindCore 用该轮 ID 定位分支，核对继承的原始字节范围，再写入接手端的累计增量。原线程后来的独立发言留在原线程。同样的增量重试会沿用已建分支。
+
+上次回迁写入的上下文可能没有轮次 ID。此时只有原线程新增部分与接手端增量开头完全一致，才能继承已回迁的部分并补齐后续内容。遇到分叉、原历史变化或客户端无法核对分支边界时，停止追加。原生中断提示保存在快照中，只有客户端明确标为宿主生成的提示才从新迁移的可读历史中排除。
+
 ### 使用两份快照回迁
 
 早期迁移记录可继续使用快照方式。用 `session_flow.py capture` 分别保存续聊前后的目标会话。以下以迁到 Claude Code 为例，`$claudeLog` 指同一个目标 JSONL。

@@ -912,7 +912,8 @@ class PortableMigration:
         if resume and (not actual_project or Path(actual_project).resolve(strict=True) != Path(locator['project'])):
             raise ValueError('目标会话的原生项目与迁移回执不一致')
         version = locator.get('claudeProjection', SessionFlow.CLAUDE_BEFORE_PLACEHOLDER_FILTER)
-        native = SessionFlow.projection(raw, provider, hint, claude_version=version)
+        codex_version = locator.get('codexProjection', SessionFlow.CODEX_BEFORE_ABORT_FILTER)
+        native = SessionFlow.projection(raw, provider, hint, claude_version=version, codex_version=codex_version)
         if native['invalid_lines'] or native['native_session_id'] != session:
             raise ValueError('目标历史有无法解析的记录或会话 ID 不一致')
         if continuation is not None:
@@ -920,6 +921,7 @@ class PortableMigration:
             if kind == 'claude':
                 assets = SessionFlow.claude_assets(path, provider, raw)
             continuation.update(raw=raw, provider=provider, owned_assets=assets, claude_version=version,
+                                codex_version=codex_version,
                                 native_hint=hint if kind in ('dsh', 'kimi', 'grok') else None)
         return native['records']
 
@@ -958,6 +960,8 @@ class PortableMigration:
                    'originalSha256': data['raw_sha256']}
         if SessionFlow.FORMATS.get(receipt['provider']) == 'claude':
             locator['claudeProjection'] = SessionFlow.CLAUDE_PROJECTION
+        if SessionFlow.FORMATS.get(receipt['provider']) == 'codex':
+            locator['codexProjection'] = SessionFlow.CODEX_PROJECTION
         if 'compaction' in receipt:
             locator['originalRowCount'] = len(data['records'])
         if home:
@@ -1228,7 +1232,17 @@ class PortableMigration:
         return 0
 
     @classmethod
+    def codex_inherited_count(cls, baseline, inherited, origin, delta):
+        if not inherited.startswith(baseline):
+            raise ValueError('Codex 原线程的迁出前历史已改变，无法原生分支')
+        previous = cls.codex_return_suffix(inherited[len(baseline):], origin)
+        if previous != cls.codex_messages(delta)[:len(previous)]:
+            raise ValueError('Codex 迁出点没有完整轮次 ID，原线程另有新增内容，无法原生分支')
+        return len(previous)
+
+    @classmethod
     def fork_codex(cls, args, source, delta, run, project):
+        import codex_lineage
         args.codex_home = (args.branch_home or args.codex_home or
                            Path(os.environ.get('CODEX_HOME', Path.home() / '.codex'))).resolve()
         args.codex_home.mkdir(parents=True, exist_ok=True)
@@ -1236,13 +1250,24 @@ class PortableMigration:
         folder = args.original.parent / 'forks' / identity
         folder.parent.mkdir(parents=True, exist_ok=True)
         checkpoint = folder / 'thread.json'
+        origin = source['native_session_id']
         if not checkpoint.exists():
-            origin = source['native_session_id']
             path, _, _ = cls.codex_source(args.codex_home, origin, args.timeout)
-            import codex_lineage
             parent_raw = path.read_bytes()
+            options, boundary = {}, {}
             if hashlib.sha256(parent_raw).hexdigest() != source['raw_sha256']:
-                raise ValueError('Codex 原线程在迁出后有变化，无法按出发时的记录原生分支')
+                original = args.original.with_name(source['raw_file']).read_bytes()
+                if hashlib.sha256(original).hexdigest() != source['raw_sha256'] or not parent_raw.startswith(original):
+                    raise ValueError('Codex 原线程的迁出前历史已改变，无法原生分支')
+                turn = codex_lineage.completed_tip(original)
+                if turn:
+                    options['lastTurnId'] = turn
+                    boundary = {'lastTurnId': turn, 'parentSha256': source['raw_sha256']}
+                else:
+                    # An earlier return may itself be the tip of the source snapshot.
+                    # Such injected context has no native turn ID.
+                    cls.codex_inherited_count(original, parent_raw, origin, delta)
+                    boundary = {'parentSha256': hashlib.sha256(parent_raw).hexdigest()}
             try:
                 folder.mkdir()
             except FileExistsError:
@@ -1252,15 +1277,28 @@ class PortableMigration:
                 server.options = Runner.CODEX_GO
             with server as codex:
                 thread = codex.call('thread/fork', {'threadId': origin, 'cwd': str(project),
-                                                    'excludeTurns': True})['thread']
+                                                    'excludeTurns': True, **options})['thread']
             if thread['id'] == source['native_session_id']:
                 raise ValueError('Codex 未返回独立分支 ID')
-            Archive.json(checkpoint, {'threadId': thread['id']})
-        session = str(UUID(json.loads(checkpoint.read_bytes())['threadId']))
+            Archive.json(checkpoint, {'threadId': thread['id'], **boundary})
+        saved = json.loads(checkpoint.read_bytes())
+        session = str(UUID(saved['threadId']))
         if session == source['native_session_id']:
             raise ValueError('分支不能指向原会话')
         path, _, _ = cls.codex_source(args.codex_home, session, args.timeout)
         prefix = folder / 'prefix.jsonl'
+        included = 0
+        if 'parentSha256' in saved:
+            def read_parent(sid):
+                parent_path, _, _ = cls.codex_source(args.codex_home, sid, args.timeout)
+                return parent_path.read_bytes()
+            inherited_raw = codex_lineage.verify_fork(path.read_bytes(), session, read_parent, origin,
+                                                      [saved['parentSha256'], *source.get('lineage', [])])
+            if saved['parentSha256'] != source['raw_sha256']:
+                baseline = args.original.with_name(source['raw_file']).read_bytes()
+                if hashlib.sha256(baseline).hexdigest() != source['raw_sha256']:
+                    raise ValueError('Codex 迁出快照已变化，未追加内容')
+                included = cls.codex_inherited_count(baseline, inherited_raw, origin, delta)
         if not prefix.exists():
             raw = path.read_bytes()
             # A paginated fork can contain only a parent pointer in its own rollout.
@@ -1270,13 +1308,24 @@ class PortableMigration:
                 parent_turns, parent_items, _, _ = codex.history(parent, args.page_size)
                 child_turns, child_items, _, _ = codex.history(session, args.page_size)
                 parent_path = Codex.rollout_path(args.codex_home, codex.read(parent)['path'])
-            if (hashlib.sha256(parent_path.read_bytes()).hexdigest() != source['raw_sha256']
+            if 'lastTurnId' in saved:
+                cutoff = saved['lastTurnId']
+                if not child_turns or child_turns[-1]['id'] != cutoff:
+                    raise ValueError('Codex 分支末轮与迁出点不符，未追加内容')
+                parent_turns = parent_turns[:len(child_turns)]
+                inherited = {turn['id'] for turn in parent_turns}
+                parent_items = [item for item in parent_items if item['turnId'] in inherited]
+            if (('parentSha256' not in saved and hashlib.sha256(parent_path.read_bytes()).hexdigest() != source['raw_sha256'])
                     or [t['id'] for t in parent_turns] != [t['id'] for t in child_turns]
                     or Migration.normalize(child_items) != Migration.normalize(parent_items)):
                 raise ValueError('Codex 新分支与出发时的历史不一致，未追加内容')
             prefix.write_bytes(raw)
         original = prefix.read_bytes()
-        cls.return_to_codex(args, run, original, session, delta, hashlib.sha256(original).hexdigest())
+        pending = {**delta, 'records': delta['records'][included:]}
+        if pending['records']:
+            cls.return_to_codex(args, run, original, session, pending, hashlib.sha256(original).hexdigest())
+        elif not path.read_bytes().startswith(original):
+            raise ValueError('Codex 新分支与首次回迁时的记录不符')
         return {'threadId': session, 'path': str(path), 'retention': 'native-fork (sealed fields unverified)'}
 
     @staticmethod
@@ -1319,14 +1368,19 @@ class PortableMigration:
         print(f'原 Claude 会话 {session} 本次追加 {len(entries) - previous} 项，累计回迁 {len(rows)} 项续聊记录')
         return 0
 
-    @classmethod
-    def return_to_codex(cls, args, run, original, session, delta, original_digest, binding=None):
+    @staticmethod
+    def codex_messages(delta):
         expected = []
         for row in delta['records']:
             role, text = row['role'], row['text']
             if row['kind'] == 'compact':
                 role, text = 'user', ClaudeSession.compact_text(text)
             expected.append((role, text))
+        return expected
+
+    @classmethod
+    def return_to_codex(cls, args, run, original, session, delta, original_digest, binding=None):
+        expected = cls.codex_messages(delta)
         items = [{'type': 'message', 'role': role, 'content': [{
             'type': 'output_text' if role == 'assistant' else 'input_text', 'text': text,
         }]} for role, text in expected]

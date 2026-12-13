@@ -1,4 +1,6 @@
+import hashlib
 import json
+import codex_lineage
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -61,6 +63,24 @@ def test_parent_prefixes_and_offline_replay(tmp_path):
         SessionFlow.verify(out / 'session.json')
 
 
+def test_fork_cutoff_does_not_discard_injections_or_inherit_later_turns():
+    parent, child = str(uuid4()), str(uuid4())
+    original = make_thread(parent, 'baseline') + (
+        b'{"ordinal":2,"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1"}}\n')
+    assert codex_lineage.completed_tip(original) == 't1'
+    later = original + b'{"ordinal":3,"type":"response_item","payload":{"type":"reasoning"}}\n'
+    assert codex_lineage.completed_tip(later) is None
+    expected = [hashlib.sha256(original).hexdigest()]
+    correct = make_thread(child, 'answer', 3, parent, len(original))
+    assert codex_lineage.verify_fork(correct, child, lambda _: later, parent, expected) == original
+    for unexpected in (make_thread(child, 'wrong cutoff', 4, parent, len(later)),
+                       make_thread(child, 'no lineage')):
+        with pytest.raises(ValueError, match='历史边界'):
+            codex_lineage.verify_fork(unexpected, child, lambda _: later, parent, expected)
+    with pytest.raises(ValueError, match='历史边界'):
+        codex_lineage.verify_fork(correct, child, lambda _: later.replace(b'baseline', b'changed!'), parent, expected)
+
+
 def test_resume_branch_uses_only_the_inherited_part_of_the_parent(tmp_path):
     parent, child = str(uuid4()), str(uuid4())
     initial = make_thread(parent, 'at fork')
@@ -76,6 +96,51 @@ def test_resume_branch_uses_only_the_inherited_part_of_the_parent(tmp_path):
             {'targetHome': str(tmp_path), 'project': str(tmp_path)}, 60,
             resume_profile={'command': 'fixture'})
     assert [r['text'] for r in rows] == ['at fork', 'returned']
+
+
+def test_previously_injected_tip_only_inherits_exact_cumulative_prefix():
+    parent = str(uuid4())
+    def message(text):
+        return json.dumps({'type': 'response_item', 'payload': {'type': 'message', 'role': 'user',
+                          'content': [{'type': 'input_text', 'text': text}]}}).encode() + b'\n'
+    baseline = make_thread(parent, 'start') + message('prior handoff')
+    delta = {'records': [SessionFlow.row('1', 'user', 'first'), SessionFlow.row('2', 'user', 'second')]}
+    count = PortableMigration.codex_inherited_count
+    assert count(baseline, baseline + message('first'), parent, delta) == 1
+    both = baseline + message('first') + message('second')
+    assert count(baseline, both, parent, delta) == 2
+    with pytest.raises(ValueError, match='迁出前历史'):
+        count(baseline, both.replace(b'start', b'edit'), parent, delta)
+    for changed in (baseline + message('second'), both + message('independent edit')):
+        with pytest.raises(ValueError, match='另有新增内容'):
+            count(baseline, changed, parent, delta)
+
+
+def test_codex_abort_notice_preserves_native_bytes_user_text_and_old_receipts(tmp_path):
+    sid = str(uuid4())
+    notice = {'type': 'response_item', 'payload': {'type': 'message', 'role': 'user',
+              'content': [{'type': 'input_text', 'text': '<turn_aborted>interrupted</turn_aborted>'}],
+              'internal_chat_message_metadata_passthrough': {
+                  'content_item_kinds': ['generic.turn_aborted'],
+                  'content_item_metadata': [{'provenance': {'type': 'harness', 'hook': False}}]}}}
+    actual = {**notice, 'metadata': {'client_authored': True}}
+    rows = [notice, {'type': 'event_msg', 'payload': {'type': 'turn_aborted'}}, actual]
+    raw = make_thread(sid, 'start') + b''.join(json.dumps(row).encode() + b'\n' for row in rows)
+    old = SessionFlow.capture_raw(raw, 'codex', tmp_path / 'old',
+                                  codex_version=SessionFlow.CODEX_BEFORE_ABORT_FILTER)
+    current = SessionFlow.capture_raw(raw, 'codex', tmp_path / 'new')
+    assert 'codex_projection' not in old and current['codex_projection'] == SessionFlow.CODEX_PROJECTION
+    assert len(old['records']) == 3 and current['records'] == [old['records'][0], old['records'][2]]
+    path = tmp_path / 'old/session.json'
+    assert SessionFlow.verify(path)['records'] == old['records']
+    assert SessionFlow.verify(path, current=True)['records'] == current['records']
+    assert (tmp_path / 'new/native.jsonl').read_bytes() == raw
+    receipt = {'provider': 'codex', 'threadId': sid}
+    with patch.object(PortableMigration, 'codex_source', return_value=(tmp_path / 'new/native.jsonl', tmp_path, None)):
+        locator = {'targetHome': str(tmp_path)}
+        assert PortableMigration.target_history(receipt, locator, 1) == old['records']
+        locator['codexProjection'] = SessionFlow.CODEX_PROJECTION
+        assert PortableMigration.target_history(receipt, locator, 1) == current['records']
 
 
 def test_missing_or_inconsistent_parent_never_migrates_partial_thread(tmp_path):

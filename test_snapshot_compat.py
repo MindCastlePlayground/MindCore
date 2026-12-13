@@ -168,6 +168,7 @@ class SnapshotCompatibilityTests(unittest.TestCase):
             SessionFlow.capture_raw(raw_after, 'codex', after.parent)
             # The v1 receipt stored both the compactor reply and its checkpoint.
             old = json.loads(start.read_bytes())
+            old.pop('codex_projection')
             old['records'] = [
                 {'id': 'line:2', 'kind': 'message', 'role': 'user', 'text': 'Original request.'},
                 {'id': 'line:3', 'kind': 'message', 'role': 'assistant', 'text': summary},

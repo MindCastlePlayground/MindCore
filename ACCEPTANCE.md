@@ -394,6 +394,13 @@ python -B live_acceptance.py agy --transfer --agy-desktop-store --compact after 
 
 <a id="codex-return"></a>
 
+**Codex 先回原 ID，再从同一交接开新分支。** 2026-12-13 在 Windows 用 Codex CLI 0.177.1 的 app-server、隔离会话库和 DSH 合成历史验证两条路径。两次均在第一轮回到原线程后让 DSH 更新口令，再建分支并重复执行。重试返回相同 ID，分支经 OpenCode Go `gpt-6-luna` 答对新口令，重新读取的历史和模型答复符合预期。原线程从首次回迁结束到分支续聊完成逐字节不变。两次分别耗时 22.2 秒和 23.6 秒，均未操作桌面窗口。
+
+- Codex CLI 从完整轮次分支。原生 `thread/fork` 使用 `lastTurnId`，核对分支的父线程 ID、字节范围和分页历史。独立样本在父线程增长至 94,898 字节后，分支仍只继承迁出时的 30,482 字节。
+- Codex Desktop 入口多做了一次往返，迁出位置是上次注入的上下文。分支继承已回迁的问答，只补后续一轮。首次离线检查发现宿主生成的 226 字符中断提示被当成用户消息。修复后 10 条公开记录逐项一致。新版保留原生记录，按来源元数据排除这类宿主提示。旧回执和用户输入的同名文本维持原有读法。
+
+复测命令为 `python -B test_return_resume.py --run-billable --source codex --source codex-desktop --destination new`。离线运行 `python -B -m pytest -q test_codex_lineage.py test_snapshot_compat.py test_migration_resume.py`，29 项通过，包括历史分界不匹配、旧记录重开和用户原文保留。
+
 **Codex Desktop → Aider → 原线程及原生分支。** 本机 `.mindcore/cc-project-i_pg19u6/reverse/`。桌面工具先核对合成线程可读且尚未加载。`before` 调用本端 Codex CLI 的 `gpt-6-luna`，输入 24,521、输出 41 个 token，其中输入有 11,264 个缓存 token。`--keep-recent 0` 只传一条摘要，`--compact-require` 核对公开项目名。Aider 使用 Go `kimi-k3` 回答原名，在本次提问中首次引入新项目名。Aider 此次用量未单列。
 
 先回原生分支，再回原 ID，各执行两次。首次分支写入后，旧校验未识别 `memories.instructions` 和 `plugins.recommendations`，报历史不一致。只对自动生成的开发者说明补充识别，保留用户输入和注入正文的冲突检查。复测复用已有分支，核对原线程历史前缀及重复回迁不变。两条线程均由宿主用 `gpt-6-luna` 续聊，问题不含项目名。两者都答出仅在 Aider 增量中出现的新名字，本轮用量分别为 35,390 和 35,458 个 token。重新解析原线程和分支，三组问答的角色和原文逐项匹配，分支按分叉时的父线程字节范围读取。

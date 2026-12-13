@@ -146,16 +146,44 @@ def live(root, src, dest):
                    '--opencode-cli', cli, *options)
             setup, = (root / 'setup').glob('transfer-*/target.json')
             session = json.loads(setup.read_bytes())['threadId' if src.startswith('codex') else 'sessionId']
-        migration, delta = transfer(root, src, ['--session', session, '--source-home', home], project, cli, marker)
+        split = src.startswith('codex') and dest == 'new'
+        if split and src == 'codex-desktop':
+            # Start the new transfer at a prior injection, which has no task_complete turn ID.
+            prior = root / 'prior'
+            prior_migration, prior_rows = transfer(prior, src, ['--session', session, '--source-home', home],
+                                                   project, cli, 'PREVIOUS')
+            returned(prior, prior_migration, src, 'original', session, project, home)
+            initial += prior_rows
+        migration, delta = transfer(root, src, ['--session', session, '--source-home', home], project, cli,
+                                    'FIRST' if split else marker)
+        if split:
+            from mindcore import PortableMigration
+            returned(root, migration, src, 'original', session, project, home)
+            original_path = PortableMigration.codex_source(home, session, 60)[0]
+            before = original_path.read_bytes()
+            receiver = json.loads((migration / 'target.json').read_bytes())
+            history = Path(receiver['path'])
+            extra = [SessionFlow.row('new-user', 'user', f'Replace the verification code with {marker}.'),
+                     SessionFlow.row('new-reply', 'assistant', 'Updated.')]
+            backup = root / 'extra'
+            backup.mkdir()
+            DshSession.return_rows(history, history.read_bytes(), receiver['sessionId'], extra, backup)
+            delta += extra
         # The real, single-instance app fixture opens exactly one synthetic session.
         branch = root / 'branch' if app and dest == 'new' else None
         binding = returned(root, migration, src, dest, session, project, home, branch_home=branch)
+        if split:
+            retry = returned(root / 'retry', migration, src, dest, session, project, home)
+            assert retry.session == binding.session and original_path.read_bytes() == before
+            print(src, 'split return and branch retry matched', flush=True)
         if app:
             from receipt_app_fixture import app_target
             server = stack.enter_context(app_target(root, project, binding.home, binding.receipt, initial + delta, marker))
         (turn, _), = turns(root, project, binding.folder, binding.receipt, binding.point, initial + delta,
                            marker, binding.agent, selection, server, config, env, returned=binding)
         assert turn == 1
+        if split:
+            assert original_path.read_bytes() == before
         print(src, dest, 'recalled and rechecked', flush=True)
 
 

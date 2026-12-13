@@ -76,7 +76,8 @@ class SessionFlow:
     CODEX_LOCAL_SUMMARY_PREFIX = 'Another language model started to solve this problem'
     CODEX_BEFORE_SUMMARY_MERGE = 1
     CODEX_BEFORE_DELEGATIONS = 2
-    CODEX_PROJECTION = 3
+    CODEX_BEFORE_ABORT_FILTER = 3
+    CODEX_PROJECTION = 4
     CLAUDE_BEFORE_PLACEHOLDER_FILTER = 1
     CLAUDE_PROJECTION = 2
     ZCODE_PROJECTION = 2
@@ -170,6 +171,14 @@ class SessionFlow:
                     content = payload.get('content')
                     meta = payload.get('internal_chat_message_metadata_passthrough') or {}
                     kinds = meta.get('content_item_kinds')
+                    if (not legacy and version > cls.CODEX_BEFORE_ABORT_FILTER
+                            and payload['role'] == 'user' and kinds == ['generic.turn_aborted']
+                            and isinstance(content, list) and len(content) == 1
+                            and (event.get('metadata') or {}).get('client_authored') is not True):
+                        details = meta.get('content_item_metadata')
+                        if (isinstance(details, list) and len(details) == 1 and isinstance(details[0], dict)
+                                and (details[0].get('provenance') or {}).get('type') == 'harness'):
+                            return None
                     if isinstance(content, list) and isinstance(kinds, list) and len(content) == len(kinds):
                         content = [block for block, kind in zip(content, kinds)
                                    if kind not in ('agents_md.instructions', 'environments.environment_context')]
@@ -479,15 +488,17 @@ class SessionFlow:
         return raw, native_hint
 
     @classmethod
-    def projection(cls, raw, provider, native_hint=None, *, claude_version=CLAUDE_PROJECTION):
+    def projection(cls, raw, provider, native_hint=None, *, claude_version=CLAUDE_PROJECTION,
+                   codex_version=CODEX_PROJECTION):
         source_format = cls.FORMATS[provider]
-        identity, records, opaque, invalid = cls.parse(source_format, raw, native_hint, claude_version=claude_version)
+        identity, records, opaque, invalid = cls.parse(source_format, raw, native_hint,
+                                                      claude_version=claude_version, codex_version=codex_version)
         return {'provider': provider, 'native_session_id': identity, 'opaque_record_count': opaque,
                 'invalid_lines': invalid, 'records': cls.portable_rows(source_format, records)}
 
     @classmethod
     def capture_raw(cls, raw, provider, output, native_hint=None, owned_assets=None, *, codex_parent=None,
-                    claude_version=CLAUDE_PROJECTION):
+                    claude_version=CLAUDE_PROJECTION, codex_version=CODEX_PROJECTION):
         source_format = cls.FORMATS[provider]
         if source_format == 'claude-chat':
             selected = ClaudeChatExport.select(raw, native_hint)
@@ -503,7 +514,10 @@ class SessionFlow:
         effective, prefixes = raw, []
         if source_format == 'codex':
             effective, native_hint, prefixes = codex_lineage.resolve(raw, codex_parent)
-        manifest = cls.projection(effective, provider, native_hint, claude_version=claude_version)
+        manifest = cls.projection(effective, provider, native_hint, claude_version=claude_version,
+                                  codex_version=codex_version)
+        if source_format == 'codex' and codex_version == cls.CODEX_PROJECTION:
+            manifest['codex_projection'] = cls.CODEX_PROJECTION
         if source_format == 'claude' and claude_version == cls.CLAUDE_PROJECTION:
             manifest['claude_projection'] = cls.CLAUDE_PROJECTION
         if source_format == 'zcode':
@@ -561,6 +575,9 @@ class SessionFlow:
                 raise ValueError('只有 Codex 分支可带父线程快照')
             raw, hint = codex_lineage.verify(path.parent, raw, snapshot['lineage'])
         versioned_claude = source_format == 'claude' and 'claude_projection' in snapshot
+        versioned_codex = source_format == 'codex' and 'codex_projection' in snapshot
+        if versioned_codex and snapshot['codex_projection'] != cls.CODEX_PROJECTION:
+            raise ValueError('无法识别 Codex 快照投影版本')
         if versioned_claude and snapshot['claude_projection'] != cls.CLAUDE_PROJECTION:
             raise ValueError('无法识别 Claude 快照投影版本')
         if source_format == 'zcode' and snapshot.get('zcode_projection', cls.ZCODE_PROJECTION) != cls.ZCODE_PROJECTION:
@@ -578,8 +595,8 @@ class SessionFlow:
         if source_format == 'trae-export' and 'trae_projection' not in snapshot:
             identity, previous, opaque, bad = cls.parse(source_format, raw, hint, legacy=True)
             accepted = (previous,) if previous else ()
-        if source_format == 'codex':
-            for version in (cls.CODEX_BEFORE_DELEGATIONS, cls.CODEX_BEFORE_SUMMARY_MERGE):
+        if source_format == 'codex' and not versioned_codex:
+            for version in (cls.CODEX_BEFORE_ABORT_FILTER, cls.CODEX_BEFORE_DELEGATIONS, cls.CODEX_BEFORE_SUMMARY_MERGE):
                 if snapshot['records'] in accepted:
                     break
                 identity, records, opaque, bad = cls.parse(source_format, raw, hint, codex_version=version)
@@ -598,7 +615,8 @@ class SessionFlow:
                                                        claude_version=cls.CLAUDE_BEFORE_PLACEHOLDER_FILTER)
             previous = records
             accepted = (records,)
-        if not versioned_claude and source_format in {'codex', 'claude', 'kimi'} and snapshot['records'] not in accepted:
+        if (not versioned_claude and not versioned_codex
+                and source_format in {'codex', 'claude', 'kimi'} and snapshot['records'] not in accepted):
             # An existing transfer still needs the row count from its verified receipt.
             identity, records, opaque, bad = cls.parse(source_format, raw, hint, legacy=True)
             previous = cls.portable_rows(source_format, records)

@@ -20,6 +20,26 @@ def uses_go(raw):
     return (_header(raw).get('payload') or {}).get('model_provider') == 'mindcore_go'
 
 
+def completed_tip(raw):
+    """A turn cutoff may not discard a subsequent injection, compact event or private item."""
+    last = json.loads(raw.rstrip().rsplit(b'\n', 1)[-1])
+    payload = last.get('payload') or {}
+    if last.get('type') == 'event_msg' and payload.get('type') == 'task_complete':
+        turn = payload.get('turn_id')
+        if isinstance(turn, str) and turn.strip():
+            return turn
+    return None
+
+
+def verify_fork(raw, session, parent_reader, origin, expected):
+    """The server may ignore a cutoff. Pin all inherited byte ranges before appending."""
+    _, child, prefixes = resolve(raw, parent_reader)
+    if (child != session or not prefixes or _header(prefixes[0])['payload']['id'] != origin
+            or [hashlib.sha256(data).hexdigest() for data in prefixes] != expected):
+        raise ValueError('Codex 分支未继承指定历史边界，未追加内容')
+    return prefixes[0]
+
+
 def resolve(raw, parent_reader):
     """Return effective bytes, child ID and nearest-to-oldest native parent prefixes."""
     current = _header(raw)
