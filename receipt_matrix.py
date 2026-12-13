@@ -182,15 +182,38 @@ def hold_go(db, until):
                       ON CONFLICT(provider) DO UPDATE SET until=max(until,excluded.until)""", (until,))
 
 
-def runnable(db, pairs, native_profile=False):
+def go_resume_at(db):
     limit = db.execute("SELECT until FROM cooldown WHERE provider='opencode-go'").fetchone()
-    if not limit or limit[0] <= time.time():
+    return limit[0] if limit else 0
+
+
+def uses_go(dst, native_profile):
+    return dst not in NATIVE and not (native_profile and dst in PROFILE_MODELS)
+
+
+def runnable(db, pairs, native_profile=False):
+    until = go_resume_at(db)
+    if until <= time.time():
         return pairs
-    ready = [(src, dst) for src, dst in pairs if dst in NATIVE or (native_profile and dst in PROFILE_MODELS)]
+    ready = [(src, dst) for src, dst in pairs if not uses_go(dst, native_profile)]
     if len(ready) < len(pairs):
-        resume = time.strftime('%Y-%m-%d %H:%M:%S %Z', time.localtime(limit[0]))
+        resume = time.strftime('%Y-%m-%d %H:%M:%S %Z', time.localtime(until))
         print(f'OpenCode Go: held={len(pairs)-len(ready)} retry_at={resume}', flush=True)
     return ready
+
+
+def wait_for_go(db, deadline):
+    """Never exceed the invocation's wait window, even if another runner extends it."""
+    while True:
+        delay = go_resume_at(db) - time.time()
+        if delay <= 0:
+            return True
+        remaining = deadline - time.monotonic()
+        if delay > remaining:
+            print(f'Go cooldown exceeds wait window ({delay:.0f}s > {max(0, remaining):.0f}s)', flush=True)
+            return False
+        print(f'Waiting for Go cooldown: {delay:.0f}s left', flush=True)
+        time.sleep(min(300, delay))
 
 
 def progress(db, selected):
@@ -216,17 +239,21 @@ def progress(db, selected):
     return statuses
 
 
-def schedule(db, pending, executor, submit, workers, *, retry=False, native_profile=False):
+def schedule(db, pending, executor, submit, workers, *, retry=False, native_profile=False,
+             wait_deadline=None, retry_before=None):
     # Hold only live work in the executor. A slow client cannot stall the next free slot.
-    todo, active = deque(runnable(db, pending, native_profile)), {}
+    todo, active = deque(pending), {}
     streak, blocked = Counter(), set()
     go_limited = False
     done = failures = 0
     busy_seconds = 0
     total = len(todo)
     started = time.monotonic()
+    if retry_before is None:
+        retry_before = time.time()
     accepting = True
     while (todo and accepting) or active:
+        cooling = go_resume_at(db) > time.time()
         busy = Counter('agy' if dst in NATIVE else dst for _, dst in active.values())
         for _ in range(len(todo)):
             if not accepting or len(active) >= workers:
@@ -234,7 +261,11 @@ def schedule(db, pending, executor, submit, workers, *, retry=False, native_prof
             pair = todo.popleft()
             src, dst = pair
             lane = 'agy' if dst in NATIVE else dst
-            if lane in blocked or (go_limited and dst not in NATIVE and not (native_profile and dst in PROFILE_MODELS)):
+            if lane in blocked:
+                continue
+            if (go_limited or cooling) and uses_go(dst, native_profile):
+                if not go_limited and wait_deadline is not None:
+                    todo.append(pair)
                 continue
             # ZCode isolates the runtime and SQLite store in each case's own
             # profile. Do not apply that concurrency to a shared desktop host.
@@ -245,8 +276,9 @@ def schedule(db, pending, executor, submit, workers, *, retry=False, native_prof
                 claim = db.execute("""INSERT INTO checks VALUES (?,?,'running',?,?,0,0,'')
                     ON CONFLICT(src,dst) DO UPDATE SET status='running',started=excluded.started,
                     model=excluded.model,seconds=0,turns=0,error=''
-                    WHERE checks.status='failed' AND ?""",
-                    (src, dst, continuation_model(dst, native_profile=native_profile), time.time(), retry))
+                    WHERE checks.status='failed' AND ? AND checks.started <= ?""",
+                    (src, dst, continuation_model(dst, native_profile=native_profile), time.time(), retry,
+                     retry_before))
             if not claim.rowcount:
                 continue
             try:
@@ -259,6 +291,8 @@ def schedule(db, pending, executor, submit, workers, *, retry=False, native_prof
                 active[failed] = pair
             busy[lane] += 1
         if not active:
+            if todo and accepting and cooling and wait_deadline is not None and wait_for_go(db, wait_deadline):
+                continue
             break
         ready, _ = wait(active, timeout=30, return_when=FIRST_COMPLETED)
         if not ready:
@@ -272,7 +306,8 @@ def schedule(db, pending, executor, submit, workers, *, retry=False, native_prof
             if match := re.fullmatch(r'Go HTTP 429 retry-after=([0-9]{1,9})s', error):
                 hold_go(db, time.time() + int(match[1]))
             if error.startswith('Go HTTP 429') and not go_limited:
-                go_limited = True
+                # Never resubmit a claimed pair within this invocation.
+                go_limited = wait_deadline is None or not match or int(match[1]) == 0
                 print('OpenCode Go limited: holding unstarted Go routes, continuing native routes', flush=True)
             busy_seconds += seconds
             status = 'failed' if error else 'passed'
@@ -305,11 +340,18 @@ def main():
     parser.add_argument('--source', action='append')
     parser.add_argument('--target', action='append')
     parser.add_argument('--retry-failed', action='store_true')
+    parser.add_argument('--wait-go', type=int, default=0, metavar='SECONDS',
+                        help='Allow waiting for Go Retry-After within this window from launch. '
+                             'Does not resubmit requests made by this run.')
     parser.add_argument('--native-home', type=Path,
                         help='Use a signed-in Codex or Claude profile for synthetic threads. '
                              'Keeps test projects and threads. Choose a single client family.')
     parser.add_argument('--state', type=Path, default=DEFAULT_DB)
     args = parser.parse_args()
+    if args.wait_go < 0 or (args.wait_go and (not args.run_billable or args.native_home)):
+        parser.error('--wait-go requires nonnegative seconds, --run-billable and no --native-home')
+    deadline = time.monotonic() + args.wait_go if args.wait_go else None
+    retry_before = time.time()
     if args.native_home:
         if not args.source or not args.target or not any(
                 set(args.target) <= group for group in (CODEX, PROFILE_MODELS.keys() - CODEX)):
@@ -329,15 +371,28 @@ def main():
         known = checkpoint(db)
         pending = [pair for pair in selected if pair not in known or
                    (args.retry_failed and known[pair] == 'failed')]
-        pending = runnable(db, pending, bool(args.native_home))
+        ready = runnable(db, pending, bool(args.native_home))
+        if deadline is None:
+            pending = ready
         workers = 1 if args.native_home else args.workers
-        print(f'eligible={sum(bool(r["migration_resume_via"]) for r in all_rows)} '
+        eligible = [r for r in all_rows if r['migration_resume_via']]
+        verified = sum(bool(r['migration_resume_replay']) for r in eligible)
+        print(f'eligible={len(eligible)} local_verified={verified}/{len(eligible)} '
               f'selected={len(selected)} pending={len(pending)} '
+              f'ready={len(ready)} '
               f'checkpoints={dict(Counter(known[p] for p in selected if p in known))} '
               f'max_turns={len(pending)*2} workers={workers}', flush=True)
         if not args.run_billable:
             progress(db, selected)
             return 0
+        if pending and not ready:
+            # No fixtures, worker processes or client profiles while the entire queue is held.
+            if not wait_for_go(db, deadline):
+                return 1
+            current = checkpoint(db)
+            pending = [pair for pair in pending if pair not in current or
+                       (args.retry_failed and current[pair] == 'failed')]
+            known = current
         if not pending:
             return int(any(known.get(p) != 'passed' for p in selected))
         if args.native_home:
@@ -346,7 +401,8 @@ def main():
             # Serialize imports into the same signed-in profile.
             with ProcessPoolExecutor(max_workers=1, initializer=initialize_worker,
                                      initargs=(base, args.native_home.resolve(), None)) as executor:
-                schedule(db, pending, executor, native_profile_pair, 1, retry=args.retry_failed, native_profile=True)
+                schedule(db, pending, executor, native_profile_pair, 1, retry=args.retry_failed,
+                         native_profile=True, retry_before=retry_before)
             current = checkpoint(db)
             return int(any(current.get(p) != 'passed' for p in selected))
         from receipt_sources import seed_pool
@@ -358,7 +414,7 @@ def main():
             with ProcessPoolExecutor(max_workers=min(args.workers, len(pending)),
                                      initializer=initialize_worker, initargs=(root, pool, marker)) as executor:
                 schedule(db, pending, executor, run_pair, args.workers,
-                         retry=args.retry_failed)
+                         retry=args.retry_failed, wait_deadline=deadline, retry_before=retry_before)
             current = checkpoint(db)
             return int(any(current.get(p) != 'passed' for p in selected))
 

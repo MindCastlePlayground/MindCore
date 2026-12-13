@@ -225,7 +225,9 @@ python -B -u test_receipt_replay.py --run-billable --source grok-agents --target
 | 证据范围 | 上述合成矩阵及 Chrome 首次交接使用简化的侧栏索引。改为本机 v4 时间匹配后，复测读取器、夹具、Aider、TRAE 文件及 SOLO 材料。已通过的在线答复仅证明相同文字投影的目标续聊，不证明原生缓存经在线全程验证 |
 | 中控台 | Chrome 1360 和 390 像素宽。键盘提交后生成发给 TRAE SOLO 的材料，错误侧栏 ID 被拒绝。沿用[原有表单与结果分区](https://www.pinterest.com/pin/866239309606773349/)，截图位于本机 `.mindcore/bot-ui-um9v4h19/` |
 
-用 `python -B receipt_matrix.py --source grok-bot --retry-failed` 查看剩余项。加 `--run-billable` 后，空闲进程持续领取可运行方向，跳过成功项。同一进度库保存 Go 返回的 Retry-After，期限内重启会跳过 Go。未给出等待时间的 429 仅暂停本次运行。已启动的客户端可能自行重试。限流到期后需再次启动，不会自动扣费。
+用 `python -B receipt_matrix.py --source grok-bot --retry-failed` 查看剩余项。`local_verified` 统计本机全部方向，包含已有的 23 条内置证据。`selected` 只统计本次筛选后由进度库管理的方向，`ready` 是现在可以运行的数量。加 `--run-billable` 后，空闲进程持续领取可运行方向，跳过成功项。同一进度库保存 Go 返回的 Retry-After，默认跳过仍在限流期的 Go 任务。
+
+要让同一进程等到限流结束，可显式加 `--wait-go 8100`。从启动起最多允许等待 8,100 秒，超过窗口的等待直接跳过。原生任务先执行。全部任务都在等待时，启动阶段不创建测试库和进程池。到期后只派发本次尚未尝试的任务。即使加了 `--retry-failed`，本次已发出或等待期间由其他进程新发出后失败的请求也不会再次领取。429 未给出有效等待时间时停止本轮后续 Go 派发。已启动的客户端可能自行重试。
 
 原生验收使用 `--native-home` 指定登录目录，须明确指定来源，并仅选择 Codex 或 Claude 同一家的目标。保留合成项目和新会话，同库串行写入。两种原生通道均可在 Go 限流时独立运行。模型记录、回执和原生历史分别核对，桌面显示须单独验收。
 
@@ -241,6 +243,10 @@ python -B -u test_receipt_replay.py --run-billable --source grok-agents --target
 | 上述 Codex 会话迁前压缩 → agy → 原 Codex | Codex 端生成摘要，输入 24,627、输出 126 个 token。agy 原生 ACP 仅载入摘要，两轮均答对。原 Codex 从 10 条增至 14 条，旧前缀逐字节相同，重复回迁不再写入。见同目录的 `handoff/` |
 | Grok Bot 长消息 → Codex 迁后压缩 | 源历史估算 10,980。暂存后分两块并合并，三次正文请求分别为 6,100、4,983、894 字节。导入摘要和最后一组问答，估算 746，扣除 33 字节标记后可用 2,015。原生 Codex 续聊两轮均答对，3 条增至 7 条。见 `.mindcore/opening-ia4by98i/`。实际摘要请求超出当时的窗口设置，见下文 |
 | 只接受完整问答的目标 | Grok Build IDE、Agents Window 和 TRAE 手动文件各验证两种压缩时机，6/6 通过。离线核对前四条全部进入摘要请求，最后一问一答原样保留，缓存未改。另测 Codex、Claude 四个入口的两种压缩时机，8/8 通过 |
+
+**Codex Desktop 宿主复查。** 按原 ID 读取上表 agy 回迁后的线程，模型历史有 14 条，宿主只列出 5 轮，缺少回迁的两轮。显式选择 `return --destination new --codex-visible-copy` 后，独立副本可列出 7 轮，核对 14 条正文一致。原会话及私有状态保留。见本机 `.mindcore/opening-kn0eddln/visible/return-jkl1nrde/`。
+
+从桌面宿主用原生 `gpt-6-luna` 向副本追问。首次问第一组回复的后一段，模型误答了第二组的内容。改用两条原提问限定范围后，两段回复和欢迎消息里的校验码都正确。CLI 重新读取副本共 18 条。另对迁后压缩的线程追问校验码，回答正确，CLI 从 7 条增至 9 条。校验码在此前的续聊中也出现过。这里验证宿主按 ID 读取、发问和 CLI 再读取，未操作窗口侧栏。
 
 **正文分块合规仍可能超窗。** 上述迁后压缩使用本机 Codex 配置，实际输入分别为 25,942、25,665、24,644 个 token，均超过设定的 17,408。三次摘要共报告 76,514 个输入和输出 token，含缓存输入，不能据此推算账单。旧验收仅核对正文大小，漏掉了客户端附加内容。
 

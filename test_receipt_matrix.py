@@ -191,6 +191,57 @@ def test_shared_go_limit_leaves_unstarted_routes_pending_and_native_running(tmp_
         assert calls == [work[1], work[0], work[3]]
 
 
+def test_timed_resume_runs_native_first_and_only_releases_unclaimed_pairs():
+    work = [('a', 'dsh'), ('b', 'codex'), ('c', 'agy'), ('d', 'aider')]
+    calls, sleeps = [], []
+    clock = [100.]
+
+    def sleep(delay):
+        sleeps.append(delay)
+        clock[0] += delay
+
+    def run(pair):
+        calls.append((pair, clock[0]))
+        if pair == work[0]:
+            return 'Go HTTP 429 retry-after=20s', .1, 1
+        return '', .1, 2
+
+    with (closing(sqlite3.connect(':memory:')) as db, ThreadPoolExecutor(1) as executor,
+          patch('receipt_matrix.time.time', lambda: clock[0]),
+          patch('receipt_matrix.time.monotonic', lambda: clock[0]),
+          patch('receipt_matrix.time.sleep', sleep)):
+        checkpoint(db)
+        assert schedule(db, work, executor, run, 1, retry=True, wait_deadline=140) == 1
+        assert sleeps == [20]
+        assert calls[:2] == [(work[0], 100), (work[2], 100)]
+        assert sorted(calls[2:]) == [(work[1], 120), (work[3], 120)]
+        assert checkpoint(db) == {work[0]: 'failed', **dict.fromkeys(work[1:], 'passed')}
+
+
+def test_cooldown_extension_respects_wait_window_and_never_claims_early():
+    from receipt_matrix import hold_go
+    with (closing(sqlite3.connect(':memory:')) as db, ThreadPoolExecutor(1) as executor,
+          patch('receipt_matrix.time.time', side_effect=[100, 100, 100, 400]),
+          patch('receipt_matrix.time.monotonic', return_value=100),
+          patch('receipt_matrix.time.sleep', side_effect=lambda _: hold_go(db, 2000)) as pause):
+        checkpoint(db)
+        hold_go(db, 450)
+        assert schedule(db, [('s', 'dsh')], executor, None, 1, wait_deadline=500) == 1
+        pause.assert_called_once_with(300)
+        assert not checkpoint(db)
+
+
+def test_waiting_runner_does_not_retry_another_runners_new_failure():
+    with closing(sqlite3.connect(':memory:')) as db, ThreadPoolExecutor(1) as executor:
+        checkpoint(db)
+        db.execute("INSERT INTO checks VALUES ('s','dsh','failed','model',110,1,0,'error')")
+        calls = []
+        assert schedule(db, [('s', 'dsh')], executor, calls.append, 1,
+                        retry=True, retry_before=100) == 1
+        assert not calls
+        assert db.execute('SELECT started FROM checks').fetchone() == (110,)
+
+
 def test_pool_errors_drain_live_jobs_without_stranding_claims():
     work = [('s', 'dsh'), ('s', 'agy'), ('s', 'codex'), ('s', 'aider')]
     with closing(sqlite3.connect(':memory:')) as db, ThreadPoolExecutor(3) as executor:
