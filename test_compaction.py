@@ -17,10 +17,70 @@ def options(root, *extra):
     parser = argparse.ArgumentParser()
     Compaction.arguments(parser)
     args = parser.parse_args(extra)
-    args.source_home = args.target_home = None
+    args.source_home = args.target_home = args.codex_home = None
     args.provider, args.target = 'claude-code', 'dsh'
     args.backup_dir, args.timeout = root, 10
     return args
+
+
+@pytest.mark.parametrize('target', ['codex', 'codex-desktop', 'claude-code', 'claude-desktop'])
+def test_native_marker_budget_includes_opening_and_multiple_checkpoints(tmp_path, target):
+    rows = [SessionFlow.row('a', 'assistant', 'Hello'), SessionFlow.row('u', 'user', 'Ask'),
+            SessionFlow.row('s', None, 'summary', 'compact'), SessionFlow.row('b', None, '', 'compact')]
+    args = options(tmp_path, '--reserve-tokens', '0')
+    args.target = target
+    data = {'records': rows, 'raw_sha256': 'sha'}
+    opening = cost([{'text': SessionFlow.codex_opening('Hello')}]) if target.startswith('codex') else 0
+    label = measure(ClaudeSession.COMPACT_MARKER)
+    args.context_window = cost(rows) + opening + 2 * label + 1
+    assert Compaction.project(args, data, tmp_path) == (rows, None)
+    args.context_window -= 1
+    with pytest.raises(ValueError, match='历史超过目标预算'):
+        Compaction.project(args, data, tmp_path)
+    args.compact, args.compact_window, args.context_window = 'after', 8192, 256 + label
+    with patch.object(TextTurn, 'run', return_value={'text': 'result'}) as model:
+        with pytest.raises(ValueError, match='空间不足'):
+            Compaction.project(args, data, tmp_path)
+        model.assert_not_called()
+        args.context_window = 4096
+        projected, plan = Compaction.project(args, data, tmp_path)
+    assert projected[1:] == rows[1:]
+    assert plan['targetMarkerBytes'] == 3 * label + 2
+    assert plan['targetHistoryBudget'] + plan['targetMarkerBytes'] == args.context_window
+
+
+@pytest.mark.parametrize('target', ['grok-ide', 'grok-agents', 'trae-ide'])
+@pytest.mark.parametrize('mode', ['before', 'after'])
+def test_bot_opening_and_consecutive_replies_reach_paired_stores(tmp_path, target, mode):
+    from mindcore import PortableMigration
+    from test_bot_turns import ROWS, write_bot_cache
+    from test_compact_matrix import invoke, target_profile
+
+    project = tmp_path / 'project'
+    project.mkdir()
+    cache = tmp_path / 'bot'
+    sid = write_bot_cache(cache)
+    original = {p: p.read_bytes() for p in cache.iterdir()}
+    home = target_profile(tmp_path, target, project)
+    destination = ['--manual-chat-file'] if target == 'trae-ide' else ['--target-home', home]
+    summary = ' '.join(row['text'] for row in ROWS[:4])
+    with patch('go_provider.complete', return_value={'model': 'fixture', 'text': summary}) as go:
+        invoke('transfer', '--from', 'grok-bot', '--source-home', cache, '--session', sid,
+               '--project', project, '--to', target, *destination, '--backup-dir', tmp_path,
+               '--compact', mode, '--compact-provider', 'opencode-go', '--compact-model', 'fixture',
+               '--keep-recent', 5, '--compact-require', ROWS[0]['text'])
+    go.assert_called_once()
+    payload = go.call_args.args[0].split('Level 0, segment 0:\n')[1]
+    assert [json.loads(line) for line in payload.splitlines()] == [[r['role'], r['text']] for r in ROWS[:4]]
+    path, = tmp_path.glob('transfer-*/target.json')
+    record = json.loads(path.read_bytes())
+    assert 'returnPoint' not in record
+    assert (path.parent / 'incoming.json').exists() == (mode == 'after')
+    assert record['compaction']['agent'] == ('grok-bot' if mode == 'before' else target)
+    projected = PortableMigration.target_history(record, {'targetHome': str(home), 'project': str(project)}, 60)
+    assert [(r['kind'], r['role'], r['text']) for r in projected] == [
+        ('compact', None, summary), ('message', 'user', ROWS[4]['text']), ('message', 'assistant', ROWS[5]['text'])]
+    assert original == {p: p.read_bytes() for p in cache.iterdir()}
 
 
 def test_trae_summary_header_must_fit_before_billing_or_copying(tmp_path):
@@ -163,6 +223,41 @@ def test_unchanged_reserve_reuses_original_summary_cache(tmp_path):
         args.compact = 'none'
         with pytest.raises(ValueError, match='compact-reserve-tokens'):
             Compaction.project(args, data, tmp_path)
+
+
+@pytest.mark.parametrize('mode', ['before', 'after'])
+@pytest.mark.parametrize('usage', [{'input_tokens': 3900, 'output_tokens': 32},
+                                   {'total_tokens': 4200}])
+def test_real_overhead_stops_at_first_call_and_reuses_chunk_once_window_is_fixed(tmp_path, mode, usage):
+    args = options(tmp_path, '--compact', mode, '--compact-window', '4096',
+                   '--compact-reserve-tokens', '1024', '--compact-output', '512')
+    data = {'records': [SessionFlow.row('u', 'user', 'X' * 3600)], 'raw_sha256': 'sha'}
+    with patch.object(TextTurn, 'run', return_value={'text': 'small', 'usage': usage}) as run:
+        for _ in range(2):
+            with pytest.raises(ValueError, match='超过摘要窗口 4096'):
+                Compaction.project(args, data, tmp_path)
+        assert run.call_count == 1
+        assert not (tmp_path / 'target.json').exists()
+        args.compact_window += 2048
+        args.compact_reserve_tokens += 2048
+        projected, receipt = Compaction.project(args, data, tmp_path)
+        assert projected[0]['text'] == 'small' and len(receipt['calls']) == 3
+        assert receipt['calls'][0]['reused'] and receipt['calls'][0]['usage'] == {}
+        assert run.call_count == 3
+        args.compact_model = 'different-model'
+        assert not Compaction.project(args, data, tmp_path)[1]['calls'][0]['reused']
+
+
+def test_old_same_plan_summary_cache_remains_readable(tmp_path):
+    args = options(tmp_path, '--compact', 'after')
+    data = {'records': [SessionFlow.row('u', 'user', 'sample')], 'raw_sha256': 'sha'}
+    old = Compaction(args, data, tmp_path)
+    with patch.object(TextTurn, 'run', return_value={'text': 'cached'}) as request:
+        old.execute(data['records'])
+        old.cache.rename(old.previous_cache)
+        result, receipt = Compaction.project(args, data, tmp_path)
+        assert receipt['calls'][0]['reused'] and result[0]['text'] == 'cached'
+        request.assert_called_once()
 
 
 def test_no_implicit_billing_or_truncation(tmp_path):

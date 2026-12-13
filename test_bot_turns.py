@@ -30,11 +30,11 @@ EXPECTED = [(row["kind"], row["role"], row["text"]) for row in ROWS]
 TRAE_REFUSAL = "TRAE export messages must be ordered user then assistant"
 
 
-def write_bot_cache(home: Path) -> str:
+def write_bot_cache(home: Path, rows=ROWS) -> str:
     home.mkdir()
     sid = "synthetic-sidebar-id"
     entries = []
-    for seq, row in enumerate(ROWS, 1):
+    for seq, row in enumerate(rows, 1):
         if row["role"] == "user":
             entry = {"id": row["id"], "seq": seq, "timestampMs": seq,
                      "kind": "message", "role": "user", "content": row["text"]}
@@ -44,8 +44,8 @@ def write_bot_cache(home: Path) -> str:
         entries.append(entry)
     (home / "messages.blob").write_text(json.dumps({"schemaVersion": 1, "value": {"entries": entries}}),
                                          encoding="utf-8")
-    index = {"schemaVersion": 4, "value": {"rows": [{"id": sid, "newestEntryId": "a3",
-                                                               "lastActivityAt": len(ROWS), "isGroup": False}]}}
+    index = {"schemaVersion": 4, "value": {"rows": [{"id": sid, "newestEntryId": rows[-1]["id"],
+                                                     "lastActivityAt": len(rows), "isGroup": False}]}}
     (home / "index.blob").write_text(json.dumps(index), encoding="utf-8")
     return sid
 

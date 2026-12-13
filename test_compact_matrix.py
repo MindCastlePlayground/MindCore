@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 import go_provider
 from agent_matrix import READ_ONLY, matrix, receipt_runners
+from claude_session import ClaudeSession
 from compaction import Compaction, chat_summary_overhead, cost, digest, summary_usage
 from compact_matrix_fixtures import isolate, seed
 from go_material import MODEL, build_prompt, check_response
@@ -254,7 +255,9 @@ def run_case(case, source, target, mode, origins, cli, responses):
     home = target_profile(case, target, project)
     manual = target == "trae-ide"
     destination = ["--manual-chat-file"] if manual else ["--target-home", home]
-    window = 6144 + (chat_summary_overhead() if manual else 0)
+    label_bytes = (len((ClaudeSession.COMPACT_MARKER + "\n").encode())
+                   if SessionFlow.FORMATS[target] in ("codex", "claude") else 0)
+    window = 6144 + (chat_summary_overhead() if manual else label_bytes)
     options = ["--model", OPEN_CODE_MODEL] if _return_alias(target) in ("opencode", "zcode") else []
     with patch("go_provider.complete", responses.summary):
         invoke("transfer", "--from", source, *origin["address"], "--project", project, "--to", target,
@@ -272,6 +275,7 @@ def run_case(case, source, target, mode, origins, cli, responses):
     check(bool(point) == (source not in READ_ONLY), "unexpected return eligibility")
     plan = data["compaction"]
     check(plan["provider"] == "opencode-go" and plan["mode"] == mode and plan["model"] == MODEL
+          and plan.get("targetMarkerBytes", 0) == label_bytes
           and plan["agent"] == (source if mode == "before" else target)
           and plan["sourceBudget"] == cost(responses.rows) > plan["targetHistoryBudget"] == 2048
           and plan["projectedBudget"] <= 2048 and plan["retainedRows"] == 2

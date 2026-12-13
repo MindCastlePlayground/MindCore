@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from agent_runner import AgentError, Runner
+from claude_session import ClaudeSession
 from session_flow import SessionFlow
 
 
@@ -43,6 +44,14 @@ def measure(text):
 
 def cost(rows):
     return sum(96 + measure(row['text']) for row in rows)
+
+
+def marker_cost(target, rows):
+    """Text added by the destination writer beyond the portable rows."""
+    if SessionFlow.FORMATS.get(target) not in ('claude', 'codex'):
+        return 0
+    return sum(measure(ClaudeSession.COMPACT_MARKER) + bool(row['text'])
+               for row in rows if row['kind'] == 'compact')
 
 
 def chat_summary_overhead():
@@ -154,8 +163,13 @@ class Compaction:
                 raise ValueError('设置压缩模型或提供商时请明确选择 --compact before 或 after')
             overhead = chat_summary_overhead() if (getattr(args, 'manual_chat_file', False)
                                                   and rows and rows[0]['kind'] == 'compact') else 0
-            if window is not None and cost(rows) + overhead > window - reserve:
-                raise ValueError('历史超过目标预算，未写入目标。可选择 --compact before 或 after')
+            if window is not None:
+                target = getattr(args, 'target', None)
+                overhead += marker_cost(target, rows)
+                if SessionFlow.FORMATS.get(target) == 'codex' and rows and rows[0]['role'] == 'assistant':
+                    overhead += cost([{'text': SessionFlow.codex_opening(rows[0]['text'])}])
+                if cost(rows) + overhead > window - reserve:
+                    raise ValueError('历史超过目标预算，未写入目标。可选择 --compact before 或 after')
             return rows, None
         return cls(args, data, run).execute(rows)
 
@@ -191,6 +205,9 @@ class Compaction:
         if self.model_reserve < 0:
             raise ValueError('摘要请求预留量不能为负数')
         self.capacity = window - args.reserve_tokens
+        # A generated summary is always nonempty. Reserve its native label before billing.
+        self.label_cost = marker_cost(args.target, [{'kind': 'compact', 'text': 'x'}])
+        self.capacity -= self.label_cost
         if getattr(args, 'manual_chat_file', False):
             self.capacity -= chat_summary_overhead()
         if getattr(args, 'manual_context', False):
@@ -231,8 +248,14 @@ class Compaction:
         # Preserve keys for earlier runs, including an explicit equivalent default.
         if self.model_reserve != args.reserve_tokens:
             self.plan['compactReserved'] = self.model_reserve
-        identity = digest([self.plan, str(self.home), digest(data['records']), self.header])
-        self.cache = args.backup_dir.resolve() / 'summaries' / identity
+        # Window adjustments do not change the answer to a byte-identical request.
+        # Keep profile path, model, output cap, source and processing side isolated.
+        base = args.backup_dir.resolve() / 'summaries'
+        scope = [str(self.home), digest(data['records']), self.header]
+        self.previous_cache = base / digest([self.plan, *scope])
+        request_plan = {k: v for k, v in self.plan.items()
+                        if k not in ('window', 'reserved', 'compactWindow', 'compactReserved')}
+        self.cache = base / digest([request_plan, *scope])
         self.calls = []
         self.attempted_calls = 0
 
@@ -255,9 +278,11 @@ class Compaction:
             raise ValueError('压缩请求超出规划的单次输入量')
         key = digest(prompt)
         path = self.cache / (key + '.json')
-        reused = path.is_file()
+        previous = self.previous_cache / path.name
+        current = path.is_file()
+        reused = current or previous.is_file()
         if reused:
-            result = json.loads(path.read_bytes())
+            result = json.loads((path if current else previous).read_bytes())
             if result.get('digest') != digest([key, result['text']]):
                 raise ValueError('已保存的摘要与请求不匹配')
         else:
@@ -277,15 +302,31 @@ class Compaction:
         self.calls.append({'level': level, 'index': index, 'promptBytes': measure(prompt),
                            'providerModel': result.get('model'), 'reused': reused,
                            'usage': {} if reused else result.get('usage', {})})
-        if not reused:
-            if not result.get('text', '').strip():
-                raise ValueError('摘要模型返回空内容，未写入目标会话')
-            if measure(result['text'].strip()) <= self.summary:
-                result['digest'] = digest([key, result['text']])
-                with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=self.cache, delete=False) as stream:
-                    json.dump(result, stream, ensure_ascii=False)
-                os.replace(stream.name, path)
+        if not result.get('text', '').strip():
+            raise ValueError('摘要模型返回空内容，未写入目标会话')
+        if not current and measure(result['text'].strip()) <= self.summary:
+            result['digest'] = digest([key, result['text']])
+            with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=self.cache, delete=False) as stream:
+                json.dump(result, stream, ensure_ascii=False)
+            os.replace(stream.name, path)
+        self.check_usage(self.plan, result.get('usage'))
         return result['text'].strip()
+
+    @staticmethod
+    def check_usage(plan, usage):
+        # Some native clients load more system and tool context than was reserved.
+        # Check the real response before sending another chunk or publishing a thread.
+        if not isinstance(usage, dict):
+            return
+        window = plan['compactWindow']
+        inputs, outputs, total = (usage.get(k) for k in ('input_tokens', 'output_tokens', 'total_tokens'))
+        required = total if type(total) is int else 0
+        if type(inputs) is int and inputs >= 0:
+            required = max(required, inputs + max(plan['maxOutput'], outputs if type(outputs) is int else 0))
+        if required > window:
+            raise ValueError(f'摘要请求按客户端用量和输出预留至少需要 {required} 个 token，'
+                             f'超过摘要窗口 {window}，已停止。请核实 --compact-window 和 '
+                             '--compact-reserve-tokens，或减小每块输入')
 
     def execute(self, rows):
         try:
@@ -308,9 +349,10 @@ class Compaction:
             self.plan['incoming'] = staging.name
         tail, room = [], self.capacity - self.summary - 128
         for row in reversed(rows[1:]):
-            if len(tail) >= self.args.keep_recent or cost([row]) > room:
+            needed = cost([row]) + marker_cost(self.args.target, [row])
+            if len(tail) >= self.args.keep_recent or needed > room:
                 break
-            room -= cost([row])
+            room -= needed
             tail.insert(0, row)
         # Keep complete turns when possible.
         while tail and tail[0]['role'] == 'assistant':
@@ -341,14 +383,17 @@ class Compaction:
         else:
             raise ValueError('摘要仍超出预算，未发布目标会话')
         projected = [SessionFlow.row('summary-' + digest(combined), None, combined, 'compact'), *tail]
-        if cost(projected) > self.capacity:
+        tail_labels = marker_cost(self.args.target, tail)
+        if cost(projected) + tail_labels > self.capacity:
             raise ValueError('压缩结果仍超出目标预算')
         self.check_required(projected, required, original=False)
         receipt = {**self.plan, 'sourceRows': len(rows), 'summarizedRows': len(prefix),
                    'retainedRows': len(tail), 'projectedRows': len(projected),
                    'compactReserved': self.model_reserve, 'compactInputBudget': self.input,
-                   'sourceBudget': cost(rows), 'targetHistoryBudget': self.capacity,
+                   'sourceBudget': cost(rows), 'targetHistoryBudget': self.capacity - tail_labels,
                    'projectedBudget': cost(projected), 'calls': self.calls}
+        if self.label_cost:
+            receipt['targetMarkerBytes'] = self.label_cost + tail_labels
         if required:
             receipt['requiredTextCount'] = len(required)
         return projected, receipt

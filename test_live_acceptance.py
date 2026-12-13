@@ -76,6 +76,12 @@ def test_long_compaction_receipt_checks_chunk_merge_and_billing(mode, agent):
                          {'level': 0, 'promptBytes': 5000, 'providerModel': 'kimi-k3'},
                          {'level': 1, 'promptBytes': 8000, 'providerModel': 'kimi-k3'}]}
     validate_long_compaction(receipt, args)
+    receipt.update(compactWindow=17408, maxOutput=1024)
+    receipt['calls'][0]['usage'] = {'input_tokens': 25942, 'output_tokens': 81}
+    with pytest.raises(ValueError, match='超过摘要窗口'):
+        validate_long_compaction(receipt, args)
+    receipt['compactWindow'] = 32768
+    validate_long_compaction(receipt, args)
     receipt['model'] = 'other-model'
     with pytest.raises(ValueError, match='billing endpoint'):
         validate_long_compaction(receipt, args)

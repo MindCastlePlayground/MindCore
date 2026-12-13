@@ -11,7 +11,7 @@ from pathlib import Path
 
 from agent_runner import AgentError, Runner
 from claude_session import ClaudeSession
-from compaction import TextTurn
+from compaction import Compaction, TextTurn
 from dsh_session import DshSession
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
@@ -136,6 +136,9 @@ def validate_long_compaction(compaction, args):
     input_budget = compaction.get('compactInputBudget', 0)
     if input_budget <= 0 or any(call.get('promptBytes', input_budget + 1) > input_budget for call in calls):
         raise ValueError('compaction request exceeded its recorded input budget')
+    if 'compactWindow' in compaction and 'maxOutput' in compaction:
+        for call in calls:
+            Compaction.check_usage(compaction, call.get('usage'))
     if (args.compact_provider == 'opencode-go'
             and any(call.get('providerModel') != args.compact_model for call in calls)):
         raise ValueError('compaction response model mismatch')
