@@ -79,6 +79,7 @@ class SessionFlow:
     CODEX_PROJECTION = 3
     CLAUDE_BEFORE_PLACEHOLDER_FILTER = 1
     CLAUDE_PROJECTION = 2
+    ZCODE_PROJECTION = 2
     CODEX_DELEGATION_TOOLS = {'create_thread', 'send_message_to_thread'}
     CODEX_DELEGATION = re.compile(
         r'<codex_delegation>\n  <source_thread_id>[\da-f-]{36}</source_thread_id>'
@@ -291,7 +292,7 @@ class SessionFlow:
             return WorkBuddyHistory.parse(raw, native_hint)
         if source_format == 'zcode':
             from zcode_history import ZCodeHistory
-            return ZCodeHistory.parse(raw, native_hint)
+            return ZCodeHistory.parse(raw, native_hint, legacy=legacy)
         if source_format == 'grok-app':
             from grok_app import GrokAppHistory
             return GrokAppHistory.parse(raw, native_hint)
@@ -499,6 +500,8 @@ class SessionFlow:
         manifest = cls.projection(effective, provider, native_hint)
         if source_format == 'claude':
             manifest['claude_projection'] = cls.CLAUDE_PROJECTION
+        if source_format == 'zcode':
+            manifest['zcode_projection'] = cls.ZCODE_PROJECTION
         output.mkdir(parents=True, exist_ok=False)
         if prefixes:
             manifest['lineage'] = codex_lineage.archive(output, prefixes)
@@ -552,6 +555,8 @@ class SessionFlow:
         versioned_claude = source_format == 'claude' and 'claude_projection' in snapshot
         if versioned_claude and snapshot['claude_projection'] != cls.CLAUDE_PROJECTION:
             raise ValueError('无法识别 Claude 快照投影版本')
+        if source_format == 'zcode' and snapshot.get('zcode_projection', cls.ZCODE_PROJECTION) != cls.ZCODE_PROJECTION:
+            raise ValueError('无法识别 ZCode 快照投影版本')
         identity, records, opaque, bad = cls.parse(source_format, raw, hint)
         portable = cls.portable_rows(source_format, records)
         accepted = (records, portable)
@@ -563,6 +568,10 @@ class SessionFlow:
                 identity, records, opaque, bad = cls.parse(source_format, raw, hint, codex_version=version)
                 previous = cls.portable_rows(source_format, records)
                 accepted = (records, previous)
+        if source_format == 'zcode' and 'zcode_projection' not in snapshot and snapshot['records'] not in accepted:
+            identity, records, opaque, bad = cls.parse(source_format, raw, hint, legacy=True)
+            previous = cls.portable_rows(source_format, records)
+            accepted = (records, previous)
         if source_format in {'kimi', 'dsh'} and snapshot['records'] not in accepted:
             identity, records, opaque, bad = cls.parse(source_format, raw, hint, desktop_events=False)
             previous = cls.portable_rows(source_format, records)
@@ -587,12 +596,16 @@ class SessionFlow:
     @classmethod
     def transfer(cls, original, foreign_start=None, foreign_end=None):
         source = cls.verify(original)
+        if source['provider'] == 'zcode' and 'zcode_projection' not in source:
+            source = cls.verify(original, current=True)
         if source['invalid_lines']:
             raise ValueError('来源存在无法解析的记录，请检查快照')
         records = source['records']
         resume = None
         if foreign_end is not None:
             end = cls.verify(foreign_end)
+            if end['provider'] == 'zcode' and 'zcode_projection' not in end:
+                end = cls.verify(foreign_end, current=True)
             if end['invalid_lines']:
                 raise ValueError('接手历史存在无法解析的记录，请检查快照')
             records = end['records']
@@ -613,7 +626,7 @@ class SessionFlow:
                     if target_provider and cls.FORMATS[target_provider] != cls.FORMATS[start['provider']]:
                         raise ValueError('接手快照与本次迁移的目标 Agent 不符')
                 prefix = start['records']
-                if records[:len(prefix)] != prefix and cls.FORMATS[start['provider']] in {'kimi', 'claude', 'codex'}:
+                if records[:len(prefix)] != prefix and cls.FORMATS[start['provider']] in {'kimi', 'claude', 'codex', 'zcode'}:
                     # The two snapshots may have been taken on different versions.
                     prefix = cls.verify(foreign_start, current=True)['records']
                     records = cls.verify(foreign_end, current=True)['records']

@@ -22,6 +22,7 @@ DESKTOP_REPLAYS = {
     ('kimi-code', 'dsh-desktop'): '0.2.3-alpha.2',
     ('dsh', 'opencode-desktop'): '2.4.2',
     ('dsh', 'grok-app'): '0.2.50',
+    ('dsh', 'zcode'): '4.2.0',
 }
 
 
@@ -139,7 +140,8 @@ def matrix(source=None, target=None, *, local=False):
                 } if tested_version else None,
                 'desktop_registration': ('independent-sidebar-linked-cli-untrusted-new-project'
                                          if dst == 'grok-app' else 'workbuddy-index:same-project-owned-session'
-                                         if dst == 'workbuddy' else None),
+                                         if dst == 'workbuddy' else 'zcode:register-project-and-reopen'
+                                         if dst == 'zcode' else None),
                 'caller_integration': 'requires-plugin-or-mcp',
                 'resume_condition': ('history-file-only' if dst == 'aider' else
                     'isolated-workbuddy-bundled-runtime-no-tools' if dst == 'workbuddy' else
@@ -171,8 +173,10 @@ def render(rows):
                      '是' if row['dialogue'] else '否',
                      (row['transport'] + '（仅 OpenCode Go）'
                       if row.get('resume_model_condition') == 'opencode-go-only' else
-                      'workbuddy（独立配置，无工具）' if row['target'] == 'workbuddy' else
-                      'zcode（独立配置，指定模型）' if row['target'] == 'zcode' else row['transport']),
+                      'workbuddy（独立配置、启用模型、无工具）' if row['target'] == 'workbuddy' else
+                      'zcode（独立配置、指定匹配模型）' if row['target'] == 'zcode' else
+                      'grok-app（API 配置、可信项目、宿主在线）' if row['target'] == 'grok-app' else
+                      row['transport']),
                      '宿主续聊（未重启）' if row.get('host_replay') else
                      '回原线程及分支续聊' if row.get('host_return_replay') else
                      (row.get('desktop_replay') or {}).get('tested_version', '—')))

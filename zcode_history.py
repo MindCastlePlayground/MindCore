@@ -23,6 +23,7 @@ class ZCodeHistory(ZCodeStore):
     _SESSION_COLUMNS = (
         "id", "project_id", "workspace_id", "parent_id", "slug", "directory",
         "path", "title", "version", "time_created", "time_updated", "time_archived",
+        "owner_project_path", "time_deleted",
     )
 
     @classmethod
@@ -70,9 +71,13 @@ class ZCodeHistory(ZCodeStore):
             "SELECT " + ", ".join('"' + name + '"' for name in select_columns)
             + " FROM session WHERE id = ?", (session,),
         ).fetchone()
-        if row is None:
+        native_session = dict(zip(select_columns, row or ()))
+        if row is None or native_session.pop("time_deleted", None) is not None:
             raise FileNotFoundError("ZCode session not found")
-        native_session = dict(zip(select_columns, row))
+        # Upgrading an existing profile adds nullable columns. Keep its snapshot
+        # stable until the application actually records a project owner.
+        if native_session.get("owner_project_path") is None:
+            native_session.pop("owner_project_path", None)
         if native_session.get("id") != session:
             raise ValueError("ZCode session ID does not match its database key")
 
@@ -90,7 +95,7 @@ class ZCodeHistory(ZCodeStore):
         }
         raw = json.dumps(snapshot, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":")).encode("utf-8")
-        directory = native_session.get("directory") or native_session.get("path")
+        directory = native_session.get("directory") or native_session.get("path") or native_session.get("owner_project_path")
         project = Path(directory) if isinstance(directory, str) and directory else None
         title = native_session.get("title")
         return raw, project, title if isinstance(title, str) else None
@@ -156,7 +161,7 @@ class ZCodeHistory(ZCodeStore):
         return entries
 
     @classmethod
-    def parse(cls, raw: bytes, native_hint=None):
+    def parse(cls, raw: bytes, native_hint=None, *, legacy=False):
         """Return (session ID, portable text rows, opaque count, invalid indexes).
 
         All native payloads remain available in ``raw``. Non-text parts (tools,
@@ -202,7 +207,7 @@ class ZCodeHistory(ZCodeStore):
                 seen_messages.add(message_id)
                 data = cls._decode_record(entry)
                 role = data.get("role")
-                if role not in {"user", "assistant"}:
+                if role not in {"user", "assistant"} or (not legacy and cls._hidden(data)):
                     opaque += 1
                     continue
                 text_fragments = []
@@ -229,6 +234,13 @@ class ZCodeHistory(ZCodeStore):
         if not records:
             raise ValueError("ZCode snapshot contains no portable messages")
         return session_id, records, opaque, invalid
+
+    @staticmethod
+    def _hidden(data):
+        # 0.18.4 stores model-only environment and tool reminders as user messages.
+        semantics = data.get("semantics")
+        return data.get("visibility") == "model-only" or (
+            isinstance(semantics, dict) and semantics.get("transcriptVisibility") == "hidden")
 
     @staticmethod
     def _decode_record(record):

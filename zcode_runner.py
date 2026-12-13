@@ -44,6 +44,14 @@ def _validate(job, home):
         raise AgentError("ZCode 指定模型与独立配置的默认模型或原会话绑定不一致")
 
 
+def _prompt(job):
+    # ZCode derives its sidebar title from the first line of the prompt.
+    # Keep the assignment first and retain the scope limits on delegated turns.
+    if job.get("text_only") or job.get("wake_notification"):
+        return job["prompt"]
+    return job["prompt"] + "\n\n" + Runner.EXECUTOR.removeprefix("[EXECUTOR] ").strip()
+
+
 def _invoke(job, store, home):
     node, script = zcode_runtime.command(home)
     args = [node, "-e", _STDIN, script, "--cwd", str(job["cwd"]), "--mode", "plan", "--surface", "desktop",
@@ -55,7 +63,7 @@ def _invoke(job, store, home):
     with subprocess.Popen(args, env=zcode_runtime.environment(home), cwd=job["cwd"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
-        request = Runner.prompt(job).encode("utf-8")
+        request = _prompt(job).encode("utf-8")
         try:
             while True:
                 try:

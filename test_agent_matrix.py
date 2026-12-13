@@ -36,6 +36,7 @@ def test_matrix_counts_and_directed_relationships():
     assert app['new'] and app['native_resume_by_id'] and not app['live']
     assert app['resume_condition'] == 'running-app-trusted-project-sidebar-id'
     assert app['target_condition'] == 'explicit-offline-target-home'
+    assert 'grok-app（API 配置、可信项目、宿主在线）' in render([app])
     assert matrix('grok-app', 'codex')[0]['return_condition'] == 'explicit-offline-source-home'
     assert matrix('grok-app', 'codex')[0]['compact_before'] == ['opencode-go']
     trae = matrix('trae-ide', 'codex')[0]
@@ -61,11 +62,13 @@ def test_matrix_counts_and_directed_relationships():
     assert route['new'] and route['native_resume_by_id'] and not route['live']
     assert route['resume_condition'] == 'isolated-zcode-profile-plan-mode'
     assert route['resume_model_condition'] == 'explicit-matching-provider-model'
+    assert 'zcode（独立配置、指定匹配模型）' in render([route])
     assert 'workbuddy' in PortableMigration.SOURCES
     workbuddy_target = matrix('claude-code', 'workbuddy')[0]
     assert workbuddy_target['new'] and workbuddy_target['resume'] and not workbuddy_target['live']
     assert workbuddy_target['source_by_id'] and workbuddy_target['source_by_file']
     assert workbuddy_target['compact_after'] == ['native', 'opencode-go']
+    assert 'workbuddy（独立配置、启用模型、无工具）' in render([workbuddy_target])
     workbuddy_source = matrix('workbuddy', 'codex')[0]
     assert workbuddy_source['source_by_id'] and workbuddy_source['source_by_file']
     assert not workbuddy_source['source_read_only']
@@ -115,7 +118,10 @@ def test_desktop_replay_is_for_a_specific_direction_and_does_not_enable_live_dis
     rows = [r for r in matrix() if r['desktop_replay']]
     assert {(r['source'], r['target']) for r in rows} == {
         ('dsh', 'void'), ('dsh', 'kimi-desktop'), ('kimi-code', 'dsh-desktop'), ('dsh', 'opencode-desktop'),
-        ('dsh', 'grok-app')}
+        ('dsh', 'grok-app'), ('dsh', 'zcode')}
+    zcode = matrix('dsh', 'zcode')[0]
+    assert zcode['desktop_registration'] == 'zcode:register-project-and-reopen'
+    assert zcode['desktop_replay']['tested_version'] == '4.2.0'
     assert all(r['desktop_visible'] == 'tested-isolated' and not r['live'] for r in rows)
     assert '0.2.3-alpha.2' in render(rows)
     assert matrix('dsh-desktop', 'kimi-desktop')[0]['desktop_visible'] == 'unverified'

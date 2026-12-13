@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from agent_matrix import matrix
+from compaction import summary_usage
 from mindcore_mcp import DEFAULT_STATE, Jobs
 
 HERE = Path(__file__).resolve().parent
@@ -26,26 +27,9 @@ def summary_stats(plan):
     stats = {k: plan.get(k) for k in ('agent', 'provider', 'model', 'sourceBudget', 'projectedBudget',
                                       'targetHistoryBudget', 'compactInputBudget', 'retainedRows',
                                       'requiredTextCount')}
-    requests = hits = missing = tokens = 0
     calls = plan.get('calls')
-    if not isinstance(calls, list):
-        return stats
-    for call in calls:
-        if call.get('reused'):
-            hits += 1
-            continue
-        requests += 1
-        usage = call.get('usage') or {}
-        total = usage.get('total_tokens')
-        if type(total) is not int or total < 0:
-            pair = [usage.get(key) for key in ('input_tokens', 'output_tokens')]
-            if not all(type(n) is int and n >= 0 for n in pair):
-                missing += 1
-                continue
-            total = sum(pair)
-        tokens += total
-    stats.update(requests=requests, reused=hits, unknown=missing,
-                 tokens=tokens if not missing or missing < requests else None)
+    if isinstance(calls, list):
+        stats.update(summary_usage(calls))
     return stats
 
 

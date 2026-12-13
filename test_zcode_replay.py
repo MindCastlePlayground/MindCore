@@ -1,6 +1,6 @@
 """Opt-in synthetic DSH -> ZCode CLI -> OpenCode Go -> DSH replay check.
 
-Requires the local ZCode 3.14.5 runtime and an OpenCode Go credential in the
+Requires the ZCode 3.14.5 or 4.2.0 runtime and an OpenCode Go credential in the
 parent environment. ZCode receives only a random loopback test token; the Go
 credential is used by this Python process and is never passed to the CLI.
 """
@@ -148,9 +148,24 @@ def dispatch_pair(root, project, home, gateway, marker, *, agent="zcode"):
                   mode="resume", resume_job_id=first["job_id"])
     assert second["session_id"] == first["session_id"] and second["reply"] == marker
     print("PASS", agent, "background new, resume, inbox and ack", flush=True)
+    return second["session_id"]
 
 
-def run(*, model="kimi-k3", summary_only=False, dispatch=False):
+def resume_cli(home, project, session, marker):
+    completed = subprocess.run(
+        [*zcode_runtime.command(home), "--prompt", QUESTION, "--mode", "plan", "--cwd", str(project),
+         "--resume", session, "--surface", "desktop", "--output-format", "stream-json",
+         "--disallowed-tools", DISALLOWED],
+        cwd=project, env=zcode_runtime.environment(home), capture_output=True, text=True, timeout=300, check=False)
+    if completed.returncode:
+        raise RuntimeError(f"ZCode CLI exited with status {completed.returncode}")
+    events = [_event_values(line) for line in completed.stdout.splitlines()]
+    assert {sid for sid, _ in events if sid} == {session}, "ZCode did not resume the imported ID"
+    response = "".join(text for _, text in events if isinstance(text, str))
+    assert marker in response, "ZCode stream-json response omitted the synthetic code"
+
+
+def run(*, model="kimi-k3", summary_only=False, dispatch=False, desktop=False):
     (ROOT / ".mindcore").mkdir(exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="zcode-replay-", dir=ROOT / ".mindcore"))
     print(f"Isolated fixture: {root}", flush=True)
@@ -221,32 +236,23 @@ def run(*, model="kimi-k3", summary_only=False, dispatch=False):
         config["config"]["providerConfigRules"]["providerRules"][0]["config"]["api"]["baseUrl"] = (
             f"http://127.0.0.1:{server.server_port}/v1")
         config_path.write_text(json.dumps(config), encoding="utf-8")
-        command = zcode_runtime.command(home)
-        env = zcode_runtime.environment(home)
         try:
             if dispatch:
-                return dispatch_pair(root, project, home, server, "MC" + secrets.token_hex(8).upper())
-            completed = subprocess.run(
-                [*command, "--prompt", QUESTION, "--mode", "plan", "--cwd", str(project),
-                 "--resume", target_session, "--surface", "desktop", "--output-format", "stream-json",
-                 "--disallowed-tools", DISALLOWED],
-                cwd=project, env=env, capture_output=True, text=True, timeout=300, check=False)
-            if completed.returncode:
-                raise RuntimeError(f"ZCode CLI exited with status {completed.returncode}")
-            session_id = None
-            response_fragments = []
-            for line in completed.stdout.splitlines():
-                event_id, response = _event_values(line)
-                if event_id:
-                    session_id = event_id
-                if isinstance(response, str):
-                    response_fragments.append(response)
-            if session_id != target_session:
-                raise AssertionError("ZCode did not resume the imported ID")
+                code = "MC" + secrets.token_hex(8).upper()
+                delegated = dispatch_pair(root, project, home, server, code)
+                if desktop:
+                    from test_zcode_window import show_delegated
+                    show_delegated(root, home, project, delegated, QUESTION, code)
+                return
+            if desktop:
+                from test_zcode_window import replay
+                replay(root, home, project, target_session, QUESTION, marker, summary_only)
+            else:
+                resume_cli(home, project, target_session, marker)
             if not server.called or server.failed or server.rejected:
                 raise AssertionError("ZCode did not submit the validated history to the loopback Go gateway")
-            raw, _, _ = ZCodeHistory.source(home, session_id)
-            _, records, _, invalid = ZCodeHistory.parse(raw, session_id)
+            raw, _, _ = ZCodeHistory.source(home, target_session)
+            _, records, _, invalid = ZCodeHistory.parse(raw, target_session)
             assert not invalid
             rows = [(row["role"], row["text"]) for row in records]
             assert records[:len(initial)] == initial
@@ -255,8 +261,6 @@ def run(*, model="kimi-k3", summary_only=False, dispatch=False):
         finally:
             server.shutdown()
 
-    cli_response = "".join(response_fragments).strip()
-    assert marker in cli_response, "ZCode stream-json response omitted the synthetic code"
     def return_rows():
         result = subprocess.run(
             [sys.executable, "-B", str(ROOT / "mindcore.py"), "return", "--migration", str(migration.parent),
@@ -273,7 +277,8 @@ def run(*, model="kimi-k3", summary_only=False, dispatch=False):
     assert [(row["role"], row["text"]) for row in records] == expected
     return_rows()
     assert source.read_bytes() == returned
-    result = "PASS DSH -> ZCode CLI --resume -> OpenCode Go -> DSH; repeat unchanged"
+    entry = "Desktop" if desktop else "CLI --resume"
+    result = f"PASS DSH -> ZCode {entry} -> OpenCode Go -> DSH; repeat unchanged"
     print(result, "summary" if summary_only else "full", flush=True)
 
 
@@ -283,9 +288,10 @@ if __name__ == "__main__":
     parser.add_argument("--go-model", required=True, choices=["kimi-k3"])
     parser.add_argument("--summary-only", action="store_true", help="bill Go for one receiving-side summary as well")
     parser.add_argument("--dispatch", action="store_true", help="test background new and resume with two Go calls")
+    parser.add_argument("--desktop", action="store_true", help="open and restart ZCode Desktop 4.2.0 (Chinese, Windows)")
     args = parser.parse_args()
     if not args.run_go:
         parser.error("pass --run-go to opt in to the OpenCode Go call")
     if args.dispatch and args.summary_only:
         parser.error("--dispatch and --summary-only are separate scenarios")
-    run(model=args.go_model, summary_only=args.summary_only, dispatch=args.dispatch)
+    run(model=args.go_model, summary_only=args.summary_only, dispatch=args.dispatch, desktop=args.desktop)

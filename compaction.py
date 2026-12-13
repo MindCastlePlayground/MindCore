@@ -11,6 +11,27 @@ from agent_runner import AgentError, Runner
 from session_flow import SessionFlow
 
 
+def summary_usage(calls):
+    """Only count new, reported tokens. Never infer a zero charge from missing usage."""
+    requests = hits = missing = tokens = 0
+    for call in calls:
+        if call.get('reused'):
+            hits += 1
+            continue
+        requests += 1
+        usage = call.get('usage') if isinstance(call.get('usage'), dict) else {}
+        total = usage.get('total_tokens')
+        if type(total) is not int or total < 0:
+            pair = [usage.get(key) for key in ('input_tokens', 'output_tokens')]
+            if not all(type(n) is int and n >= 0 for n in pair):
+                missing += 1
+                continue
+            total = sum(pair)
+        tokens += total
+    return dict(requests=requests, reused=hits, unknown=missing,
+                tokens=tokens if not missing or missing < requests else None)
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
@@ -194,6 +215,20 @@ class Compaction:
         identity = digest([self.plan, str(self.home), digest(data['records']), self.header])
         self.cache = args.backup_dir.resolve() / 'summaries' / identity
         self.calls = []
+        self.attempted_calls = 0
+
+    def _failure_details(self):
+        stats = summary_usage(self.calls)
+        missing = stats['unknown'] + self.attempted_calls - stats['requests']
+        known = stats['tokens']
+        amount = f"已报告 {known} 个 token" if stats['requests'] > stats['unknown'] else "暂无已报告用量"
+        stage = "迁移前" if self.mode == "before" else "迁移后"
+        account = "OpenCode Go" if self.provider == "opencode-go" else self.agent
+        detail = (f"。{stage}压缩由 {self.agent} 发起，使用 {account} 额度（{self.model or '默认模型'}）。"
+                  f"本次尝试 {self.attempted_calls} 次，完成 {stats['requests']} 次，复用 {stats['reused']} 次。{amount}")
+        if missing:
+            detail += f"，另有 {missing} 次用量未知，实际扣费以服务商为准"
+        return detail
 
     def summarize(self, part, level, index):
         prompt = self.header + f'Level {level}, segment {index}:\n' + part
@@ -207,12 +242,17 @@ class Compaction:
             if result.get('digest') != digest([key, result['text']]):
                 raise ValueError('已保存的摘要与请求不匹配')
         else:
+            self.attempted_calls += 1
             if self.provider == 'opencode-go':
                 from go_provider import complete
                 result = complete(prompt, model=self.model, session_id='mindcore-' + key[:32],
                                   max_tokens=self.output, timeout=self.args.timeout)
             else:
                 result = TextTurn.run(self.agent, self.model, prompt, self.args.timeout, self.home)
+        self.calls.append({'level': level, 'index': index, 'promptBytes': measure(prompt),
+                           'providerModel': result.get('model'), 'reused': reused,
+                           'usage': {} if reused else result.get('usage', {})})
+        if not reused:
             if not result.get('text', '').strip():
                 raise ValueError('摘要模型返回空内容，未写入目标会话')
             if measure(result['text'].strip()) <= self.summary:
@@ -220,12 +260,18 @@ class Compaction:
                 with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=self.cache, delete=False) as stream:
                     json.dump(result, stream, ensure_ascii=False)
                 os.replace(stream.name, path)
-        self.calls.append({'level': level, 'index': index, 'promptBytes': measure(prompt),
-                           'providerModel': result.get('model'), 'reused': reused,
-                           'usage': {} if reused else result.get('usage', {})})
         return result['text'].strip()
 
     def execute(self, rows):
+        try:
+            return self._execute(rows)
+        except (ValueError, RuntimeError, OSError) as error:
+            if not self.calls and not self.attempted_calls:
+                raise
+            kind = type(error) if type(error) in (ValueError, RuntimeError, AgentError) else RuntimeError
+            raise kind(f'{error}{self._failure_details()}') from error
+
+    def _execute(self, rows):
         required = getattr(self.args, 'compact_require', None) or []
         self.check_required(rows, required, original=True)
         # A handoff can exceed either model window. The receiving inbox is an archive, not a model turn.

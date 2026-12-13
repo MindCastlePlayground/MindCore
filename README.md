@@ -213,7 +213,9 @@ python mindcore.py workbuddy-index --home $wbHome --session $wbId --same-project
 python mindcore.py transfer --from dsh --session $sid --to zcode --target-home $zcodeHome --project . --model $providerModel --backup-dir .mindcore\backups
 ```
 
-`--model` 和新分支的 `--branch-model` 使用该配置已有的 `provider/model`，登记的推理级别是 `high`。留空只导入历史，续聊前需选模型。原始模型选择、工具记录和推理片段继续留在迁出快照，接收端只载入正文和可识别的助手摘要。桌面 3.14.5 自带运行时 0.16.9 已按 ID 恢复两种历史。启动桌面时服务端要求至少 3.15.1，侧栏显示仍待验证。
+`--model` 和新分支的 `--branch-model` 使用该配置已有的 `provider/model`，登记的推理级别是 `high`。留空只导入历史，续聊前需选模型。原始模型选择、工具记录和推理片段继续留在迁出快照，接收端只载入正文和可识别的助手摘要。运行时 0.18.4 还会把环境和工具提示存成用户消息。MindCore 根据原生可见性标记过滤这些内容，原始记录仍在快照里。已删除的会话不能按 ID 读取或追加。
+
+**在 ZCode 桌面找回迁入的对话。** 本机安装的 3.14.5 只验过随包运行时 0.16.9，服务端要求桌面至少为 3.15.1。另用 [4.2.0](https://zcode.z.ai/cn/docs/install) 独立副本实测，打开与迁入时相同的用户配置，在「新项目」里选择迁入时的项目目录。已有项目可直接展开。首次登记后若列表仍空，退出并重开桌面。在项目下按原会话标题打开，核对历史和模型后再提问。完整历史和仅摘要都通过[续聊、重启和返回原 DSH 会话](ACCEPTANCE.md#zcode-window)。
 
 后台委派用 `MINDCORE_ZCODE_HOME` 或服务配置 `agents.zcode.home` 指定独立的 `.zcode`，以 `plan` 模式执行。新任务显式填写匹配该配置默认值的 `provider/model`。续接时指定同项目与原模型，按任务 ID 续接可沿用上次模型。原生压缩需在对应端指定独立目录及 `--compact-model provider/model`。使用 Go 压缩时单独指定 `--compact-provider opencode-go` 和 Go 模型名。ZCode 的 Go 续聊回环仅用于合成验收。参见 [ZCode 运行隔离](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/13-automation.md)和[配置说明](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/03-config.md)。
 
@@ -266,7 +268,7 @@ python mindcore.py transfer --from dsh --session $dshId --to codex --compact aft
 - `--context-window` 减去 `--reserve-tokens` 是可迁入的历史预算。应为目标端的系统指令、工具、下一次提问和回答留足空间。用 UTF-8 字节数加每条记录 96 的开销保守估算历史大小，`--keep-recent` 默认最多保留 4 条近文。
 - `--compact-window` 是摘要模型窗口，默认同目标窗口。单次摘要输入预算还要扣除 `--compact-reserve-tokens`（默认沿用 `--reserve-tokens`）和 `--compact-output`（默认 1536）。两个客户端附带的系统内容可能相差很大。比如目标窗口 32,768、预留 26,500，能放 6,268 的历史。另给摘要模型 16,384 的窗口、4,096 的预留，每次可提交 10,752 的材料。按实际客户端开销设置，窗口参数不会修改模型本身。
 - 需要接手端继续使用某个公开工单号时，可加 `--compact-require MC-502`，多项可重复指定。系统先在迁出正文中逐项查找，生成或复用摘要后再检查将要导入的摘要和近文。每项须在一条记录内原样出现，区分大小写。缺项会停止写入，错误只给出序号。参数不会额外发给模型。请勿把密钥等敏感信息放进命令行。若缓存的摘要漏项，可调整保留的近文范围、切换摘要模型，或在目标预算允许时关闭压缩。
-- 单条超长消息也会切分。先分块摘要，再逐层合并，达标后才创建可续聊会话。摘要不收敛、空答复、接口报错都会停止。用相同参数和备份目录重跑可复用已校验的摘要。`target.json` 的 `compaction` 记录计费端、分块、缓存与可用的用量数据。
+- 单条超长消息也会切分。先分块摘要，再逐层合并，达标后才创建可续聊会话。摘要不收敛、空答复、接口报错都会停止。发起过摘要请求时，CLI 错误信息会列出计费方、已报告的 token 总数、复用次数和用量未知的请求数。缓存命中不重复计费，服务商没返回用量时保留未知状态。用相同参数和备份目录重跑可复用已校验的摘要。`target.json` 的 `compaction` 记录计费端、分块、缓存与可用的用量数据。
 
 在中控台选择「会话流转 → 历史压缩」，再展开「上下文预算」。摘要窗口和系统预留留空时沿用接收方设置。窗口大小须为正数，系统预留填 `0` 表示不预留。要只传摘要，把最近原文条数设为 `0`。核对关键文字时每行填一项，空行忽略。流转记录只统计这次摘要请求，另列复用次数和迁入历史估算，后续聊天用量另计。
 

@@ -108,6 +108,63 @@ def test_no_implicit_billing_or_truncation(tmp_path):
         assert not (tmp_path / 'target.json').exists()
 
 
+def test_failed_compaction_reports_known_usage_without_prompt_or_reply(tmp_path):
+    data = {'records': [SessionFlow.row('a', 'user', 'x' * 5000)], 'raw_sha256': 'sha'}
+    args = options(tmp_path, '--compact', 'before')
+    private_reply = 'PRIVATE_REPLY_MARKER'
+    with patch.object(TextTurn, 'run', return_value={
+            'text': 'x' * 30000 + private_reply, 'usage': {'total_tokens': 17, 'secret': 'hidden'}}):
+        with pytest.raises(ValueError) as caught:
+            Compaction.project(args, data, tmp_path)
+    message = str(caught.value)
+    assert '摘要未缩短' in message
+    assert '迁移前压缩' in message and '使用 claude-code 额度' in message
+    assert '本次尝试 1 次，完成 1 次' in message
+    assert '已报告 17 个 token' in message
+    assert '用量未知' not in message
+    assert private_reply not in message and 'hidden' not in message and 'x' * 100 not in message
+    assert not (tmp_path / 'target.json').exists()
+
+
+def test_empty_after_response_still_reports_spent_go_tokens(tmp_path):
+    args = options(tmp_path, '--compact', 'after', '--compact-provider', 'opencode-go',
+                   '--compact-model', 'kimi-k3')
+    data = {'records': [SessionFlow.row('u', 'user', 'hello')], 'raw_sha256': 'sha'}
+    with patch('go_provider.complete', return_value={
+            'text': '', 'usage': {'input_tokens': 19, 'output_tokens': 0}}):
+        with pytest.raises(ValueError) as caught:
+            Compaction.project(args, data, tmp_path)
+    message = str(caught.value)
+    assert '迁移后压缩' in message and '使用 OpenCode Go 额度（kimi-k3）' in message
+    assert '已报告 19 个 token' in message and '用量未知' not in message
+
+
+def test_failed_request_marks_unknown_usage_and_reports_cache_hits(tmp_path):
+    data = {'records': [SessionFlow.row('a', 'user', 'x' * 50000)], 'raw_sha256': 'sha'}
+    args = options(tmp_path, '--compact', 'before')
+
+    def provider(*_args):
+        if model.call_count == 1:
+            return {'text': 'small summary'}
+        raise RuntimeError('synthetic provider failure')
+
+    with patch.object(TextTurn, 'run', side_effect=provider) as model:
+        with pytest.raises(RuntimeError) as caught:
+            Compaction.project(args, data, tmp_path)
+        assert str(caught.value).startswith('synthetic provider failure。迁移前压缩')
+        assert '暂无已报告用量' in str(caught.value)
+        assert '2 次用量未知' in str(caught.value)
+        # The first completed result is cached. On retry it is not billed again;
+        # the failing request remains the only attempted request.
+        with pytest.raises(RuntimeError) as retried:
+            Compaction.project(args, data, tmp_path)
+        assert model.call_count == 3
+    message = str(retried.value)
+    assert '本次尝试 1 次，完成 0 次' in message
+    assert '复用 1 次' in message and '1 次用量未知' in message
+    assert 'x' * 100 not in message
+
+
 @pytest.mark.parametrize('mode', ['before', 'after'])
 def test_required_text_is_checked_in_source_and_summary_or_tail(tmp_path, mode):
     data = {'records': [SessionFlow.row('u', 'user', 'Ticket MC-502'),

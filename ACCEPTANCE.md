@@ -51,6 +51,7 @@ WorkBuddy 以 ID 和文件作为来源合成验证，分别迁往 18 个目标�
 | Claude Code 2.1.284、Claude Desktop Code 6.28899.6.0、Antigravity Desktop 2.40.0 | 三者的迁入材料均通过 Go 单独核验。Claude CLI 另以 `--model claude-opus-5-5 --effort medium` 接本地测试回环，恢复同一 ID，[完整历史和仅摘要](#claude-return)均用合成上下文答对口令，并回到 DSH 原 ID | 原生 Claude 模型请求返回 400。回环仅作测试，参见 [Claude 网关的协议限制](https://code.claude.com/docs/en/llm-gateway-protocol)。材料验证不证明桌面接入、原生推理或生产网关可用 |
 | Void 1.99.30044 | 合成 DSH → Void 在普通历史和只保留摘要两种模式下均通过。OpenAI 兼容测试服务核对完整的历史和问题，只把已核实的合成文字交给 Go `kimi-k3`。重启后答案仍在，返回 DSH 原 ID 仅追加一问一答，重复回迁原文件不变 | Void 使用独立配置。只有摘要时，历史标题在首次提问前显示 `""`。使用默认自定义模型设置曾出现截断，复测条件见下方 |
 | ZCode Desktop 3.14.5 自带运行时 0.16.9 | 合成 DSH → ZCode → DSH 完整历史、接收端仅摘要两种模式均按原生 ID 续聊并返回一问一答。回环只把核对过的合成文字交给 Go `kimi-k3`。后台新建、按任务 ID 续接原会话、收件与确认也通过 | 日常库只读，测试使用隔离配置。桌面启动日志两次提示最低版本 3.15.1，主窗口未能打开，侧栏显示、重启与原位投递均未通过验收 |
+| ZCode Desktop 4.2.0 自带运行时 0.18.4 | DSH → ZCode → 原 DSH 的完整历史和仅摘要均通过[侧栏定位、窗口续聊、重启与增量回迁](#zcode-window)。另验后台委派两轮在同一 ID 下显示 | 使用临时副本、独立配置和已登记项目，模型由 OpenCode Go 提供。没有向已打开的 ZCode 对话原位投递 |
 | WorkBuddy 5.4.4 随包运行时 | DSH → WorkBuddy → DSH 完整历史及仅摘要均找回口令，增量回迁和重复回迁通过。后台新建、按任务 ID 续接同一 UUID、收件和确认通过 | 工具关闭。独立配置未登录，桌面启动约 20 秒后 `workbuddy.db` 的 `sessions` 表仍为空，未自动登记测试 JSONL。没有验证登录后的侧栏显示和原位投递 |
 | 四种只读来源、未配对 Grok App 及旧结构 ZCode | 用合成历史分别迁至 Aider，Go `kimi-k3` 六次均答对口令。另测 Grok Agents 口令只在压缩前的归档中，答复正确 | 验证接手端能使用历史。本项仅调用 Aider 接手端的模型 |
 | Grok App 0.2.50 | [真实宿主本地 API](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md) 新建、按任务 ID 续接同一侧栏会话、收件和确认均通过。回环另测项目不符、排队、超时和拒用旧预览 | [独立目录仍可能使用 CLI 认证](https://github.com/RongleCat/grok-app/blob/v0.2.50/src-tauri/src/agent_proc_home.rs)，未用日常账号测试 |
@@ -148,7 +149,23 @@ Aider 通过 Go 续聊，首次提问未给答案，答对项目名和工单号�
 
 **WorkBuddy 计费与隔离。** 本机回环核对消息角色和先后顺序，只把指定合成文字交给 Go `kimi-k3`。完整历史续聊使用 202 个 token，仅摘要场景按接收端压缩和续聊分别使用 462、294 个，后台新建和续接分别使用 221、293 个，合计 1,472 个。另以本机模拟模型核对随包运行时的原生压缩通道。记录依次见 `.mindcore/workbuddy-replay-44l5d7p6`、`workbuddy-replay-zgngqrtc`、`workbuddy-replay-eg2j9sd0`。桌面隔离配置在 `.mindcore/wb-gui-i05n0gga`。中控台桌面与移动布局见 `.mindcore/ui-dregodoy/wb-*.png`。
 
-**ZCode 计费与隔离。** 完整历史续聊用 295 个 Go token。仅摘要场景的接收端压缩用 585 个，续聊用 272 个。后台新建和续接分别用 194 和 235 个。原生压缩通道另用本机回环核对请求，未计为 ZCode 订阅实测。每次验证均使用[独立目录](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/13-automation.md)，本机记录依次在 `.mindcore/zcode-replay-knk8owcm`、`zcode-replay-u181cjca`、`zcode-replay-pycpaynk`。版本限制见 `.mindcore/zcode-ui-91vw9x7d` 内 2026-12-13 的启动日志。
+<a id="zcode-window"></a>
+
+**ZCode 4.2.0 窗口与计费。** 用[官方 Windows 包](https://zcode.z.ai/cn/docs/install)的独立副本 4.2.0.11320 测试，保留本机安装的 3.14.5.7961。每次都在独立配置里用「新项目」登记合成项目，重开后从侧栏打开会话。只读核对 `v2/tasks-index.sqlite` 的项目根目录、工作目录和任务 ID。测试后确认 `zcode://` 仍指向日常安装。以下目录均位于本机 `.mindcore/`。
+
+| 场景 | 原始 ID → 接手 ID | Go `kimi-k3` 用量与记录 |
+| --- | --- | --- |
+| DSH 完整历史 | `c4a1d4fb-9378-556f-bdce-3d38b60699bb` → `sess_1d4c76b5-a4a3-518a-a6a9-1e352b446e45` | 续聊 269，`zcode-replay-rd945771/` |
+| DSH 接收后仅摘要 | `3e08544f-cf68-540d-8919-d589fbc1a629` → `sess_8bb8dcef-721d-5274-aed0-1d28a92105b4` | 压缩 513，续聊 306，`zcode-replay-woil5rrg/` |
+| 后台新建与续接 | 任务 `536389ec-df3f-44a4-ba68-3b570c0c48cb`、`bd3c95a8-17c2-4f73-ac5f-3ada0ebbb571` → `sess_b2c00e4b-b9a8-447c-ae47-5846609cb3a1` | 新建 194，续接 296，`zcode-replay-13z993n_/delegated.png` |
+
+两次迁入都在窗口追问，问题不含随机口令。仅摘要组用 `--compact after --compact-provider opencode-go --compact-model kimi-k3 --keep-recent 0`，模型只能从摘要找回口令。两组均答对，重启仍显示答案，回原 DSH 只追加一问一答，原字节前缀保留，重复回迁无变化。截图依次为 `before.png`、`answer.png`、`restart.png`。委派组验证了收件和确认，侧栏标题以任务正文开头，打开后可见两轮内容。
+
+随包运行时另测完整历史 255（`zcode-replay-l29pkvjw`）、接收后仅摘要 511 加续聊 260（`zcode-replay-kubdikls`）。加上初次发现隐藏消息的 279、调整标题前的 231 和 241、修复窗口答复定位前的 432 和 241，这批 4.2.0 验证共报告 **4,028 个 Go token**。测试回环仅转交核对过的合成内容，未验证 ZCode 订阅计费。
+
+**升级与回迁。** 在独立配置里用 4.2.0 打开 0.16.9 的测试库副本。原 ID `sess_6fc80696-f843-514a-bc13-34159e652e95` 的四条消息仍可见，原快照字节不变，见 `zcode-upgrade-ov3hdlft/upgrade.png`。0.18.4 把环境和工具提示存为用户消息，窗口样本中有 7 条，命令行样本中有 8 条。按可见性标记跳过这些内容，原始字节留在快照。已删除会话拒绝读取或回写。旧快照仍按原规则核对，新迁移和回迁按当前规则过滤。矩阵、压缩、中控台、旧快照与 ZCode 读写和委派的定向测试通过 61 项。
+
+**ZCode 3.14.5 的计费与隔离。** 完整历史续聊用 295 个 Go token。仅摘要场景的接收端压缩用 585 个，续聊用 272 个。后台新建和续接分别用 194 和 235 个。原生压缩通道另用本机回环核对请求，未计为 ZCode 订阅实测。每次验证均使用[独立目录](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/13-automation.md)，本机记录依次在 `.mindcore/zcode-replay-knk8owcm`、`zcode-replay-u181cjca`、`zcode-replay-pycpaynk`。版本限制见 `.mindcore/zcode-ui-91vw9x7d` 内 2026-12-13 的启动日志。
 
 **Void 摘要复测。** 本机版本为自定义模型默认设置了 4096 的上下文和 4096 的输出预留。实测界面仍有全文，模型请求却截断了摘要，首次验证因此拒绝转发。独立配置中通过 Advanced Settings 开启 Override model defaults，使用 `contextWindow=32768`、`reservedOutputTokenSpace=4096`、`supportsSystemMessage="system-role"`。复测收到单独的系统提示、完整助手摘要和用户问题。DSH 原 ID 为 `d10e80ce-0140-5b14-9f29-c1331358ff9d`，Void 线程为 `a4574a2f-d52f-5639-b13f-7519f2a6db8a`。成功这轮的接收后摘要和续聊分别消耗 411、249 个 Go token。截图保存在本机 `.mindcore/void-ui-fotqludq/reopened.png`。
 
@@ -179,6 +196,11 @@ python -B test_readonly_replay.py --run-go --go-model kimi-k3
 python -B test_zcode_replay.py --run-go --go-model kimi-k3
 python -B test_zcode_replay.py --run-go --go-model kimi-k3 --summary-only
 python -B test_zcode_replay.py --run-go --go-model kimi-k3 --dispatch
+# Windows 中文 ZCode 4.2.0，需 Playwright、pywin32 和已登记的 zcode://。先退出 ZCode。
+# 将 MINDCORE_ZCODE_ENTRYPOINT 指向测试版本的 resources\glm\zcode.cjs。
+python -B test_zcode_replay.py --run-go --go-model kimi-k3 --desktop
+python -B test_zcode_replay.py --run-go --go-model kimi-k3 --desktop --summary-only
+python -B test_zcode_replay.py --run-go --go-model kimi-k3 --desktop --dispatch
 python -B test_workbuddy_replay.py --run-go --go-model kimi-k3
 python -B test_workbuddy_replay.py --run-go --go-model kimi-k3 --summary-only
 python -B test_workbuddy_replay.py --run-go --go-model kimi-k3 --dispatch

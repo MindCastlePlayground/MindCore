@@ -1,4 +1,4 @@
-"""Offline projection and guarded append for the ZCode 0.16.9 SQLite layout."""
+"""Offline projection and guarded append for ZCode 0.16.9 and 0.18.4."""
 
 from contextlib import contextmanager, closing
 import json
@@ -166,6 +166,9 @@ class ZCodeStore:
             if db.execute("SELECT 1 FROM session WHERE id=?", (sid,)).fetchone():
                 raw, cwd, _ = cls._snapshot(db, sid)
                 current = json.loads(raw)
+                owner = current["session"].get("owner_project_path")
+                if owner and Path(owner) != Path(project):
+                    raise ValueError("ZCode 已导入会话的所属项目已改变")
                 if selection and cls.bound_model(current) != selection:
                     raise ValueError("ZCode 已导入会话的绑定模型或推理级别发生变化，未覆盖原选择")
                 if cwd != Path(project) or not cls._matches(current, rows, sid, 0):
@@ -173,9 +176,15 @@ class ZCodeStore:
                 return sid, path
             stamp = int(time.time() * 1000)
             pid = "proj_" + (re.sub("[^a-z0-9._-]+", "-", project.lower()).strip("-")[:80] or "session")
-            db.execute("INSERT INTO session(id,project_id,slug,directory,path,title,version,time_created,"
-                       "time_updated,title_source) VALUES(?,?,?,?,?,?,?,?,?,'custom')",
-                       (sid, pid, sid, project, project, title, "0.16.9", stamp, stamp))
+            # The projected message format is still 0.16.9. Newer stores
+            # additionally distinguish the owning project from the working dir.
+            fields = dict(id=sid, project_id=pid, slug=sid, directory=project, path=project,
+                          title=title, version="0.16.9", time_created=stamp, time_updated=stamp,
+                          title_source="custom")
+            if "owner_project_path" in cls._columns(db, "session"):
+                fields["owner_project_path"] = project
+            db.execute(f"INSERT INTO session({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+                       tuple(fields.values()))
             if selection:
                 db.execute("INSERT INTO session_entry(id,session_id,type,time_created,time_updated,data) "
                            "VALUES(?,?,'runtime/model_selection',?,?,?)",
@@ -216,7 +225,12 @@ class ZCodeStore:
             elif backup.read_bytes() != raw:
                 raise ValueError("ZCode 回迁目录中已有不同快照")
             messages = current["messages"]
-            parent = next((m["id"] for m in reversed(messages) if cls._decode_record(m).get("role") == "user"), None)
+            parent = None
+            for message in reversed(messages):
+                data = cls._decode_record(message)
+                if data.get("role") == "user" and not cls._hidden(data):
+                    parent = message["id"]
+                    break
             start = max((m["sequence"] for m in messages if isinstance(m["sequence"], int)), default=-1) + 1
             cls._append(db, session, project, rows[previous:], seed, start, parent, offset=previous)
             updated = json.loads(cls._snapshot(db, session)[0])

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent_runner import AgentError
+from agent_runner import AgentError, Runner
 from test_zcode_store_fixture import init_zcode_home
 from zcode_history import ZCodeHistory
 import zcode_runner
@@ -15,6 +15,16 @@ import zcode_runner
 
 MODEL = "mindcore/kimi-k3"
 SELECTION = {"providerId": "mindcore", "modelId": "kimi-k3"}
+
+
+def test_assignment_is_first_for_desktop_title_without_changing_plain_text_requests():
+    prompt = "Review branch A\n\nCheck the API."
+    request = zcode_runner._prompt({"prompt": prompt})
+    assert request.startswith(prompt + "\n\n")
+    assert "[EXECUTOR]" not in request and "Do not delegate again." in request
+    assert request.endswith(Runner.EXECUTOR.split("] ", 1)[1].strip())
+    for mode in ("text_only", "wake_notification"):
+        assert zcode_runner._prompt({"prompt": prompt, mode: True}) == prompt
 
 
 class Store:

@@ -129,7 +129,7 @@
 
 **避免对端无法自救。** 一次塞入全部原文可能使模型连“请压缩”这条指令也无法受理。接收区只接收数据，每一块交给独立的短请求处理。计算时分别考虑目标窗口与摘要模型窗口，为系统指令、工具、摘要输出和下一轮续聊留空。单条消息过长也须分块，保留字符边界。多份摘要仍过长就继续分批合并。摘要无效、合并没有缩短、服务拒绝或预算不够时，保留原件和已完成的分块，停止创建目标会话。
 
-摘要请求和正式续聊分别核算。CLI 用 `--reserve-tokens` 给目标会话预留空间，用 `--compact-reserve-tokens` 单独预留摘要端的系统和工具开销。后者省略时沿用前者，摘要输出另扣。回执分别列出单次摘要输入上限、正式会话历史上限及实际导入材料的估算值。
+摘要请求和正式续聊分别核算。CLI 用 `--reserve-tokens` 给目标会话预留空间，用 `--compact-reserve-tokens` 单独预留摘要端的系统和工具开销。后者省略时沿用前者，摘要输出另扣。回执分别列出单次摘要输入上限、正式会话历史上限及实际导入材料的估算值。摘要中断时，CLI 显示本次计费渠道、已报告的用量、缺少用量的请求和复用次数。未返回用量时保留未知状态。
 
 需要核对公开项目名称、工单号等关键原文时，CLI 可重复指定 `--compact-require`。先在可交接内容中核对，缺项时不调用模型。摘要和保留的近文合并后再次检查，缺失任一项都停止写入目标。使用缓存也要检查。此项只验证指定文字是否保留，事实和语义仍需在续聊时确认。
 
@@ -219,7 +219,7 @@ Codex 主控会话
 | WorkBuddy Code（CodeBuddy）· CLI / [IDE](https://www.workbuddy.ai/docs/ide/) | 有扩展目录痕迹，未确认完整安装 | [IDE MCP](https://www.codebuddy.cn/docs/ide/User-guide/MCP) 发起，[CLI ACP](https://www.codebuddy.cn/docs/cli/acp) 或[非交互命令](https://www.codebuddy.cn/docs/cli/reference)执行 | 旧名称、国内外分发版和工作目录分别核对。勿把同名办公助手当作编程会话 |
 | Qoder · CLI / IDE | 未检出 | [原生 MCP](https://docs.qoder.com/user-guide/chat/model-context-protocol)，执行走 [ACP](https://docs.qoder.com/cli/acp) | [CLI 可导出和恢复](https://docs.qoder.com/cli/commands)，另验 IDE 能否打开对应 ID。核对 Qoder CN 与通义灵码旧记录 |
 | Qwen Code · CLI / [Desktop](https://qwenlm.github.io/qwen-code-docs/en/blog/quickstart/web-shell-and-desktop/) | 未检出 | 原生扩展或 MCP，优先验证自带 ACP，对比[实验性 SDK](https://github.com/QwenLM/qwen-code/blob/main/packages/sdk-typescript/README.md) | [桌面版本独立发布](https://github.com/QwenLM/qwen-code/releases)，核对内置引擎、项目索引和 CLI 的记录格式 |
-| ZCode · CLI / Desktop | ZCode 3.14.5，内置运行时 0.16.9，独立 CLI 未检出 | [桌面 MCP](https://zcode.z.ai/cn/docs/mcp-services)，[CLI](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/README.md) 按已发行版本核验服务模式与非交互调用 | 区分 ZCode 自身会话和它托管的其他 Agent。源码中可用的命令须与发行版对照 |
+| ZCode · CLI / Desktop | 已安装 3.14.5，内置 0.16.9。另验 4.2.0 独立副本，内置 0.18.4。独立 CLI 未检出 | [桌面 MCP](https://zcode.z.ai/cn/docs/mcp-services)，[CLI](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/README.md) 按已发行版本核验服务模式与非交互调用 | 区分 ZCode 自身会话和它托管的其他 Agent。源码中可用的命令须与发行版对照 |
 | MiniMax Code · CLI / Desktop | 未检出 | 按[官方项目](https://github.com/MiniMax-AI/minimax-code)采用 SDK 或 ACP，发起侧按版本用 MCP | [CLI 本地运行时](https://github.com/MiniMax-AI/minimax-code/blob/main/docs/architecture.md)不启动 DesktopService。两端是否能看到同一条历史仍须实测 |
 | Cline · CLI / Desktop | 未检出 | 原生扩展或 MCP，评估 [`@cline/sdk` 与 CLI](https://github.com/cline/cline/blob/main/docs/getting-started/installing-cline.mdx) | [任务历史](https://docs.cline.bot/core-workflows/task-management)按产品入口核对，桌面模型渠道、任务目录和 IDE 扩展数据不可混用 |
 | Kilo Code · CLI / Desktop | 未检出 | [`kilo serve` 或 `kilo acp`](https://kilo.ai/docs/code-with-ai/platforms/cli)，发起侧用 MCP | [桌面启动本地 CLI](https://kilo.ai/docs/desktop/overview)，先核对服务实例与原生 ID。分享副本不能计作原位续接 |
@@ -309,7 +309,7 @@ Codex 主控会话
 | Grok Build IDE | 3.33.23 沿用 Cursor 目录。按 composer ID 和气泡引用只读迁出 | 不借用 Grok CLI 会话 ID |
 | Grok Build Agents Window | 按 Agent Host 会话 ID 读取专属 SQLite 和 JSON。先恢复历次归档中被压缩的消息，再读取当前消息，过滤已计入的摘要。多根项目需指定接手目录，未挂载的根写入回执。缺项或顺序不明时中止 | 与 IDE、Grok CLI 分开定位 |
 | Grok App | [RongleCat 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50) 是 Grok Build 的第三方桌面前端。按侧栏 ID 迁出。已关闭的 `independent` 配置可迁入，侧栏与 CLI 历史配对后可回原 ID 或新建分支。日常目录和未配对的记录只读 | 通过应用[本地接口](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md)新建、按 ID 续接。要求宿主在线且项目已信任。真实宿主已验证新建、按任务 ID 续接、收件和确认。已开窗口原位投递待验 |
-| ZCode 3.14.5 | 按原生 ID 读取单会话。独立配置支持迁入、回原 ID 和投影到新分支。内置 0.16.9 用完整历史和仅摘要两种输入完成真实续聊与重复回迁 | 默认库及旧版精简结构只读。桌面要求至少 3.15.1，主窗口未能打开。其他托管 Agent 另验 |
+| ZCode | 按 ID 读取，独立配置可迁入、回原 ID 和投影到新分支。随包运行时 0.16.9、0.18.4 均通过完整历史和仅摘要续聊。4.2.0 桌面通过[项目登记、重启、续聊和重复回迁](ACCEPTANCE.md#zcode-window) | 日常库与旧版精简结构只读。本机安装版 3.14.5 受最低版本限制。4.2.0 要在同一配置下登记对应项目，未验其他托管 Agent |
 | TRAE IDE 3.5.28 | 本机国际版仅核实了继承的 VS Code Chat 导出结构。手动选择 `*.chat.json` 迁出，按原字节摘要识别 | 无原生会话 ID。不可推定[国内版 Markdown 导出](https://developer.volcengine.com/articles/7622875956130414634)、国际版 Agent 和 SOLO 互通 |
 | Gemini App | 从 [Takeout 的 Gemini Apps 活动](https://support.google.com/gemini/answer/16920332)中按聊天链接末段 ID 筛选，限定受支持的 JSON 格式 | 只读迁出。会话标识仅用于本地筛选，不能在 Gemini CLI 续接同一原生 ID |
 | WorkBuddy 5.4.4 | 按 UUID 或单会话 JSONL 读出。独立配置支持写入、回原 ID、另存新会话和随包运行时续聊 | 日常配置只读。独立配置冷启动未自动收录 JSONL，`workbuddy-index` 可显式沿用同项目参考会话的账号登记。已验索引写入，登录后的侧栏显示待验 |
@@ -382,7 +382,7 @@ Codex 主控会话
 | Grok IDE / Agents Window | 本地桌面入口待验，云端 SDK 有新建接口 | SDK 可按 Agent ID 恢复自身记录，IDE 旧历史另验 | 待验 | 分别核对 SDK 运行结束、来源筛选和实际可见的桌面记录 |
 | Copilot、Cline、MiniMax Code | 优先各自 SDK | Copilot 有官方恢复路径，其余按版本核对 | 待验 | 按任务或会话取结果，单验每个桌面入口 |
 | Devin、Kiro、Junie、TraeCode、WorkBuddy Code、Qoder、Qwen Code、Kilo、Vibe | 第 6.3 节所列 ACP、服务或命令候选 | CLI 可恢复与 ACP 可恢复分别查，未声明时不启用该模式 | 待验 | 按各自协议取事件或进程结果，保留宿主、项目和版本 |
-| ZCode | 隔离配置中以 `plan` 模式新建，按指定的 `provider/model` 核对默认选择 | 核对原项目、已绑定的模型和返回 ID | 未接入 | 以同 ID 的完成事件和最终回答为准。主窗口显示待验 |
+| ZCode | 隔离配置中以 `plan` 模式新建，按指定的 `provider/model` 核对默认选择 | 核对原项目、已绑定的模型和返回 ID | 未接入 | 以同 ID 的完成事件和最终回答为准。4.2.0 独立配置下，后台新建和按任务号续接的两轮对话出现在同一条侧栏会话里 |
 | Hermes、OpenClaw | 分别核对原生命令、ACP、网关 | 以各自原生标识和运行位置定位 | 待验 | 绑定对应服务与会话，外部消息渠道保持独立 |
 | WorkBuddy 办公 | 随包运行时在独立目录按指定模型新建纯文本任务 | `--resume` 绑定原生 UUID，核对项目、模型和本次增量 | 未接入 | 测过收件和确认。[助手消息接口](https://open.workbuddy.cn/en/docs/openapi)的消息 ID 仅供增量查询，未启用 OAuth |
 | Grok Bot | 未确认接收接口 | 未确认 | 未确认 | 能作为主控调用工具时，仅开放已证实的发起能力 |
@@ -454,7 +454,7 @@ Codex 主控会话
 | 压缩与私有字段 | 已实现源端、接收端压缩及显式 Go 计费。已验证超窗分块、原始前缀保留和重复回迁。Grok App → Aider 迁前仅摘要，回原会话后能答出增量中的新口令。DSH → Grok App 迁后仅摘要也已验证 | 加密字段换 ID 后能否继续使用，逐客户端核验 |
 | 后台委派 | [CLI 与 MCP](mindcore_mcp.py)共用任务、父子关系、收件与授权。可生成 Codex、Claude 插件包和 DSH 技能 | 宿主安装、反向发起、即时桌面回调须分别验证 |
 | 直接对话 | 已合入 [Bridge](bridge/cli.py)，可绑定单端或双端。本机 Codex Desktop 已验证[宿主投递、收件、确认及回迁](ACCEPTANCE.md#codex-host) | 原 Bridge 的 Codex 管道探测失败。旧版验收记录只说明当时版本的表现 |
-| 桌面显示 | DSH → Kimi Desktop、OpenCode Desktop、Void、Grok App，以及 Kimi Code CLI → DSH Desktop。在独立配置下用完整历史和仅摘要两种输入通过[续聊、重启后窗口显示和回迁](ACCEPTANCE.md#desktop-replay) | 原生窗口列表、重启后继续、跨项目定位按具体产品验收 |
+| 桌面显示 | DSH → Kimi Desktop、OpenCode Desktop、Void、Grok App、ZCode 4.2.0，以及 Kimi Code CLI → DSH Desktop。在独立配置下用完整历史和仅摘要两种输入通过[续聊、重启后窗口显示和回迁](ACCEPTANCE.md#desktop-replay) | 原生窗口列表、重启后继续、跨项目定位按具体产品验收 |
 | 额度 | 中控台支持手动登记共享额度和周期预测。Go 的直接注入、回环测试与会话材料测试分别记录 | 目前没有各厂商统一的自动采集，不能把 Go 消耗当作原订阅用量 |
 
 **留给审阅的选择**　主清单是否调整，第 6.4 节哪些候选追加，哪些现有授权允许自动再委派或唤醒主控，以及哪些只提供第三方桌面宿主的产品可接受这种展示方式。上述选择不改变三种调用方式分别标注、手动切换主控、保留原件和禁止静默替代的要求。

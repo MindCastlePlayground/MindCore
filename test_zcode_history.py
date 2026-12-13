@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from zcode_history import ZCodeHistory
+from session_flow import SessionFlow
 from test_zcode_store_fixture import init_zcode_home
 
 
@@ -59,6 +60,83 @@ def build_fixture(home: Path, *, question="Synthetic question"):
 
 
 class ZCodeHistoryTests(unittest.TestCase):
+    def test_runtime_reminders_are_preserved_but_never_forwarded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / ".zcode"
+            db = init_zcode_home(home)
+            sid, _ = ZCodeHistory.import_rows(home, root, [
+                dict(kind="message", role="user", text="ordinary text"),
+                dict(kind="message", role="assistant", text="OK")], "test", "Test")
+            hidden = {"role": "user", "synthetic": True, "visibility": "model-only",
+                      "semantics": {"origin": "agent_runtime", "kind": "system_reminder",
+                                    "uiVisibility": "hidden", "transcriptVisibility": "hidden"}}
+            with closing(sqlite3.connect(db)) as conn, conn:
+                for seq, (meta, text) in enumerate([
+                        (hidden, "private runtime context"),
+                        ({"role": "user", "semantics": {"transcriptVisibility": "hidden"}}, "hidden"),
+                        ({"role": "user", "semantics": {"origin": "real_user"}}, "# Environment"),
+                        ({"role": "user", "visibility": "model-only"}, "tools"),
+                        ({"role": "assistant", "semantics": {"origin": "agent_runtime"}}, "response")], 2):
+                    mid = f"msg-{seq}"
+                    conn.execute("INSERT INTO message VALUES(?,?,?,?,?,?)", (mid, sid, 3, 3, json.dumps(meta), seq))
+                    part = json.dumps({"type": "text", "text": text})
+                    conn.execute("INSERT INTO part VALUES(?,?,?,?,?,?,?)", (f"part-{seq}", mid, sid, 3, 3, part, 0))
+            raw = ZCodeHistory.source(home, sid)[0]
+            old = root / "old" / "session.json"
+            manifest = SessionFlow.capture_raw(raw, "zcode", old.parent)
+            expected = ["ordinary text", "OK", "# Environment", "response"]
+            self.assertEqual([r["text"] for r in SessionFlow.verify(old)["records"]], expected)
+            self.assertEqual(manifest["opaque_record_count"], 3)
+            self.assertEqual((old.parent / "native.json").read_bytes(), raw)
+            _, records, opaque, _ = ZCodeHistory.parse(raw, sid, legacy=True)
+            manifest.update(records=records, opaque_record_count=opaque)
+            old.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "公开投影"):
+                SessionFlow.verify(old)
+            del manifest["zcode_projection"]
+            old.write_text(json.dumps(manifest), encoding="utf-8")
+            self.assertEqual(len(SessionFlow.verify(old)["records"]), 7)
+            self.assertEqual([r["text"] for r in SessionFlow.transfer(old)["records"]], expected)
+            ZCodeHistory.return_rows(db, raw, sid, [dict(kind="message", role="assistant", text="next")], root)
+            updated = ZCodeHistory.source(home, sid)[0]
+            end = root / "new" / "session.json"
+            SessionFlow.capture_raw(updated, "zcode", end.parent)
+            self.assertEqual([r["text"] for r in SessionFlow.transfer(old, old, end)["records"]], ["next"])
+            messages = json.loads(updated)["messages"]
+            self.assertEqual(messages[:-1], json.loads(raw)["messages"])
+            self.assertEqual(ZCodeHistory._decode_record(messages[-1])["parentID"], "msg-4")
+
+    def test_runtime_upgrade_project_owner_and_deleted_sessions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            home = root / ".zcode"
+            db = init_zcode_home(home)
+            rows = [dict(kind="message", role="user", text="sample")]
+            old, _ = ZCodeHistory.import_rows(home, root, rows, "old", "Old")
+            baseline = ZCodeHistory.source(home, old)[0]
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("ALTER TABLE session ADD COLUMN owner_project_path text")
+                conn.execute("ALTER TABLE session ADD COLUMN time_deleted integer")
+            self.assertEqual(ZCodeHistory.source(home, old)[0], baseline)
+            ZCodeHistory.return_rows(db, baseline, old, rows, root)
+            args = (home, root, rows, "new", "New")
+            sid, _ = ZCodeHistory.import_rows(*args)
+            raw = ZCodeHistory.source(home, sid)[0]
+            self.assertEqual(json.loads(raw)["session"]["owner_project_path"], str(root))
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("UPDATE session SET owner_project_path=? WHERE id=?", (str(root.parent), sid))
+            with self.assertRaisesRegex(ValueError, "所属项目"):
+                ZCodeHistory.import_rows(*args)
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("UPDATE session SET time_deleted=1 WHERE id=?", (sid,))
+            with self.assertRaises(FileNotFoundError):
+                ZCodeHistory.source(home, sid)
+            with self.assertRaises(FileNotFoundError):
+                ZCodeHistory.return_rows(db, raw, sid, rows, root)
+            with self.assertRaises(FileNotFoundError):
+                ZCodeHistory.import_rows(*args)
+
     def assertProjection(self, actual, expected):
         def fields(rows):
             return [(r["kind"], r["role"], r["text"]) for r in rows]
