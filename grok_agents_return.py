@@ -120,6 +120,14 @@ def _profile(home, *, create=False):
         yield
 
 
+def prepare_import(home):
+    """Reject occupied or incompatible destinations before billing for a summary."""
+    directory = _directory(home)
+    if directory.exists() and any(directory.iterdir()):
+        with _profile(home):
+            pass
+
+
 def _root_bytes(header, scalars):
     raw = _json(header).encode()
     return struct.pack("<I", len(raw)) + raw + scalars
@@ -262,7 +270,7 @@ def _check_pairs(rows):
     if (not rows or len(rows) % 2 or any(not isinstance(r, dict) or r.get("kind", "message") != "message"
                                          or r.get("role") != ("user", "assistant")[i % 2]
                                          for i, r in enumerate(rows))):
-        raise ValueError("Agents Window 只接收完整的公开问答，不能写入半轮对话或压缩记录")
+        raise ValueError("Agents Window 仅允许开头一条摘要，其余内容须为完整公开问答")
     for index, row in enumerate(rows):
         _row_text(row, index)
 
@@ -305,20 +313,27 @@ def _extend(db, meta, rows):
     _state(db, meta)
 
 
-def _new_session(folder, session, project, title, rows):
+def _new_session(folder, session, project, title, rows, summary):
     now = time.time_ns() // 1_000_000
     scalars = text_field(9, project.as_uri())
     empty = {"version": 1, "promptPrefix": [], "summarySlot": [], "body": [0, 0], "turns": [0, 0],
              "archives": [0, 0], "structureId": _digest(scalars)}
     with closing(sqlite3.connect(folder / DATABASE)) as db, db:
         _schema(db)
+        if summary is not None:
+            raw = _json(History.summary_message(summary)).encode()
+            digest = _digest(raw)
+            _insert(db, "agentKv:blob:" + digest, raw)
+            empty["summarySlot"] = [digest]
+            empty["structureId"] = _digest(_materialize(scalars, [bytes.fromhex(digest)], [], []))
         shared = {"sessionId": session, "origin": "host-native", "createdAtMs": now,
                   "latestRootBlobIdHex": _save(db, empty, scalars)}
         _put(db, MANIFEST, {"manifestVersion": 2, **shared, "migratedBlobCount": 0,
                            "listHeads": _heads(empty), "latestStructureIdHex": empty["structureId"]})
         _put(db, LISTING, {"title": title})
         meta = {"schemaVersion": 1, **shared, "title": title, "isArchived": False, "workspacePaths": [str(project)]}
-        _extend(db, meta, rows)
+        if rows:
+            _extend(db, meta, rows)
     (folder / METADATA).write_text(_json(meta), encoding="utf-8")
 
 
@@ -362,7 +377,14 @@ def _assert_match(folder, session, project, rows):
 
 
 def import_rows(home, project, rows, identity, title):
-    _check_pairs(rows)
+    summary, pairs = None, rows
+    if rows and isinstance(rows[0], dict) and rows[0].get("kind") == "compact":
+        summary, pairs = rows[0].get("text"), rows[1:]
+        if (set(rows[0]) != {"id", "kind", "role", "text"} or rows[0]["role"] is not None
+                or not isinstance(summary, str) or not summary.strip()):
+            raise ValueError("Agents Window 需要非空的纯文本摘要")
+    if pairs or summary is None:
+        _check_pairs(pairs)
     project = Path(project).resolve(strict=True)
     if not project.is_dir():
         raise ValueError("Agents Window 项目目录不存在")
@@ -376,7 +398,7 @@ def import_rows(home, project, rows, identity, title):
             with tempfile.TemporaryDirectory(dir=folder.parent.parent) as stage:
                 fresh = Path(stage) / session
                 fresh.mkdir()
-                _new_session(fresh, session, project, title, rows)
+                _new_session(fresh, session, project, title, pairs, summary)
                 _assert_match(fresh, session, project, rows)
                 fresh.rename(folder)
     return session, folder

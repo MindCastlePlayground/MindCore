@@ -87,7 +87,7 @@ python mindcore.py transfer --from dsh --session $dshId --to codex --model openc
 python mindcore.py call --mode resume --to codex --session $codexId --model opencode-go/gpt-6-luna --text '继续此前任务'
 ```
 
-OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的运行时会拒绝这种调用。`--compact-provider` 独立选择摘要计费渠道。`matrix --local --json` 的 `compact_before` 和 `compact_after` 分别列出两端的可选渠道。Aider、Antigravity Desktop、Void、Grok App、Grok Build IDE、Agents Window 和仅迁出的桌面入口在发送侧压缩时须显式选择 Go。Grok Build IDE 与 Agents Window 作为目标只接收完整公开问答，暂不接收压缩记录。
+OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的运行时会拒绝这种调用。`--compact-provider` 独立选择摘要计费渠道。`matrix --local --json` 的 `compact_before` 和 `compact_after` 分别列出两端的可选渠道。Aider、Antigravity Desktop、Void、Grok App、Grok Build IDE、Agents Window 和仅迁出的桌面入口在发送侧压缩时须显式选择 Go。Agents Window 可接收一条开头摘要和其后的完整问答。Grok Build IDE 和 TRAE 手动交接文件仅接收完整问答。
 
 ## 当前限制
 
@@ -135,7 +135,7 @@ python mindcore.py transfer --from codex --session $threadId --to claude-code --
 python mindcore.py transfer --from opencode --source-file $exportJson --to codex --project $project --backup-dir .mindcore\backups
 ```
 
-`--source-file` 接受下表中的本地数据。目标会话 ID 可在终端和本次操作目录的 `target.json` 中查看。
+`--source-file` 接受下表中的本地数据。终端和本次操作目录的 `target.json` 会列出目标会话 ID。TRAE 手动交接显示文件位置和内容指纹。
 
 | Agent | 可读取的来源 | 写入目标 |
 | --- | --- | --- |
@@ -150,11 +150,11 @@ python mindcore.py transfer --from opencode --source-file $exportJson --to codex
 | Aider | MindCore 管理的历史文件标识，或 `--source-file` 指定 Markdown | `aider`，默认写入 `~/.mindcore/aider` 下的独立文件 |
 | Void | `void`，以线程 ID 选中 `void.chatThreadStorageII` 中的一条，或读取单线程 JSON。指定 `--project` | 默认配置只读。关闭独立配置后可按原线程回迁，也可回到新线程 |
 | Grok Build IDE | `grok-ide`，Cursor 目录中的 composer ID 或备份 ZIP | 日常配置和旧 ZIP 只读。已关闭的独立配置可[接收完整问答、回原 ID 或新分支](#grok-ide)。按原 ID 恢复快照另有命令 |
-| Grok Build Agents Window | `grok-agents`，`~/.grok/agent-host-daemon/sessions` 下的会话 ID 或备份 ZIP | 按原生顺序迁出。已关闭的独立配置可[接收完整问答](#grok-agents)，Agent Host v2 原生状态完整时可回原 ID 或新分支。日常目录和单独的备份只读 |
+| Grok Build Agents Window | `grok-agents`，`~/.grok/agent-host-daemon/sessions` 下的会话 ID 或备份 ZIP | 按原生顺序迁出。已关闭的独立配置可[接收开头摘要及完整问答](#grok-agents)，Agent Host v2 原生状态完整时可回原 ID 或新分支。日常目录和单独的备份只读 |
 | Grok App | `grok-app`，侧栏 ID 或单会话快照。`--source-home` 指含 `sessions_index.json` 的目录 | 默认配置只读。关闭独立配置后可迁入。侧栏与原生 CLI 历史配对时可回原 ID 或另建分支 |
 | WorkBuddy | `workbuddy`，按 UUID 读取 `~/.workbuddy/projects/` 下的单个 JSONL，或用 `--source-file` 指定文件 | 默认目录和文件来源只读。独立配置可迁入、按原 ID 回迁及另存分支。桌面列表另验 |
 | ZCode | `zcode`，按原生 ID 读取 `~/.zcode/cli/db/db.sqlite`，或指定单会话快照 | 日常配置只读。独立配置支持接收、按原 ID 追加及投影到新 ID |
-| TRAE IDE | `trae-ide`，仅限 `--source-file` 提供的 VS Code Chat 格式 `*.chat.json` | 以文件内容摘要定位，只读迁出。TRAE Agent / SOLO 专有历史另计 |
+| TRAE IDE | `trae-ide`，用 `--source-file` 指定 VS Code Chat 导出 JSON | [生成手动交接文件](#trae-file)。导入后另存导出文件，方可把新增问答带回受支持的来源。没有原生 ID 写入或 TRAE Agent / SOLO 投递能力 |
 | Grok Build CLI | 会话 UUID、`updates.jsonl`、`events.jsonl` 或 MindCore 备份的 `native.zip` | `grok`，用 `grok --resume <ID>` 打开 |
 | Gemini App | `gemini-app`，指定 Takeout 的 `MyActivity.json` 和聊天 ID | [按活动筛选](#gemini-takeout)，只读迁出。与 Gemini CLI 的会话和账号无关 |
 | Gemini CLI | 会话 UUID、旧版 JSON 或新版 JSONL | `gemini-cli`，使用支持 JSONL 的版本，在项目目录用 `gemini --resume <ID>` 打开 |
@@ -193,9 +193,33 @@ python mindcore.py return --migration $migration --destination new --allow-proje
 `$agentHostId` 取第一条命令输出的会话 ID。用第二条命令输出的操作目录作为 `$migration`。在 Aider 完成续聊后，最后两条命令任选其一。
 
 - **回原会话** 会保留原生私有记录，备份当前会话后只追加新增问答。若原会话有其他改动、引用损坏或数据库日志尚未合并，写入会停止。重复回迁不重复追加。
-- **回新会话** 会在原项目生成另一个 ID，只带公开问答。密文、工具数据、附件和思考签名留在原件。回迁需要 `target.json` 里的 `returnPoint`。日常 `~/.grok`、`GROK_HOME`、旧版存储和单独的备份只用于迁出。
+- **回新会话** 会在原项目生成另一个 ID，保留开头的公开摘要和完整问答。密文、工具数据、附件和思考签名留在原件。回迁需要 `target.json` 里的 `returnPoint`。日常 `~/.grok`、`GROK_HOME`、旧版存储和单独的备份只用于迁出。
 - **仅恢复迁出时的状态** 可以运行 `python mindcore.py restore-grok-agents --snapshot "$migration\source\session.json" --target-home $newHostHome`。`$newHostHome` 须为尚不存在的独立目录。恢复完整的 v2 会话 ID、数据库和元数据，不合并后续问答，不复制账号或运行中的锁。
-- **压缩与续聊** 从这里交给可接收摘要的应用时，可用 `--compact before` 或 `--compact after`。迁出前压缩须指定 `--compact-provider opencode-go --compact-model kimi-k3`，费用计入 Go。迁入 Agents Window 时，压缩、半轮对话和单独的摘要都会被拒绝。3.33.23 随包检查器已读回项目、轮次和模型消息，登录后窗口显示及原生续聊[仍待验证](ACCEPTANCE.md#grok-agents)。
+- **压缩与续聊** 从这里交给可接收摘要的应用时，可用 `--compact before` 或 `--compact after`。迁出前压缩须指定 `--compact-provider opencode-go --compact-model kimi-k3`，费用计入 Go。迁入 Agents Window 时可以只带一条摘要，或在摘要后保留最近几轮完整问答。`--keep-recent` 按消息条数计，无法凑成一轮的内容合入摘要。接收后压缩也须显式选择 Go。关闭压缩时，半轮、多个摘要或位于问答中间的摘要会阻止迁入。3.33.23 随包检查器已读回项目、轮次和模型消息，登录后窗口显示及原生续聊[仍待验证](ACCEPTANCE.md#grok-agents)。
+
+以下示例让 Agents Window 先接收材料，再用 Go 做摘要。历史预算为 4,096，正式会话创建前会检查摘要和近文能否放得下。要改用 DSH 的原生额度，在迁移命令里使用 `--compact before` 并去掉 `--compact-provider` 和 `--compact-model`。
+
+```powershell
+python mindcore.py transfer --from dsh --session $sid --to grok-agents --target-home $hostHome --project . --compact after --compact-provider opencode-go --compact-model kimi-k3 --context-window 8192 --reserve-tokens 4096 --compact-window 16384 --keep-recent 2 --backup-dir .mindcore\backups
+```
+
+<a id="trae-file"></a>
+
+**通过 TRAE IDE 交接文件。** 此路径要求目标工作台已启用 VS Code Chat 的导入、导出命令。本机 3.5.28 的未登录测试窗口没有这两个命令，登录后是否提供待验。请先在命令面板确认。已验证[文件格式和模拟回迁](ACCEPTANCE.md#trae-file)。生成文件后还需要人手动导入，TRAE Agent、SOLO 和桌面会话列表待验。
+
+```powershell
+python mindcore.py transfer --from dsh --session $sid --to trae-ide --manual-chat-file --project . --backup-dir .mindcore\backups
+```
+
+1. 将输出的操作目录记作 `$migration`。导入里面的 `chat.json`，保留这份原件。文件只含完整公开问答，不含附件和思考内容。生成文件不调用模型，不能指定目标目录、模型或压缩。
+2. 完成续聊后，另存为项目内的 `continued.chat.json`。中控台在原交接记录上选择“回迁”，填写该文件的项目内相对路径。CLI 可任选下面一条命令回原会话或新分支。
+
+```powershell
+python mindcore.py return --migration $migration --chat-export .\continued.chat.json --backup-dir .mindcore\backups
+python mindcore.py return --migration $migration --chat-export .\continued.chat.json --destination new --allow-projection --backup-dir .mindcore\backups
+```
+
+回迁会核对交接原件、请求 ID 和原有问答。请求缺失、重复、顺序变化或回复中断都会阻止写回。有新增时在本次回迁目录的 `continuation` 保存重新导出的原件。只把新增完整问答交给来源，重复执行不会重复追加。来源为 TRAE 导出或 Gemini Takeout 时只能生成文件，无法自动写回。`trae-export:sha256:…` 标识文件内容，不能用于恢复 TRAE 桌面会话。
 
 **在 Grok App 中接手。** 使用 [Grok App 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50) 和本地 Grok Build CLI。先退出应用。`--target-home` 可指向空目录，或已关闭且采用 `independent` 模式的原生配置。以下示例在当前 PowerShell 中设置应用目录。
 

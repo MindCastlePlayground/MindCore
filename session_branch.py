@@ -205,7 +205,7 @@ def branch(args, source, rows, run, project) -> dict:
     elif provider == "grok-agents":
         from grok_agents_return import import_rows, DATABASE
         if not getattr(args, "allow_projection", False) or model:
-            raise ValueError("Agents Window 新分支仅继承公开问答，请指定 --allow-projection 并省略模型")
+            raise ValueError("Agents Window 新分支可继承开头摘要和公开问答，请指定 --allow-projection 并省略模型")
         session_id, folder = import_rows(home, project, source["records"] + rows, identity,
                                          f"MindCore branch {source['native_session_id']}")
         path = folder / DATABASE

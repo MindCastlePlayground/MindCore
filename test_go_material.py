@@ -6,7 +6,7 @@ from go_material import TARGETS, build_prompt, check_response, run_material_chec
 
 
 class GoMaterialTests(unittest.TestCase):
-    def test_grok_model_messages_and_return_use_only_the_synthetic_pair(self):
+    def test_grok_and_chat_file_return_use_only_the_synthetic_pair(self):
         def local_answer(prompt, **kwargs):
             self.assertNotIn("PRIVATE", prompt)
             self.assertNotIn("UNRELATED", prompt)
@@ -15,9 +15,11 @@ class GoMaterialTests(unittest.TestCase):
             return {"text": f"{token} {challenge}"}
 
         with patch("go_material.go_provider.complete", side_effect=local_answer) as model:
-            results = run_material_checks(("grok-ide", "grok-agents"))
-        self.assertEqual(model.call_count, 2)
-        self.assertEqual([r["delta_rows"] for r in results], [2, 2])
+            results = run_material_checks(("grok-ide", "grok-agents", "trae-ide"))
+        self.assertEqual(model.call_count, 3)
+        self.assertEqual([r["delta_rows"] for r in results], [2, 2, 2])
+        self.assertTrue(results[-1]["simulated_reexport"])
+        self.assertEqual(results[-1]["native_answer_rows"], 0)
         self.assertTrue(all(r["exact_source_backup"] and r["idempotent_return"] for r in results))
 
     def test_prompt_uses_only_portable_material_and_synthetic_challenge(self):

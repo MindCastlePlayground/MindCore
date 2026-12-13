@@ -290,6 +290,17 @@ class Compaction:
         # Keep complete turns when possible.
         while tail and tail[0]['role'] == 'assistant':
             tail.pop(0)
+        if self.args.target == 'grok-agents':
+            # A Host root accepts one summary followed by whole turns only.
+            # Move every earlier unmatched row into the summary input.
+            start = len(tail)
+            while start >= 2:
+                pair = tail[start - 2:start]
+                if any(r['kind'] != 'message' or r['role'] != role or not r['text'].strip()
+                       for r, role in zip(pair, ('user', 'assistant'))):
+                    break
+                start -= 2
+            tail = tail[start:]
         prefix = rows[:len(rows) - len(tail)]
         text = '\n'.join(json.dumps([r['role'] or r['kind'], r['text']], ensure_ascii=False) for r in prefix)
         self.cache.mkdir(parents=True, exist_ok=True)

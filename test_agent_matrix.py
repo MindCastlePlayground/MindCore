@@ -1,6 +1,6 @@
 from unittest.mock import patch
 
-from agent_matrix import CLIENTS, matrix, render
+from agent_matrix import CLIENTS, MANUAL_TARGETS, matrix, render
 from agent_runner import Runner
 from mindcore import PortableMigration
 from session_flow import SessionFlow
@@ -24,8 +24,15 @@ def test_matrix_counts_and_directed_relationships():
     assert len(rows) == sources ** 2
     counts = {kind: sum(row['relation'] == kind for row in rows)
               for kind in ('cross-storage', 'shared-storage', 'clone')}
-    assert counts['clone'] == len(PortableMigration.TARGETS)
-    assert sum(counts.values()) + 2 == sources * len(PortableMigration.TARGETS)
+    native = len(PortableMigration.TARGETS) - len(MANUAL_TARGETS)
+    assert counts['clone'] == native
+    assert sum(counts.values()) + 2 == sources * native
+    manual = [r for r in rows if r['relation'] == 'manual-file']
+    assert len(manual) == sources and {r['target'] for r in manual} == {'trae-ide'}
+    assert not any(r[k] for r in manual for k in ('new', 'resume', 'live', 'inbox', 'compact_before', 'compact_after'))
+    assert matrix('dsh', 'trae-ide')[0]['return_input'] == 'chat-export-with-request-ids'
+    assert not matrix('trae-ide', 'trae-ide')[0]['return_mode']
+    assert '手动文件' in render(manual)
     zcode = matrix('zcode', 'dsh')[0]
     assert not zcode['source_read_only'] and zcode['source_by_id']
     assert zcode['source_id_condition'] == 'zcode-session-id-in-db.sqlite'
@@ -82,9 +89,11 @@ def test_matrix_counts_and_directed_relationships():
     assert host['return_condition'] == 'explicit-offline-source-home+intact-state+complete-text-turns'
     assert host['compact_before'] == ['opencode-go']
     into_host = matrix('grok-ide', 'grok-agents')[0]
-    assert into_host['target_condition'] == 'explicit-offline-target-home+complete-text-turns'
-    assert not any(into_host[k] for k in ('compact_before', 'compact_after', 'new', 'resume', 'live'))
-    assert '仅问答' in render([into_host])
+    assert into_host['target_condition'] == 'explicit-offline-target-home+optional-leading-summary+complete-text-turns'
+    assert not any(into_host[k] for k in ('new', 'resume', 'live'))
+    assert into_host['compact_before'] == into_host['compact_after'] == ['opencode-go']
+    assert matrix('dsh', 'grok-agents')[0]['compact_before'] == ['native', 'opencode-go']
+    assert '可带首条摘要' in render([into_host])
     ide = matrix('grok-ide', 'agy-desktop')[0]
     assert ide['return_mode'] == 'append' and ide['new_branch'] == 'projection'
     assert ide['return_condition'] == 'explicit-offline-source-home+intact-state+complete-text-turns'

@@ -386,9 +386,16 @@ def test_grok_agents_console_passes_profile_and_rejects_compressed_target(tmp_pa
                                         'compact': 'none', 'session': 'demo'})[0]
     assert command[command.index('--target-home') + 1] == str(home.resolve())
     assert not any(arg.startswith('--model=') for arg in command)
-    with pytest.raises(ValueError, match='不支持压缩'):
+    before = view.command('transfer', {'source': 'dsh', 'target': 'grok-agents',
+                                       'compact': 'before', 'session': 'demo'})[0]
+    assert '--compact=before' in before
+    with pytest.raises(ValueError, match='OpenCode Go'):
         view.command('transfer', {'source': 'dsh', 'target': 'grok-agents',
-                                  'compact': 'before', 'session': 'demo'})
+                                  'compact': 'after', 'session': 'demo'})
+    after = view.command('transfer', {'source': 'dsh', 'target': 'grok-agents',
+                                      'compact': 'after', 'session': 'demo',
+                                      'compact-provider': 'opencode-go', 'compact-model': 'kimi-k3'})[0]
+    assert '--compact-provider=opencode-go' in after and '--compact-model=kimi-k3' in after
 
 
 def test_grok_agents_console_passes_source_profile(tmp_path, grok_installations):

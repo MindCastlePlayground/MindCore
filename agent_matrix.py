@@ -39,6 +39,7 @@ DISPATCH_DESKTOP_REPLAYS = {
 FILE_ONLY = {'trae-ide': 'vscode-chat-export.chat.json',
              'gemini-app': 'takeout-myactivity.json-and-chat-id'}
 READ_ONLY = dict.fromkeys(FILE_ONLY)
+MANUAL_TARGETS = ('trae-ide',)
 TEXT_PAIR_TARGETS = ('grok-ide', 'grok-agents')
 OFFLINE_TARGETS = ('void', 'zcode', 'workbuddy', 'grok-app', *TEXT_PAIR_TARGETS)
 PROFILE_TARGETS = ('agy-desktop', *OFFLINE_TARGETS)
@@ -71,7 +72,11 @@ def matrix(source=None, target=None, *, local=False):
             if target is not None and dst != target:
                 continue
             source_storage, target_storage = SessionFlow.FORMATS.get(src), SessionFlow.FORMATS.get(dst)
-            if not source_storage or not target_storage or dst in READ_ONLY:
+            if not source_storage or not target_storage:
+                relation = 'unverified'
+            elif dst in MANUAL_TARGETS:
+                relation = 'manual-file'
+            elif dst in READ_ONLY:
                 relation = 'unverified'
             elif src == dst:
                 relation = 'clone'
@@ -85,7 +90,7 @@ def matrix(source=None, target=None, *, local=False):
             tested_version = DESKTOP_REPLAYS.get((src, dst))
             runnable = dst in runtimes
             returning = relation != 'unverified' and src not in READ_ONLY
-            can_compact = relation != 'unverified' and dst not in TEXT_PAIR_TARGETS
+            can_compact = relation not in ('unverified', 'manual-file') and dst != 'grok-ide'
             aider_target = dst == 'aider'
             if aider_target:
                 transport = 'aider'
@@ -116,12 +121,16 @@ def matrix(source=None, target=None, *, local=False):
                 'source_file_condition': FILE_ONLY.get(src),
                 'source_id_condition': ID_CONDITIONS.get(src),
                 'requires_linked_cli': src == 'grok-app' and returning,
+                'return_input': 'chat-export-with-request-ids' if relation == 'manual-file' and returning else None,
                 'return_condition': ('explicit-offline-source-home+intact-state+complete-text-turns'
                                      if src in TEXT_PAIR_TARGETS and returning else
                                      'explicit-offline-source-home' if src in OFFLINE_TARGETS and returning else None),
-                'target_condition': ('explicit-offline-target-home+registered-project+complete-text-turns'
+                'target_condition': ('manual-chat-file+enabled-vscode-chat+complete-text-turns'
+                                     if dst == 'trae-ide' else
+                                     'explicit-offline-target-home+registered-project+complete-text-turns'
                                      if dst == 'grok-ide' else
-                                     'explicit-offline-target-home+complete-text-turns' if dst == 'grok-agents' else
+                                     'explicit-offline-target-home+optional-leading-summary+complete-text-turns'
+                                     if dst == 'grok-agents' else
                                      'explicit-offline-target-home' if dst in OFFLINE_TARGETS else None),
                 'source_read_only': src in READ_ONLY,
                 'compact_before': compact_options(src) if can_compact else [],
@@ -184,17 +193,19 @@ def render(rows):
     if any('grok-ide' in (r['source'], r['target']) and r['relation'] != 'unverified' for r in rows):
         lines.append('Grok Build IDE 仅向已关闭的独立配置写入完整问答。迁入需同项目登记，回原 ID 需原生状态完整，新分支仅复制公开问答。')
     if any('grok-agents' in (r['source'], r['target']) and r['relation'] != 'unverified' for r in rows):
-        lines.append('Agents Window 仅在已关闭的独立配置写入完整问答。回原 ID 需完整的 Agent Host v2 原生状态。')
+        lines.append('Agents Window 独立配置须先关闭。可写入一条开头摘要和完整问答。接收后压缩须指定 Go。回原 ID 需完整的 Agent Host v2 状态。')
+    if any(r['relation'] == 'manual-file' for r in rows):
+        lines.append('TRAE IDE 仅生成交接文件。3.5.28 未登录测试窗口没有 VS Code Chat 导入或导出命令。回迁需要续聊后另存的导出文件。')
     headers = ('来源', '目标', '迁移', '回迁', '新建', '续接', '原位', '双端协作', '后台协议', '桌面复验', '委派后可见')
     relation_labels = {'clone': '克隆', 'shared-storage': '同格式', 'cross-storage': '跨存储',
-                       'unverified': '待核', 'separate-homes': '分库存储'}
+                       'unverified': '待核', 'separate-homes': '分库存储', 'manual-file': '手动文件'}
     data = [headers]
     for row in rows:
         relation = relation_labels[row['relation']]
-        if row.get('source_file_condition') and row['relation'] != 'unverified':
+        if row.get('source_file_condition') and row['relation'] not in ('unverified', 'manual-file'):
             relation = '导出文件及聊天 ID' if row['source'] == 'gemini-app' else '仅导出文件'
         if row['target'] in TEXT_PAIR_TARGETS and row['relation'] != 'unverified':
-            relation += '·仅问答'
+            relation += '·可带首条摘要' if row['target'] == 'grok-agents' else '·仅问答'
         data.append((row['source'], row['target'], relation,
                      '独立库问答' if row['source'] in TEXT_PAIR_TARGETS and row['return_mode'] else
                      {'opencode:queue': '排队', 'append': '追加', None: '—'}[row['return_mode']],

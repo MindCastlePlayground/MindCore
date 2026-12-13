@@ -4,13 +4,14 @@
 
 ## 2026-12-13 本机验收 · MindCore 0.2.0
 
-**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合含同端复制。324 个方向支持正文和压缩段，再有 76 个涉及 Grok Build IDE 或 Agents Window 的往返方向按完整问答验证。满足回迁条件时，360 个直接追加，40 个进入 OpenCode 原会话队列。另有 40 个方向可单向迁出。合计 440 个方向已用合成历史验证存储读写。其余 136 个方向缺少来源读取或目标写入能力。用 `python mindcore.py matrix --local --json` 查具体方向和条件。以下分别记录存储、模型答复、桌面显示和委派。
+**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合含同端复制。324 个方向支持正文和压缩段，再有 76 个涉及 Grok Build IDE 或 Agents Window 的往返方向按完整问答验证。满足回迁条件时，360 个直接追加，40 个进入 OpenCode 原会话队列。另有 40 个方向可单向迁出。合计 440 个方向已用合成历史验证存储读写。另有 22 个方向只生成手动交接文件，剩余 114 个方向缺少已验证的来源读取或目标写入能力。418 个方向提供迁前和接收后压缩选项，未逐方向调用模型。用 `python mindcore.py matrix --local --json` 查具体方向和条件。以下分别记录存储、模型答复、桌面显示和委派。
 
 | 范围 | 已通过 | 边界 |
 | --- | --- | --- |
 | 本机 18 个读写入口 | 324/324 个正向存储用例。按 13 个独立存储回到原会话，169/169 个组合通过 | 288 个入口组合直接追加，36 个由 OpenCode 原 ID 入队。Aider 按历史文件定位。Void、ZCode、WorkBuddy 和 Grok App 要求独立配置，Grok App 回迁还要配对 CLI 历史 |
 | [Grok Build IDE](#grok-ide) | 从 IDE 迁往 18 个常规入口，18/18。向 IDE 迁入 22/22，含同端复制。已补测 Agent Host v2 作为可回迁来源。可写来源回原 ID 和新分支均通过。缺少状态的旧样本另验 18 个方向的单向迁出 | 只在已关闭的独立配置写入完整公开问答。新分支不复制密文、工具或附件 |
-| [Grok Build Agents Window](#grok-agents) | 迁往常规目标 18/18，迁入 22/22，另验回到 IDE 及双方互迁。20 个可写来源均已验回原 ID 或原队列及新分支 | 只在关闭的独立配置写入完整问答。原 ID 回迁要求原生状态完整且可核对。应用随包检查器读取和 Aider 真实续聊分开验收 |
+| [Grok Build Agents Window](#grok-agents) | 迁往常规目标 18/18，迁入 22/22，另验回到 IDE 及双方互迁。20 个可写来源均已验回原 ID 或原队列及新分支 | 关闭的独立配置可接收一条开头摘要、完整问答或两者。原 ID 回迁要求原生状态完整且可核对。应用随包检查器读取和 Aider 真实续聊分开验收 |
+| [TRAE 手动交接](#trae-file) | 22/22 个来源生成 `chat.json`。其中 18 个验证直接追加，2 个验证 OpenCode 原队列，这 20 个均另验新分支 | 离线运行随包的聊天导入导出代码。模拟另存续聊文件，未计入桌面收件或原生写入 |
 | 2 个只读来源 | TRAE IDE 和 Gemini App 各迁往 18 个常规目标及两个 Grok Build 桌面入口，共 40/40。检查源数据未改和重复迁入 ID 稳定 | TRAE IDE 使用合成的 VS Code Chat 导出文件，未覆盖 TRAE Agent 或 SOLO。Gemini App 只验合成 Takeout。两者均不能回原会话 |
 | TRAE SOLO、Grok Bot | 仅识别本机入口，SOLO 按 TRAE 内的模式计数 | 缺少已验证的单会话读取、恢复和投递接口。均未计入 20 个可读写入口、2 个只读来源或 16 个后台委派接收端 |
 | Grok Build 3.33.23 | 安装目录仍为 Cursor。IDE 按 composer 提取，Agents Window 按 Agent Host 会话提取。核对本机 63 份会话元数据，归档顺序、摘要去重和多根目录用合成库验证 | 两种桌面存储与 Grok Build CLI 分开，实际历史未发送给模型 |
@@ -72,11 +73,36 @@
 
 **从 DSH 交给两个 Grok Build 窗口的存储。** 运行 `python -B go_material.py --run --target grok-ide --target grok-agents`。将目标库供模型读取的两条消息与迁入的一问一答逐条核对，随后只将核对过的合成正文和一次性问题发给 Go `kimi-k3`。IDE 用例消耗 440 个 token，Agents Window 用例消耗 517 个 token。两次均答对历史口令和本次问题中的随机值。将真实问答写入各自的独立库，再读回 4 条模型消息，回到 DSH 原 ID。原文件有逐字节备份，重复回迁没有重复记录。此项通过 MindCore 在存储层写入 Go 答复，未调用登录后的 Grok 窗口。
 
-**两种压缩均以同一方法验收。** 分别运行 `python -B test_grok_agents_replay.py --run-go --go-model kimi-k3 --compact before` 和 `--compact after`。仅将合成的公开文字交给 OpenCode Go。两项摘要用量不含 Aider 的续聊请求。第一次追问带入另一条随机口令，原 ID 和新分支各回迁两次。原 ID 保留合成私有记录，新分支没有该记录。分别将两者再迁往全新的 Aider 配置，只问第二条口令，四次均答对。Grok Build 随包检查器离线读回这四份会话，均有 2 轮、4 条模型消息，项目匹配，根状态摘要一致。
+**DSH 超长历史迁入 Agents Window。** 运行 `python -B go_material.py --run --target grok-agents --compact before`，再改用 `--compact after`。目标窗口 8,192，续聊预留 4,096，摘要模型窗口 16,384。原文估值 14,319，超过目标历史预算 4,096。两次都先分别概括两块内容，再合并为一条摘要。接收后压缩先写暂存文件，完整原文没有进入正式会话。两次均检查原生模型消息与摘要一致，只根据该摘要答对历史口令和新的随机问题。新增一问一答回到 DSH 原 ID，原件逐字节备份，重试无重复。
+
+| 摘要时机 | 处理端 | 导入历史估值 | Go 摘要实报 token | Go 续答实报 token |
+| --- | --- | ---: | ---: | ---: |
+| 迁出前 | DSH | 928 | 5,181 | 561 |
+| 接收后 | Agents Window | 907 | 5,246 | 534 |
+
+两端均显式选用 OpenCode Go `kimi-k3`，费用由 Go 承担。Go 续答验证的是迁入材料。登录后的 Grok 客户端推理另验。
+
+**中控台保留最近一轮。** 在 Chrome 对合成 TRAE 导出文件选择接收后压缩。模拟 Agent Host 占用时拒绝提交。关闭测试锁后 Go 摘要调用一次，报告 480 个 token。Grok Build 3.33.23 随包检查器读回 1 轮聊天、3 条模型消息，结构摘要匹配。界面保留 1 轮原文，另有 1 条供模型读取的摘要。截图与独立库在 `.mindcore/ui-manual-3ujrgcas`。
+
+**从 Agents Window 迁往 Aider。** 分别运行 `python -B test_grok_agents_replay.py --run-go --go-model kimi-k3 --compact before` 和 `--compact after`。仅将合成的公开文字交给 OpenCode Go。两项摘要用量不含 Aider 的续聊请求。第一次追问带入另一条随机口令，原 ID 和新分支各回迁两次。原 ID 保留合成私有记录，新分支没有该记录。分别将两者再迁往全新的 Aider 配置，只问第二条口令，四次均答对。Grok Build 随包检查器离线读回这四份会话，均有 2 轮、4 条模型消息，项目匹配，根状态摘要一致。
 
 **恢复原件。** 对上述两次 Go 测试的迁出快照分别运行 `restore-grok-agents`，恢复到各自的 `restored` 目录。两个 ID 及快照字节均与迁出前相同，私有记录保留，均只有原先的一问一答。接收后压缩用例的恢复库经随包检查器复核为 1 轮、2 条模型消息。
 
 **写回保护。** Windows 下，SQLite 加独占锁后读取共享内存文件会报 `PermissionError`。现先备份，再在锁内核对备份、迁出快照、已追加的问答及私有记录。存在未合并日志、其他改动、损坏的消息或历史引用时停止写入。日常配置、独立 ZIP 和旧格式只迁出。定向测试覆盖两次增量与重试、锁和日志、旧版读取、受损引用、错误项目、跨配置回执、计费前拒绝、原件恢复与模型消息，分批去重后 84 项及 9 个子用例通过。
+
+<a id="trae-file"></a>
+
+### TRAE IDE 3.5.28 · 手动交接文件
+
+**本机未登录的 TRAE 工作台没有提供聊天导入或导出命令。** 在独立配置打开只含合成文件的项目，跳过登录并检查命令面板。搜索 `Import Chat`、`Chat: Import`、`Export Chat`、`Chat: Export` 和单独的 `Import`、`Export` 均未找到对应入口。侧栏提示登录后使用 AI。见 `.mindcore/tr-window-cr2eq0bk/ready.png` 和 `commands0.png` 至 `commands5.png`。已关闭测试窗口。登录后是否开放、能否在 TRAE Agent 或 SOLO 续聊尚无证据。下列结果只计入文件交接。
+
+| 检查 | 结果 |
+| --- | --- |
+| 生成与回迁 | `python -B test_cursor_inbound.py --run --endpoint trae-ide --workers 3` 在 `.mindcore/gbi-inbound-oypw_kz6` 通过 22/22。每份交接文件有独立的请求 ID。模拟续聊后重新导出，20 个可写来源均验证了回原会话或原队列、回新分支和重复执行。TRAE 文件及 Gemini Takeout 两个来源保持只读 |
+| 随包代码离线读写 | 从本机 `workbench.desktop.main.js` 提取 `sEt`、`ChatModel.N`、请求与响应模型、`toExport`，在隔离的 Node 环境运行，用测试替身提供事件和界面状态。22 份文件全部保留请求 ID、问答顺序和 Markdown 正文。未运行窗口的文件选择器或推理服务 |
+| 真实续答与模拟另存 | `python -B go_material.py --run --target trae-ide` 从交接文件读取一轮合成问答，OpenCode Go `kimi-k3` 用 362 个 token 答对历史口令和本次随机值。另存模拟导出，回到原 DSH 后只增加一轮，重试字节不变，原文件有完整备份 |
+| 兼容与拒绝写入 | 旧快照按原解析规则核对，新迁移可读连续 Markdown 片段。只有公开文字进入后续问答。原件或前缀改变、请求 ID 缺失或重复、请求重排、未完成、取消、隐藏及错误回复均停止回迁 |
+| 中控台 | Chrome 用键盘完成 Grok Build IDE → 文件 → 原 IDE。拒绝项目外路径，再选择项目内文件成功，另存的原始字节与 `continuation/native.json` 一致。`.mindcore/ui-manual-cmnwwi3_` 中有 `file.png`、`return.png`、`rejected.png` 和 390 像素宽的 `mobile.png` |
 
 **Grok App 新增方向。** 按目标和来源分别补测，正向各 19 个入口，见 `run-20261212T230746119610Z`、`run-20261212T230813275569Z`。回原会话各 14 个存储，见 `roundtrip-20261212T230748946613Z`、`roundtrip-20261212T230845941323Z`。回新会话各 14 个存储，见 `.mindcore/branch-matrix/` 下的 `run-20261212T230829514208Z` 和 `run-20261212T230934302574Z`。每类中相交的自身方向只算一次。配对时分别检查侧栏 UUID 和 CLI UUID。旧的单侧快照仍按原投影规则读取。
 

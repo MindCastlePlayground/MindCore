@@ -30,6 +30,7 @@ textarea:focus-visible{outline:3px solid #ed982d;outline-offset:3px}
 <div class="route"><label>来源<select name="source" id="source"></select></label><button type="button" class="switch" id="swap" aria-label="交换来源和目标">⇄</button><label>接收方<select name="target" id="target"></select></label></div>
 <label><span id="sessionLabel">原会话 ID</span><input name="session" required placeholder="粘贴原生会话 ID 或 Aider 文件标识" maxlength="256" autocomplete="off"></label>
 <div id="ability" class="route-info"></div>
+<input type="hidden" name="delivery" value="manual-chat-file" disabled>
 <label id="modelLabel">接收方模型<input name="model" placeholder="provider/model"></label>
 <div class="section stack"><h3>历史压缩</h3><div class="rail" role="radiogroup" aria-label="压缩时机">
 <label><input type="radio" name="compact" value="none" checked>不压缩</label><label><input type="radio" name="compact" value="before">迁出前</label><label><input type="radio" name="compact" value="after">接收后</label></div>
@@ -67,6 +68,7 @@ textarea:focus-visible{outline:3px solid #ed982d;outline-offset:3px}
 </div></section>
 <dialog id="back"><form class="stack" id="return"><h2>回迁增量</h2><p class="note mono" id="backInfo"></p>
 <input name="name" type="hidden"><label>回迁位置<select name="destination"><option value="original">原会话</option><option value="new">新会话</option></select></label>
+<label hidden>续聊后另存的项目内文件<input name="chat-export" placeholder="例如 exports/continued.json" required disabled autocomplete="off"></label>
 <div class="stack" id="branch" hidden>
 <p class="note" id="nativeBranch">保留原会话，另建原生分支并加入续聊内容。</p>
 <label class="check"><input type="checkbox" name="projection">允许只带正文和压缩段的新分支</label>

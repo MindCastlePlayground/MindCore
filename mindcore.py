@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from uuid import UUID
 
-from agent_matrix import CLIENTS, PROFILE_TARGETS, READ_ONLY, TEXT_PAIR_TARGETS, matrix, render
+from agent_matrix import CLIENTS, MANUAL_TARGETS, PROFILE_TARGETS, READ_ONLY, TEXT_PAIR_TARGETS, matrix, render
 from agent_runner import AgentError, MINDCORE_VERSION, Runner
 from agy_session import AgySession
 from aider_session import AiderSession
@@ -472,8 +472,8 @@ class Migration:
 
 
 class PortableMigration:
-    TARGETS = (*CLIENTS, *PROFILE_TARGETS)
-    SOURCES = (*TARGETS, *READ_ONLY)
+    TARGETS = (*CLIENTS, *PROFILE_TARGETS, *MANUAL_TARGETS)
+    SOURCES = (*CLIENTS, *PROFILE_TARGETS, *READ_ONLY)
     RETURN_ADAPTERS = {'dsh': DshSession, 'kimi': KimiSession, 'agy': AgySession, 'grok': GrokSession,
                        'gemini': GeminiSession, 'aider': AiderSession, 'void': VoidHistory, 'zcode': ZCodeHistory,
                        'workbuddy': WorkBuddyHistory, 'grok-app': GrokAppHistory}
@@ -519,8 +519,8 @@ class PortableMigration:
                 raise ValueError('Gemini App 仅用 --takeout-chat 指定聊天 ID')
         elif getattr(args, 'takeout_chat', None) is not None:
             raise ValueError('--takeout-chat 仅用于 Gemini App')
-        if provider == 'trae-export' and (not args.source_file or not args.source_file.name.lower().endswith('.chat.json')):
-            raise ValueError('TRAE IDE 仅支持 --source-file 指定的 VS Code Chat 导出文件（*.chat.json）')
+        if provider == 'trae-export' and (not args.source_file or args.source_file.suffix.lower() != '.json'):
+            raise ValueError('TRAE IDE 需要 --source-file 指定的 VS Code Chat 导出文件（如 chat.json）')
         if args.source_file:
             if args.provider == 'claude-desktop' and args.source_file.suffix.lower() == '.json':
                 return ClaudeSession.desktop_source(args.source_file, args.claude_home)
@@ -608,12 +608,24 @@ class PortableMigration:
 
     @classmethod
     def send(cls, args):
+        if args.target == 'trae-ide':
+            if not getattr(args, 'manual_chat_file', False):
+                raise ValueError('TRAE IDE 仅能准备手动导入的 VS Code Chat 文件，请明确指定 --manual-chat-file')
+            if args.target_home or args.model or getattr(args, 'compact', 'none') != 'none':
+                raise ValueError('TRAE IDE 手动文件只接收完整问答，请省略目标目录、模型和压缩选项')
+        elif getattr(args, 'manual_chat_file', False):
+            raise ValueError('--manual-chat-file 仅用于 --to trae-ide')
         if args.target in TEXT_PAIR_TARGETS:
             label = 'Grok Build IDE' if args.target == 'grok-ide' else 'Agents Window'
-            if getattr(args, 'compact', 'none') != 'none':
+            if args.target == 'grok-ide' and getattr(args, 'compact', 'none') != 'none':
                 raise ValueError(f'{label} 暂不能接收压缩记录，未调用摘要模型')
             if args.model:
-                raise ValueError(f'{label} 迁入只写入问答，不能指定模型')
+                raise ValueError(f'{label} 迁入不能指定模型')
+            if args.target == 'grok-agents' and getattr(args, 'compact', 'none') != 'none':
+                from grok_agents_return import prepare_import
+                prepare_import(getattr(args, 'target_home', None))
+                if args.compact == 'after' and getattr(args, 'compact_provider', 'native') != 'opencode-go':
+                    raise ValueError('Agents Window 暂无原生摘要接口，请显式选择 --compact-provider opencode-go 和 --compact-model')
         if args.target == 'zcode':
             cls.session_home('zcode', args.target_home)
             ZCodeHistory.selection(args.model)
@@ -656,7 +668,7 @@ class PortableMigration:
         if data.get('lineage'):
             identity_parts.append(cls.history_digest(data['lineage']))
             identity_parts.append(cls.history_digest(rows))
-        elif source_format in {'codex', 'kimi', 'claude', 'dsh'}:
+        elif source_format in {'codex', 'kimi', 'claude', 'dsh', 'trae-export'}:
             wire = run / 'source' / data['raw_file']
             _, earlier_rows, _, _ = SessionFlow.parse(source_format, wire.read_bytes(), data['native_session_id'],
                                                       legacy=source_format != 'codex',
@@ -676,13 +688,28 @@ class PortableMigration:
         if compaction:
             identity_parts.extend([compaction['mode'], cls.history_digest(rows)])
         identity = json.dumps(identity_parts, ensure_ascii=False)
-        if args.target == 'grok-agents':
+        if args.target == 'trae-ide':
+            from trae_history import TraeHistory
+            home = None
+            raw = TraeHistory.encode(rows, identity + ':' + run.name)
+            handle, checked, _, invalid = TraeHistory.parse(raw)
+            if invalid or [(r['role'], r['text']) for r in checked] != [(r['role'], r['text']) for r in rows]:
+                raise ValueError('TRAE IDE 交接文件的问答顺序或内容不符')
+            path = run / 'chat.json'
+            path.write_bytes(raw)
+            result = {'sessionId': handle, 'path': str(path), 'textAndCompactRows': len(rows),
+                      'delivery': 'manual-chat-file', 'requestIds': TraeHistory.request_ids(raw)}
+            print(f'已生成 {path}，需在启用 VS Code Chat 的工作台手动导入。尚未创建桌面会话。')
+        elif args.target == 'grok-agents':
             from grok_agents_return import import_rows
             session, folder = import_rows(args.target_home, project, rows, identity, title)
             home = args.target_home.resolve()
+            summarized = rows[0]['kind'] == 'compact'
             result = {'sessionId': session, 'path': str(folder / 'session.sqlite'), 'targetHome': str(home),
-                      'textAndCompactRows': len(rows), 'grokAgentsProjection': 'complete-text-turns-only'}
-            print(f'Agents Window 独立库会话 {session}，{len(rows) // 2} 轮公开问答，窗口显示待验证')
+                      'textAndCompactRows': len(rows), 'grokAgentsProjection':
+                      'summary-and-complete-text-turns' if summarized else 'complete-text-turns-only'}
+            prefix = '1 条上下文摘要，' if summarized else ''
+            print(f'Agents Window 独立库会话 {session}，{prefix}{len(rows) // 2} 轮公开问答，窗口显示待验证')
         elif args.target == 'grok-ide':
             from cursor_return import import_rows
             session, path = import_rows(args.target_home, project, rows, identity, title)
@@ -940,7 +967,12 @@ class PortableMigration:
         if (locator['originalSha256'] != source['raw_sha256']
                 or locator.get('originalRowCount', locator['rowCount']) != len(source['records'])):
             raise ValueError('迁移记录与原会话快照不一致')
-        records = cls.target_history(receipt, locator, args.timeout, opencode_cli=args.opencode_cli)
+        if receipt['provider'] == 'trae-ide':
+            records, args.chat_export_bytes = cls.chat_delta_source(args, receipt)
+        else:
+            if getattr(args, 'chat_export', None):
+                raise ValueError('--chat-export 仅用于 TRAE IDE 手动交接后的回迁')
+            records = cls.target_history(receipt, locator, args.timeout, opencode_cli=args.opencode_cli)
         length = locator['rowCount']
         if cls.history_digest(records[:length]) != locator['prefixSha256']:
             raise ValueError('目标会话的起始历史与迁出时不一致，回迁已停止')
@@ -958,6 +990,37 @@ class PortableMigration:
         args.original_opencode_db = locator.get('originalOpenCodeDb')
         return {'format': SessionFlow.HANDOFF, 'records': records[length:],
                 'resume': {'agent': source['provider'], 'session_id': source['native_session_id']}}
+
+    @staticmethod
+    def chat_delta_source(args, receipt):
+        from trae_history import TraeHistory
+        path = getattr(args, 'chat_export', None)
+        if not path or path.suffix.lower() != '.json':
+            raise ValueError('请用 --chat-export 指定从 TRAE IDE 续聊后重新导出的 JSON 文件')
+        initial = args.migration / 'chat.json'
+        if receipt.get('delivery') != 'manual-chat-file' or initial.resolve() == path.resolve():
+            raise ValueError('请保留交接原件，另存并选择续聊后的导出文件')
+        original, _ = SessionFlow.read(initial, 'trae-ide')
+        TraeHistory.parse(original, receipt['sessionId'])
+        sent = TraeHistory.request_ids(original)
+        raw, _ = SessionFlow.read(path, 'trae-ide')
+        received = TraeHistory.request_ids(raw, require_complete=True)
+        if not sent or sent != receipt.get('requestIds') or received[:len(sent)] != sent:
+            raise ValueError('TRAE IDE 导出的请求 ID 与交接文件不一致，回迁已停止')
+        _, rows, _, invalid = TraeHistory.parse(raw)
+        if invalid or len(rows) != 2 * len(received) or any(
+                row['role'] != ('user', 'assistant')[i % 2] for i, row in enumerate(rows)):
+            raise ValueError('TRAE IDE 续聊导出中有缺失或不完整的问答，回迁已停止')
+        return rows, raw
+
+    @staticmethod
+    def return_directory(args):
+        run = Migration.run_dir(args)
+        raw = getattr(args, 'chat_export_bytes', None)
+        if raw is not None:
+            # Archive exactly the bytes checked against the receipt, including opaque parts.
+            SessionFlow.capture_raw(raw, 'trae-ide', run / 'continuation')
+        return run
 
     @classmethod
     def return_history(cls, args):
@@ -982,7 +1045,7 @@ class PortableMigration:
             raise ValueError('请通过 --original-file 指定原会话的本地日志')
         if provider == 'dsh' and source['raw_file'] != 'native.jsonl.zstd':
             raise ValueError('回迁 DSH 需要原生 v4 Zstandard 日志的迁出快照')
-        run = Migration.run_dir(args)
+        run = cls.return_directory(args)
         original = args.original.with_name(source['raw_file']).read_bytes()
         session = delta['resume']['session_id']
         if provider == 'opencode':
@@ -1032,7 +1095,7 @@ class PortableMigration:
         if not project or not Path(project).is_dir():
             raise ValueError('回新会话需要可用的原项目目录或 --project')
         project = Path(project).resolve()
-        run = Migration.run_dir(args)
+        run = cls.return_directory(args)
         rows = delta['records']
         origin = source['native_session_id']
         if provider == 'codex':
@@ -1283,7 +1346,7 @@ class Cli:
         console.add_argument('--workbuddy-home', type=Path, help='启用 WorkBuddy 写入，指定关闭窗口后的独立 .workbuddy 目录')
         console.add_argument('--grok-app-home', type=Path, help='启用 Grok App 写入，指定已关闭的 independent 配置目录')
         console.add_argument('--grok-ide-home', type=Path, help='指定已关闭的 Grok Build IDE 独立配置以迁入或回迁完整问答')
-        console.add_argument('--grok-agents-home', type=Path, help='指定已关闭的 Agents Window 独立配置以迁入或回迁完整问答')
+        console.add_argument('--grok-agents-home', type=Path, help='指定已关闭的 Agents Window 独立配置，可迁入开头摘要并回迁完整问答')
         console.add_argument('--gemini-takeout', type=Path, help='启用 Gemini App 只读迁出，绑定本地 MyActivity.json')
         capabilities.add_argument('--json', action='store_true')
         bridge = BridgeCLI(commands.add_parser('bridge', help='绑定桌面会话、诊断、问答和双端协作'))
@@ -1295,11 +1358,12 @@ class Cli:
         migrate.add_argument('--session', type=lambda value: str(UUID(value)), help='仅导入指定源会话')
         repair = commands.add_parser('repair', help='转换指定 Codex 线程的旧历史并核对分页')
         repair.add_argument('--thread', type=lambda value: str(UUID(value)), required=True)
-        transfer = commands.add_parser('transfer', help='读取来源会话并生成一个目标原生会话')
+        transfer = commands.add_parser('transfer', help='迁入目标会话或显式生成 TRAE 手动交接文件')
         Compaction.arguments(transfer)
         transfer.add_argument('--from', dest='provider', type=Cli.provider_alias,
                               metavar='{' + ','.join(PortableMigration.SOURCES) + '}', required=True)
         transfer.add_argument('--to', dest='target', choices=PortableMigration.TARGETS, required=True)
+        transfer.add_argument('--manual-chat-file', action='store_true', help='只生成供 TRAE IDE 手动导入的 VS Code Chat 文件')
         source = transfer.add_mutually_exclusive_group(required=True)
         source.add_argument('--source-file', type=Path, help='来源 Agent 的本地会话文件或原生导出')
         source.add_argument('--thread', type=lambda value: str(UUID(value)), help='本机 Codex 会话 UUID')
@@ -1324,6 +1388,7 @@ class Cli:
         return_source.add_argument('--migration', type=Path, help='transfer 输出的本次操作记录目录')
         return_source.add_argument('--original', type=Path, help='手动回迁时的 source/session.json')
         merge.add_argument('--original-file', type=Path, help='指定原会话的本地日志')
+        merge.add_argument('--chat-export', type=Path, help='TRAE IDE 手动交接后另存的 VS Code Chat 导出 JSON')
         merge.add_argument('--foreign-start', type=Path, help='手动回迁时目标会话续聊前的 session.json')
         merge.add_argument('--returned', type=Path, help='手动回迁时目标会话续聊后的 session.json')
         merge.add_argument('--opencode-cli', type=Path, help='覆盖迁出时保存的 OpenCode 可执行文件路径')
@@ -1381,6 +1446,8 @@ class Cli:
         if args.action in ('call', 'job'):
             return TaskCLI.execute(args)
         if args.action == 'return':
+            if args.chat_export and not args.migration:
+                merge.error('--chat-export 须与 --migration 一同使用')
             if args.destination != 'new' and (args.branch_home or args.project or args.branch_model or args.allow_projection):
                 merge.error('分支参数须配合 --destination new 使用')
             if args.migration and (args.foreign_start or args.returned):

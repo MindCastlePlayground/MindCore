@@ -139,6 +139,82 @@ def test_empty_after_response_still_reports_spent_go_tokens(tmp_path):
     assert '已报告 19 个 token' in message and '用量未知' not in message
 
 
+@pytest.mark.parametrize('mode', ['before', 'after'])
+def test_grok_agents_keeps_only_recent_complete_qa_pairs(tmp_path, mode):
+    rows = [SessionFlow.row('s', None, 'opening summary', 'compact')]
+    for index in range(3):
+        rows.extend((SessionFlow.row(f'u{index}', 'user', f'question-{index}'),
+                     SessionFlow.row(f'a{index}', 'assistant', f'answer-{index}')))
+    original = json.loads(json.dumps(rows))
+    args = options(tmp_path, '--compact', mode, '--keep-recent', '3')
+    args.provider = args.target = 'grok-agents'
+    with patch.object(TextTurn, 'run', return_value={'text': 'combined summary'}) as model:
+        projected, _ = Compaction.project(args, {'records': rows, 'raw_sha256': 'synthetic'}, tmp_path)
+
+    assert [row['text'] for row in projected[1:]] == ['question-2', 'answer-2']
+    prompt = model.call_args.args[2]
+    assert all(value in prompt for value in ('opening summary', 'question-0', 'answer-0',
+                                              'question-1', 'answer-1'))
+    assert 'question-2' not in prompt and 'answer-2' not in prompt
+    assert rows == original
+
+
+@pytest.mark.parametrize('mode', ['before', 'after'])
+def test_grok_agents_incomplete_or_mismatched_tail_is_summarized(tmp_path, mode):
+    rows = [SessionFlow.row('s', None, 'opening summary', 'compact'),
+            SessionFlow.row('u0', 'user', 'complete question'),
+            SessionFlow.row('a0', 'assistant', 'complete answer'),
+            SessionFlow.row('u1', 'user', 'orphan at end')]
+    original = json.loads(json.dumps(rows))
+    args = options(tmp_path, '--compact', mode, '--keep-recent', '4')
+    args.provider = args.target = 'grok-agents'
+    with patch.object(TextTurn, 'run', return_value={'text': 'combined summary'}) as model:
+        projected, _ = Compaction.project(args, {'records': rows, 'raw_sha256': 'synthetic'}, tmp_path)
+
+    assert len(projected) == 1
+    prompt = '\n'.join(call.args[2] for call in model.call_args_list)
+    assert all(value in prompt for value in ('opening summary', 'complete question',
+                                              'complete answer', 'orphan at end'))
+    assert rows == original
+
+
+@pytest.mark.parametrize('mode', ['before', 'after'])
+def test_grok_agents_mismatch_stops_tail_scan_at_complete_pair(tmp_path, mode):
+    rows = [SessionFlow.row('s', None, 'opening summary', 'compact'),
+            SessionFlow.row('u0', 'user', 'earlier question'),
+            SessionFlow.row('a0', 'assistant', 'earlier answer'),
+            SessionFlow.row('a1', 'assistant', 'mismatched role'),
+            SessionFlow.row('u2', 'user', 'latest question'),
+            SessionFlow.row('a2', 'assistant', 'latest answer')]
+    args = options(tmp_path, '--compact', mode, '--keep-recent', '4')
+    args.provider = args.target = 'grok-agents'
+    with patch.object(TextTurn, 'run', return_value={'text': 'combined summary'}) as model:
+        projected, _ = Compaction.project(args, {'records': rows, 'raw_sha256': 'synthetic'}, tmp_path)
+
+    assert [row['text'] for row in projected[1:]] == ['latest question', 'latest answer']
+    prompt = '\n'.join(call.args[2] for call in model.call_args_list)
+    assert all(value in prompt for value in ('opening summary', 'earlier question',
+                                              'earlier answer', 'mismatched role'))
+    assert 'latest question' not in prompt and 'latest answer' not in prompt
+
+
+@pytest.mark.parametrize('mode', ['before', 'after'])
+def test_grok_agents_budget_rejection_summarizes_whole_pair(tmp_path, mode):
+    rows = [SessionFlow.row('s', None, 'opening summary', 'compact'),
+            SessionFlow.row('u0', 'user', 'question-' + 'x' * 9000),
+            SessionFlow.row('a0', 'assistant', 'answer')]
+    args = options(tmp_path, '--compact', mode, '--keep-recent', '4', '--context-window', '6000',
+                   '--reserve-tokens', '1000')
+    args.provider = args.target = 'grok-agents'
+    with patch.object(TextTurn, 'run', return_value={'text': 'combined summary'}) as model:
+        projected, _ = Compaction.project(args, {'records': rows, 'raw_sha256': 'synthetic'}, tmp_path)
+
+    assert len(projected) == 1
+    prompt = '\n'.join(call.args[2] for call in model.call_args_list)
+    assert 'question-' in prompt and 'answer' in prompt
+    assert [row['role'] for row in projected[1:]] == []
+
+
 def test_failed_request_marks_unknown_usage_and_reports_cache_hits(tmp_path):
     data = {'records': [SessionFlow.row('a', 'user', 'x' * 50000)], 'raw_sha256': 'sha'}
     args = options(tmp_path, '--compact', 'before')

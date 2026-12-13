@@ -19,6 +19,7 @@ from pathlib import Path
 
 import go_provider
 from agent_matrix import TEXT_PAIR_TARGETS
+from compaction import summary_usage
 from agy_session import AgySession
 from claude_session import ClaudeSession
 from dsh_session import DshSession
@@ -28,7 +29,7 @@ from session_flow import SessionFlow
 
 ROOT = Path(__file__).resolve().parent
 TARGETS = ("claude-code", "claude-desktop", "agy-desktop")
-SUPPORTED = TARGETS + TEXT_PAIR_TARGETS
+SUPPORTED = TARGETS + TEXT_PAIR_TARGETS + ("trae-ide",)
 MODEL = "kimi-k3"
 TIMEOUT = 90
 _SAFE_GO_FAILURES = {
@@ -130,12 +131,14 @@ def _check_grok_prompts(target, receipt, expected):
         for ref in refs:
             blob, = db.execute("SELECT value FROM cursorDiskKV WHERE key=?", ("agentKv:blob:" + ref.hex(),)).fetchone()
             record = json.loads(payload(blob))
-            messages.append((record["role"], record["content"]))
-    if messages != [(r["role"], [{"type": "text", "text": r["text"]}]) for r in expected]:
+            is_summary = record.get("providerOptions", {}).get("cursor", {}).get("isSummary") is True
+            messages.append((record["role"], record["content"], is_summary))
+    if messages != [("user", r["text"], True) if r["kind"] == "compact" else
+                    (r["role"], [{"type": "text", "text": r["text"]}], False) for r in expected]:
         raise RuntimeError("Grok Build model messages differ from the synthetic fixture")
 
 
-def _one_target(root, target):
+def _one_target(root, target, compact="none"):
     work = root / target
     project = work / "project"
     dsh_home = work / "dsh-home"
@@ -158,17 +161,27 @@ def _one_target(root, target):
         {"id": "synthetic-assistant", "kind": "message", "role": "assistant",
          "text": "This isolated fixture contains only generated acceptance material."},
     ]
+    options = []
+    if compact != "none":
+        rows[0]["text"] += " Test padding." * 1000
+        options = ["--compact", compact, "--compact-provider", "opencode-go", "--compact-model", MODEL,
+                   "--compact-require", docket_token, "--keep-recent", "0", "--context-window", "8192",
+                   "--reserve-tokens", "4096", "--compact-window", "16384"]
     source_id, _ = DshSession.import_rows(dsh_home, project, rows, "go-material:" + uuid.uuid4().hex,
                                           "Synthetic Go material fixture")
     source_path, _, _ = DshSession.source(dsh_home, source_id)
     original = source_path.read_bytes()
     env = _cli_env(work)
+    if options:
+        env["OPENCODE_GO_API_KEY"] = go_provider.api_key()
     transfer_dir = operations / "transfer"
     transfer_dir.mkdir()
+    destination = ["--manual-chat-file"] if target == "trae-ide" else ["--target-home", target_home]
     _run_cli(work, project, env, "transfer", "--from", "dsh", "--session", source_id,
              "--source-home", dsh_home, "--project", project, "--to", target,
-             "--target-home", target_home, "--title", "Synthetic Go material fixture",
-             "--backup-dir", transfer_dir)
+             *destination, "--title", "Synthetic Go material fixture",
+             "--backup-dir", transfer_dir, *options)
+    env.pop("OPENCODE_GO_API_KEY", None)
     receipts = list(transfer_dir.glob("transfer-*/target.json"))
     if len(receipts) != 1:
         raise RuntimeError("isolated transfer receipt missing or ambiguous")
@@ -178,12 +191,24 @@ def _one_target(root, target):
         raise RuntimeError("isolated transfer return point unavailable")
 
     material = PortableMigration.target_history(receipt, locator, TIMEOUT)
-    if [tuple(row.get(key) for key in ("kind", "role", "text")) for row in material] != [
+    if options:
+        plan = receipt["compaction"]
+        if (len(material) != 1 or material[0]["kind"] != "compact" or docket_token not in material[0]["text"]
+                or plan["agent"] != ("dsh" if compact == "before" else target)
+                or plan["provider"] != "opencode-go" or plan["mode"] != compact
+                or not plan["sourceBudget"] > plan["targetHistoryBudget"] >= plan["projectedBudget"]
+                or (receipts[0].parent / "incoming.json").exists() != (compact == "after")):
+            raise RuntimeError("invalid synthetic summary projection")
+    elif [tuple(row.get(key) for key in ("kind", "role", "text")) for row in material] != [
         tuple(row[key] for key in ("kind", "role", "text")) for row in rows
     ]:
         raise RuntimeError("target projection differs from synthetic source material")
-    if target in TEXT_PAIR_TARGETS:
-        _check_grok_prompts(target, receipt, rows)
+    if target == "trae-ide":
+        if (receipt.get("delivery") != "manual-chat-file" or
+                Path(receipt["path"]).resolve(strict=True) != receipts[0].parent / "chat.json"):
+            raise RuntimeError("invalid isolated handoff file")
+    elif target in TEXT_PAIR_TARGETS:
+        _check_grok_prompts(target, receipt, material)
     try:
         completion = go_provider.complete(
             build_prompt(material, challenge), model=MODEL,
@@ -199,9 +224,21 @@ def _one_target(root, target):
         raise RuntimeError("Go response did not recover both synthetic answer markers")
     answer = {"id": "synthetic-go-answer", "kind": "message", "role": "assistant", "text": answer_text}
     delta = [answer]
-    if target in TEXT_PAIR_TARGETS:
+    return_input = []
+    if target in TEXT_PAIR_TARGETS or target == "trae-ide":
         delta.insert(0, SessionFlow.row("synthetic-go-question", "user",
                                        f"What is the docket token? One-time challenge: {challenge}"))
+    if target == "trae-ide":
+        # Simulate a separate re-export. Never modify the original handoff.
+        export = project / "continued.chat.json"
+        payload = json.loads(Path(receipt["path"]).read_bytes())
+        payload["requests"].append({"requestId": str(uuid.uuid4()), "message": delta[0]["text"],
+                                    "response": [{"value": answer_text, "isTrusted": False}]})
+        export.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return_input = ["--chat-export", export]
+        after_material, _ = PortableMigration.chat_delta_source(
+            argparse.Namespace(chat_export=export, migration=receipts[0].parent), receipt)
+    elif target in TEXT_PAIR_TARGETS:
         path = Path(receipt["path"]).resolve(strict=True)
         if not path.is_relative_to(target_home.resolve()):
             raise ValueError("Grok Build fixture escaped its isolated target home")
@@ -212,17 +249,18 @@ def _one_target(root, target):
             from cursor_return import _append
             with closing(sqlite3.connect(path)) as db, db:
                 _append(db, receipt["sessionId"], delta)
-        _check_grok_prompts(target, receipt, rows + delta)
+        _check_grok_prompts(target, receipt, material + delta)
     else:
         target_raw, _ = SessionFlow.read(Path(receipt["path"]), target)
         _append_native_answer(target, receipt, target_raw, answer, work)
-    after_material = PortableMigration.target_history(receipt, locator, TIMEOUT)
+    if not return_input:
+        after_material = PortableMigration.target_history(receipt, locator, TIMEOUT)
     shape = lambda items: [tuple(row.get(key) for key in ("kind", "role", "text")) for row in items]
     if shape(after_material[:len(material)]) != shape(material) or shape(after_material[len(material):]) != shape(delta):
-        raise RuntimeError("native adapter answer was not present in target history")
+        raise RuntimeError("Go answer was not present in projected target history")
 
     for _ in range(2):
-        _run_cli(work, project, env, "return", "--migration", receipts[0].parent,
+        _run_cli(work, project, env, "return", "--migration", receipts[0].parent, *return_input,
                  "--backup-dir", operations, "--timeout", TIMEOUT)
     returned = source_path.read_bytes()
     parsed_id, returned_rows, _, invalid = SessionFlow.parse("dsh", returned, source_id)
@@ -236,24 +274,31 @@ def _one_target(root, target):
     if not native_backups:
         raise RuntimeError("exact original DSH bytes were not retained by return")
     target_after_return = Path(receipt["path"]).read_bytes()
-    _run_cli(work, project, env, "return", "--migration", receipts[0].parent,
+    _run_cli(work, project, env, "return", "--migration", receipts[0].parent, *return_input,
              "--backup-dir", operations, "--timeout", TIMEOUT)
     if source_path.read_bytes() != returned or Path(receipt["path"]).read_bytes() != target_after_return:
         raise RuntimeError("repeated return changed an already completed history")
     return {"target": target, "model": completion.get("model", MODEL),
-            "material_rows": len(material), "native_answer_rows": 1, "delta_rows": len(delta),
+            **({"compact": compact, "summary": summary_usage(plan["calls"]),
+                "history_budget": plan["targetHistoryBudget"], "source_cost": plan["sourceBudget"],
+                "projected_cost": plan["projectedBudget"]} if options else {}),
+            "material_rows": len(material), "delta_rows": len(delta),
+            **({"delivery": "manual-chat-file", "simulated_reexport": True, "native_answer_rows": 0}
+               if return_input else {"native_answer_rows": 1}),
             "tokens": completion.get("usage", {}).get("total_tokens"),
             "exact_source_backup": True, "idempotent_return": True}
 
 
-def run_material_checks(targets=TARGETS):
+def run_material_checks(targets=TARGETS, compact="none"):
     if not targets or any(target not in SUPPORTED for target in targets):
         raise ValueError("unsupported material target")
+    if compact != "none" and (tuple(targets) != ("grok-agents",) or compact not in ("before", "after")):
+        raise ValueError("compact material check requires a single grok-agents target")
     base = ROOT / ".mindcore" / "live" / "go-material"
     base.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="run-", dir=base) as temporary:
         root = Path(temporary)
-        return [_one_target(root, target) for target in targets]
+        return [_one_target(root, target, compact) for target in targets]
 
 
 class SafeGoFailure(RuntimeError):
@@ -263,13 +308,15 @@ class SafeGoFailure(RuntimeError):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true", help="perform explicit live Go material checks")
+    parser.add_argument("--compact", choices=("none", "before", "after"), default="none",
+                        help="add a billed Go summary of an oversized history for --target grok-agents")
     parser.add_argument("--target", choices=SUPPORTED, action="append",
                         help="run one isolated target; repeat to select several (default: Claude CLI/Desktop and Antigravity Desktop)")
     args = parser.parse_args(argv)
     if not args.run:
         parser.error("live Go calls require explicit --run")
     try:
-        results = run_material_checks(args.target or TARGETS)
+        results = run_material_checks(args.target or TARGETS, args.compact)
     except SafeGoFailure as error:
         print(f"Go material acceptance failed ({error})", file=sys.stderr)
         return 1

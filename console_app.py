@@ -143,10 +143,12 @@ class Console:
                             and isinstance(state.get('issues'), dict) and not state['issues'])
                     except (KeyError, OSError, TypeError, ValueError):
                         can_return = False
+                manual = data.get('provider') == 'trae-ide' and data.get('delivery') == 'manual-chat-file'
                 stats = summary_stats(data.get('compaction'))
                 result.append({'name': p.parent.name, 'when': p.stat().st_mtime,
                                'source': data.get('sourceProvider'), 'target': data['provider'],
                                'id': data.get('threadId') or data.get('sessionId'), 'canReturn': can_return,
+                               'chatFile': str(p.parent / 'chat.json') if manual else None,
                                'mode': data['compaction']['mode'] if stats else 'none', 'summary': stats})
             except (OSError, KeyError, ValueError, TypeError):
                 continue
@@ -191,6 +193,15 @@ class Console:
             db.execute('INSERT OR REPLACE INTO pools VALUES(?,?)', (name, json.dumps(row)))
         return {'message': '额度已更新'}
 
+    def chat_path(self, name):
+        path = Path(name)
+        if path.anchor or '..' in path.parts or path.suffix.lower() != '.json':
+            raise ValueError('请填写项目内 VS Code Chat 导出 JSON 的相对路径')
+        full = self.project / path
+        if full.resolve() != full or not full.is_file():
+            raise ValueError('项目中未找到指定的聊天导出文件')
+        return full
+
     def command(self, op, data):
         common = ['--backup-dir', str(self.backups)]
         if op == 'transfer':
@@ -205,21 +216,20 @@ class Console:
                     raise ValueError('请填写 Gemini 聊天链接末段的 ID')
                 args.extend(['--source-file', str(self.gemini_takeout), '--takeout-chat=' + data['session']])
             elif route.get('source_file_condition'):
-                name = Path(data['session'])
-                if name.anchor or '..' in name.parts or not name.name.lower().endswith('.chat.json'):
-                    raise ValueError('请填写当前项目下的 *.chat.json 相对路径')
-                path = self.project / name
-                if path.resolve() != path or not path.is_file():
-                    raise ValueError('项目中未找到指定的聊天导出文件')
-                args.extend(['--source-file', str(path)])
+                args.extend(['--source-file', str(self.chat_path(data['session']))])
             else:
                 args.append('--session=' + data['session'])
             if self.offline.get(source):
                 args.extend(['--source-home', str(self.offline[source])])
             if self.offline.get(target):
                 args.extend(['--target-home', str(self.offline[target])])
-            if target == 'grok-agents' and data['compact'] != 'none':
-                raise ValueError('Grok Build Agents Window 仅接收完整公开问答，不支持压缩')
+            if route['relation'] == 'manual-file':
+                if data['compact'] != 'none' or data.get('delivery') != 'manual-chat-file':
+                    raise ValueError('TRAE IDE 需要选择手动生成文件，且只接收完整问答')
+                args.append('--manual-chat-file')
+            if (target == 'grok-agents' and data['compact'] == 'after'
+                    and data.get('compact-provider') != 'opencode-go'):
+                raise ValueError('Agents Window 暂无原生摘要接口，接收后压缩请选择 OpenCode Go')
             if target == 'grok-agents' and data.get('model'):
                 raise ValueError('Grok Build Agents Window 不支持选择模型')
             if target == 'zcode':
@@ -241,6 +251,8 @@ class Console:
                 raise ValueError('当前项目未找到可回迁的记录')
             source, target = item['target'], item['source']
             args = ['return', '--migration', str(self.backups / item['name']), '--destination=' + data['destination']]
+            if item.get('chatFile'):
+                args.extend(['--chat-export', str(self.chat_path(data.get('chat-export', '')))])
             options = ('branch-model',)
             if data.get('projection') is True:
                 args.append('--allow-projection')
@@ -268,6 +280,12 @@ class Console:
                 receipt = Path(match[1].strip()).name if match else ''
                 if result.returncode:
                     err = result.stderr.decode('utf-8', 'replace')
+                    if source == 'trae-ide' and op == 'return' and ('TRAE' in err or '起始历史' in err):
+                        outcome = '请核对续聊导出的文件。需保留原请求 ID、原文和完整问答。'
+                        raise ValueError(outcome)
+                    if target == 'trae-ide' and op == 'transfer' and 'TRAE export' in err:
+                        outcome = 'TRAE IDE 交接文件只接收成对的完整问答，请核对半轮对话或压缩记录。'
+                        raise ValueError(outcome)
                     missing = re.search(r'(迁出正文|压缩后的迁入内容)缺少 --compact-require 第 (\d+) 项', err)
                     if missing:
                         outcome = f'{missing[1]}缺少第 {missing[2]} 项关键文字，未写入目标会话'
@@ -276,7 +294,7 @@ class Console:
                         raise ValueError(outcome)
                     if '历史超过目标预算，未写入目标' in err:
                         outcome = ('历史超过目标预算，未写入接收方。请核对窗口大小或选择可接收摘要的应用。'
-                                   if target in ('grok-ide', 'grok-agents') else '历史超过目标预算，未写入目标。请选择压缩或核对接收方窗口。')
+                                   if target == 'grok-ide' else '历史超过目标预算，未写入目标。请选择压缩或核对接收方窗口。')
                         raise ValueError(outcome)
                     if {'grok-ide', 'grok-agents'} & {source, target}:
                         for reason in ('Grok Build IDE 配置仍在使用或有未合并的日志，请关闭后重试',
@@ -284,7 +302,7 @@ class Console:
                                        'Grok Build IDE 只接收完整交替的公开问答，不能写入半轮对话或压缩记录',
                                        '原 IDE 会话或关联记录已改变，停止追加',
                                        'Agents Window 正在运行或有未合并的日志，请先退出',
-                                       'Agents Window 只接收完整的公开问答，不能写入半轮对话或压缩记录',
+                                       'Agents Window 仅允许开头一条摘要，其余内容须为完整公开问答',
                                        'Agents Window 原会话或私有记录已变化，停止追加'):
                             if reason in err:
                                 outcome = reason
@@ -298,6 +316,9 @@ class Console:
                 can_return = op == 'transfer' and any(r['name'] == receipt and r['canReturn'] for r in self.transfers())
                 if op == 'transfer' and not can_return:
                     outcome = '已迁出，自动回迁不可用'
+                if op == 'transfer' and target == 'trae-ide' and receipt:
+                    outcome = '已生成 chat.json。请在启用 VS Code Chat 的工作台手动导入。'
+                    outcome += '回迁时请提供续聊后另存的导出文件' if can_return else '本次无法写回来源'
                 if op == 'transfer' and target == 'void' and receipt:
                     note = json.loads((self.backups / receipt / 'target.json').read_bytes())
                     if note.get('voidUntitled'):
@@ -353,7 +374,7 @@ class Console:
                     elif issues:
                         outcome += '。Agents Window 缺少可写的独立配置或完整原生状态，仅迁出可读内容'
                     elif can_return:
-                        outcome += '。Grok Build Agents Window 原生状态已核对，可回迁至指定独立配置。新会话仅保留完整公开问答'
+                        outcome += '。Agents Window 原生状态已核对。新会话可保留开头摘要和完整公开问答'
                     else:
                         outcome += '。本次未建立自动回迁点，或回执与指定配置不符'
                 if op == 'transfer' and target == 'grok-agents' and receipt:
@@ -365,6 +386,10 @@ class Console:
                     except (OSError, TypeError, ValueError):
                         path_matches = False
                     if (migration.get('provider') == 'grok-agents'
+                            and migration.get('grokAgentsProjection') == 'summary-and-complete-text-turns'
+                            and path_matches and type(row_count) is int and row_count > 0 and row_count % 2 == 1):
+                        outcome += f'。Agents Window 独立配置已写入 1 条上下文摘要和 {row_count // 2} 轮完整问答。窗口显示待验证'
+                    elif (migration.get('provider') == 'grok-agents'
                             and migration.get('grokAgentsProjection') == 'complete-text-turns-only'
                             and path_matches and type(row_count) is int and row_count > 0 and row_count % 2 == 0
                             and not migration.get('compaction')):

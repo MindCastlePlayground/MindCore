@@ -31,6 +31,14 @@ class GrokAgentsHistory:
     }
     _PRIVATE_TYPES = {"thinking", "redacted_thinking", "reasoning", "think"}
 
+    @staticmethod
+    def summary_message(text):
+        # Native compaction summaries normally duplicate the archive. An
+        # imported summary has no archived original in the destination.
+        identity = "mindcore-summary-" + hashlib.sha256(text.encode()).hexdigest()
+        return {"id": identity, "role": "user", "content": text,
+                "providerOptions": {"cursor": {"isSummary": True}}}
+
     @classmethod
     def source(cls, home: Path, session: str) -> tuple[bytes, Path | None, str | None]:
         session_id = cls._safe_session_id(session)
@@ -304,6 +312,17 @@ class GrokAgentsHistory:
                     continue
                 provider_options = message.get("providerOptions")
                 cursor_options = provider_options.get("cursor") if isinstance(provider_options, dict) else None
+                identity = message.get("id")
+                if isinstance(identity, str) and identity.startswith("mindcore-summary-"):
+                    text = message.get("content")
+                    if (records or not isinstance(text, str) or not text.strip()
+                            or message != cls.summary_message(text)
+                            or hashlib.sha256(payload).hexdigest() != blob_id):
+                        invalid.append(index)
+                        continue
+                    seen_record_ids.add(identity)
+                    records.append({"id": identity, "kind": "compact", "role": None, "text": text})
+                    continue
                 if isinstance(cursor_options, dict) and cursor_options.get("isSummary") is True:
                     # Native transcript traversal reads archived messages first,
                     # then skips summary carriers in the current prompt list.

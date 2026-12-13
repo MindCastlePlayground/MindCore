@@ -16,6 +16,22 @@ def pair(question, answer):
     ]
 
 
+def summary(text="summary marker"):
+    from session_flow import SessionFlow
+
+    return SessionFlow.row("summary-test", None, text, "compact")
+
+
+def root_and_summary(folder, session):
+    with closing(sqlite3.connect(folder / writer.DATABASE)) as db:
+        meta = writer._meta(folder)
+        root = writer._state(db, meta)[1]
+        blob_id = root["summarySlot"][0]
+        value = db.execute("SELECT value FROM cursorDiskKV WHERE key=?",
+                           ("agentKv:blob:" + blob_id,)).fetchone()[0]
+    return root, json.loads(value)
+
+
 @pytest.fixture
 def setup(tmp_path):
     home = tmp_path / "isolated-agent-home"
@@ -32,6 +48,70 @@ def test_duplicate_import_is_idempotent_and_rejects_different_content(setup):
     assert writer.import_rows(home, project, rows, "identity-one", "changed title") == (session, folder)
     with pytest.raises(ValueError):
         writer.import_rows(home, project, pair("different", "answer"), "identity-one", "Synthetic")
+
+
+@pytest.mark.parametrize("rows", [[summary()], [summary()] + pair("question one", "answer one")])
+def test_import_accepts_one_leading_summary_and_keeps_it_in_summary_slot(tmp_path, rows):
+    home = tmp_path / "isolated-agent-home"
+    project = tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    session, folder = writer.import_rows(home, project, rows, "summary-identity", "Synthetic")
+
+    root, saved_summary = root_and_summary(folder, session)
+    assert len(root["summarySlot"]) == 1
+    assert root["promptPrefix"] == []
+    assert root["body"] == [0, len(rows) - 1]
+    assert saved_summary["role"] == "user"
+    assert saved_summary["content"] == "summary marker"
+    assert saved_summary["providerOptions"]["cursor"]["isSummary"] is True
+    assert writer.import_rows(home, project, rows, "summary-identity", "Changed title") == (session, folder)
+
+    if len(rows) > 1:
+        parsed = History.parse(History.source(home, session)[0], session)[1]
+        assert [(row["role"], row["text"], row["kind"]) for row in parsed] == [
+            (None, "summary marker", "compact"),
+            ("user", "question one", "message"), ("assistant", "answer one", "message")]
+
+
+def test_summary_import_then_append_preserves_history_order_and_kind(tmp_path):
+    home = tmp_path / "isolated-agent-home"
+    project = tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    session, folder = writer.import_rows(home, project, [summary()] + pair("question one", "answer one"),
+                                         "summary-append", "Synthetic")
+
+    writer.append_rows(home, session, pair("question two", "answer two"))
+    root, saved_summary = root_and_summary(folder, session)
+    assert len(root["summarySlot"]) == 1
+    assert saved_summary["content"] == "summary marker"
+    parsed = History.parse(History.source(home, session)[0], session)[1]
+    assert [(row["role"], row["text"], row["kind"]) for row in parsed] == [
+        (None, "summary marker", "compact"),
+        ("user", "question one", "message"), ("assistant", "answer one", "message"),
+        ("user", "question two", "message"), ("assistant", "answer two", "message")]
+
+
+@pytest.mark.parametrize("rows", [
+    [summary("")],
+    [summary(), summary("second summary")],
+    pair("question one", "answer one") + [summary()],
+    [summary(), {"role": "user", "text": "half turn"}],
+])
+def test_import_rejects_invalid_summary_placement_or_incomplete_turn(tmp_path, rows):
+    home = tmp_path / "isolated-agent-home"
+    project = tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    with pytest.raises(ValueError):
+        writer.import_rows(home, project, rows, "invalid-summary", "Synthetic")
+
+
+def test_append_rows_remains_pair_only(setup):
+    home, _, session, _, _ = setup
+    with pytest.raises(ValueError):
+        writer.append_rows(home, session, [summary()])
 
 
 def test_incremental_append_and_retry_from_original_snapshot(setup, tmp_path):
@@ -145,12 +225,20 @@ def test_incomplete_host_remains_export_only(setup, corrupt):
 
 
 @pytest.mark.parametrize("mode", ["before", "after"])
-def test_host_target_refuses_summary_before_charging(mode):
+def test_host_target_checks_profile_before_charging(mode, setup, monkeypatch):
     from argparse import Namespace
     from mindcore import PortableMigration
+    from compaction import Compaction
 
-    with pytest.raises(ValueError, match="未调用摘要模型"):
-        PortableMigration.send(Namespace(target="grok-agents", compact=mode, model=None))
+    home = setup[0]
+    monkeypatch.setattr(Compaction, "project", lambda *_: pytest.fail("unexpected charge"))
+    args = Namespace(target="grok-agents", compact=mode, model=None, target_home=None)
+    with pytest.raises(ValueError, match="独立配置"):
+        PortableMigration.send(args)
+    args.target_home = home
+    (home / writer.STORE / "daemon.lock").touch()
+    with pytest.raises(ValueError, match="正在运行"):
+        PortableMigration.send(args)
 
 
 def test_restore_keeps_private_bytes_and_refuses_overwrite(setup, tmp_path):

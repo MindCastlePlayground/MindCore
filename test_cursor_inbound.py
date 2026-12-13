@@ -1,4 +1,4 @@
-"""Opt-in offline inbound matrix for a closed Grok Build IDE or Agents Window profile.
+"""Offline inbound matrix for Grok Build profiles or manual TRAE Chat files.
 
 Run with: python -B test_cursor_inbound.py --run [--endpoint grok-agents]
 No model turns are requested; all source and target profiles are synthetic.
@@ -177,7 +177,7 @@ def _prepare_origins(root, project, opencode_cli):
     return origins
 
 
-def _check_branch(case, alias, origin, cli, migration, additional):
+def _check_branch(case, alias, origin, cli, migration, additional, return_options=()):
     home, project = origin["home"], origin["project"]
     options = ["--branch-model", OPEN_CODE_MODEL, "--opencode-cli", cli] if _return_alias(alias) == "opencode" else []
     branch = None
@@ -185,7 +185,7 @@ def _check_branch(case, alias, origin, cli, migration, additional):
         dest = case / label
         command = [sys.executable, "-B", ROOT / "mindcore.py", "return", "--destination", "new",
                    "--migration", migration, "--allow-projection", "--branch-home", home,
-                   "--backup-dir", dest, *options]
+                   "--backup-dir", dest, *options, *return_options]
         _command(command, project, case / "codex-home", case / f"{label}.json")
         receipt, = dest.glob("*/target.json")
         result = json.loads(receipt.read_bytes())
@@ -211,7 +211,10 @@ def _transfer_case(root, alias, origin, opencode_cli, return_enabled, endpoint="
     case.mkdir(parents=True)
     target_root = case / "target-profile"
     target_endpoint = endpoint
-    if target_endpoint == "grok-ide":
+    manual = endpoint == "trae-ide"
+    if manual:
+        existing_id = target_home = None
+    elif target_endpoint == "grok-ide":
         target_home, _, existing_id, _ = native_fixture(target_root)
         workspace = target_home / "User" / "workspaceStorage" / "workspace-fixture" / "workspace.json"
         workspace.write_text(json.dumps({"folder": origin["project"].as_uri()}), encoding="utf-8")
@@ -225,6 +228,12 @@ def _transfer_case(root, alias, origin, opencode_cli, return_enabled, endpoint="
         target_db = None
 
     def inspect_target(session):
+        if manual:
+            raw = (migration / "chat.json").read_bytes()
+            _, rows, opaque, invalid = TraeHistory.parse(raw, session)
+            if invalid or opaque:
+                raise RuntimeError("TRAE manual file contains unrecognized data")
+            return raw, None, origin["project"], rows, opaque
         if target_endpoint == "grok-ide":
             return _ide_inspect(target_home, session)
         raw, found_project, title = GrokAgentsHistory.source(target_home, session)
@@ -233,7 +242,7 @@ def _transfer_case(root, alias, origin, opencode_cli, return_enabled, endpoint="
             raise RuntimeError("Grok Agents target contains invalid history")
         return raw, title, found_project, rows, opaque
 
-    existing_before = inspect_target(existing_id)
+    existing_before = None if manual else inspect_target(existing_id)
     operation_root = case / "operations"
     operation_root.mkdir()
     codex_home = case / "codex-home"
@@ -243,7 +252,7 @@ def _transfer_case(root, alias, origin, opencode_cli, return_enabled, endpoint="
         backup = operation_root / label
         command = [sys.executable, "-B", str(ROOT / "mindcore.py"), "transfer", "--from", alias,
                    *origin["address"], "--to", target_endpoint,
-                   "--target-home", str(target_home),
+                   *(["--manual-chat-file"] if manual else ["--target-home", str(target_home)]),
                    "--project", str(origin["project"]), "--backup-dir", str(backup),
                    "--codex-home", str(codex_home), "--timeout", "60"]
         _command(command, origin["project"], codex_home, case / f"{label}.json")
@@ -254,8 +263,8 @@ def _transfer_case(root, alias, origin, opencode_cli, return_enabled, endpoint="
     before_source = origin["raw"]
     migration, receipt_path, receipt = transfer("first")
     target_id = receipt.get("sessionId")
-    if not target_id:
-        raise RuntimeError("Grok IDE receipt lacks sessionId")
+    if not target_id or (manual and receipt.get("delivery") != "manual-chat-file"):
+        raise RuntimeError("missing target handle or manual delivery status")
     if alias in RETURNABLE and not receipt.get("returnPoint"):
         raise RuntimeError("supported source unexpectedly lacks a returnPoint")
     if alias not in RETURNABLE and receipt.get("returnPoint"):
@@ -274,9 +283,14 @@ def _transfer_case(root, alias, origin, opencode_cli, return_enabled, endpoint="
             or imported_before[4] != (len(origin["rows"]) // 2 if endpoint == "grok-agents" else 0)):
         raise RuntimeError("imported IDE session differs, has private state, or wrong project")
     _, second_receipt_path, second_receipt = transfer("repeat")
-    if second_receipt.get("sessionId") != target_id:
+    if manual:
+        repeated = (second_receipt_path.parent / "chat.json").read_bytes()
+        if (canonical(TraeHistory.parse(repeated, second_receipt["sessionId"])[1]) != canonical(origin["rows"])
+                or set(TraeHistory.request_ids(repeated)) & set(TraeHistory.request_ids(imported_before[0]))):
+            raise RuntimeError("repeated TRAE handoffs must preserve text with distinct request IDs")
+    elif second_receipt.get("sessionId") != target_id:
         raise RuntimeError("repeated transfer changed the target composer ID")
-    if inspect_target(existing_id) != existing_before:
+    if not manual and inspect_target(existing_id) != existing_before:
         raise RuntimeError("pre-existing target session changed during import")
     if inspect_target(target_id) != imported_before:
         raise RuntimeError("repeated transfer changed imported target state")
@@ -286,7 +300,15 @@ def _transfer_case(root, alias, origin, opencode_cli, return_enabled, endpoint="
     if alias in RETURNABLE and return_enabled:
         additional = [SessionFlow.row("inbound-return-u", "user", "Synthetic return question."),
                       SessionFlow.row("inbound-return-a", "assistant", "Synthetic return answer.")]
-        if target_endpoint == "grok-ide":
+        return_options = []
+        if manual:
+            continued_file = case / "continued.json"
+            payload = json.loads(imported_before[0])
+            payload["requests"].append({"requestId": "new-turn", "message": additional[0]["text"],
+                                        "response": [{"value": additional[1]["text"]}]})
+            continued_file.write_text(json.dumps(payload), encoding="utf-8")
+            return_options = ["--chat-export", continued_file]
+        elif target_endpoint == "grok-ide":
             with closing(sqlite3.connect(target_db)) as db, db:
                 _append(db, target_id, additional)
         else:
@@ -296,7 +318,7 @@ def _transfer_case(root, alias, origin, opencode_cli, return_enabled, endpoint="
         if rows_before_return != canonical(origin["rows"]):
             raise RuntimeError("source native history differs before return")
         continued = inspect_target(target_id)
-        _check_branch(case, alias, origin, opencode_cli, migration, additional)
+        _check_branch(case, alias, origin, opencode_cli, migration, additional, return_options)
         if (_read_return_history(alias, origin, opencode_cli)[0] != source_before_return
                 or inspect_target(target_id) != continued):
             raise RuntimeError("branch changed original or intermediate session")
@@ -307,7 +329,7 @@ def _transfer_case(root, alias, origin, opencode_cli, return_enabled, endpoint="
             return_root.mkdir()
             command = [sys.executable, "-B", str(ROOT / "mindcore.py"), "return",
                        "--migration", str(migration), "--backup-dir", str(return_root),
-                       "--timeout", "60"]
+                       "--timeout", "60", *return_options]
             _command(command, origin["project"], codex_home, case / f"{label}.json")
             target_receipt, = return_root.glob("return-*/target.json")
             returned = json.loads(target_receipt.read_text(encoding="utf-8"))
@@ -345,7 +367,7 @@ def _transfer_case(root, alias, origin, opencode_cli, return_enabled, endpoint="
                             and rows_after_retry != canonical(origin["rows"] + additional))
                         or opaque_after_retry != opaque_after_return):
                     raise RuntimeError("repeated return changed native source history")
-        if inspect_target(existing_id) != existing_before:
+        if not manual and inspect_target(existing_id) != existing_before:
             raise RuntimeError("return changed the pre-existing target IDE session")
     return alias, target_id
 
@@ -357,7 +379,7 @@ def main():
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--source", choices=(*COMMON, "grok-ide", "grok-agents", *READONLY),
                         help="run only one seeded synthetic source")
-    parser.add_argument("--endpoint", choices=("grok-agents", "grok-ide"), default="grok-ide",
+    parser.add_argument("--endpoint", choices=("grok-agents", "grok-ide", "trae-ide"), default="grok-ide",
                         help="target native endpoint for the synthetic inbound matrix")
     parser.add_argument("--no-return", action="store_true",
                         help="skip the optional return-command checks")
