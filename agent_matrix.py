@@ -101,9 +101,15 @@ RECEIPT_REPLAYS = {
 }
 
 
-def continuation_model(target):
+PROFILE_MODELS = {'codex': 'gpt-6-luna', 'codex-desktop': 'gpt-6-luna',
+                  'claude-code': 'claude-opus-5-5', 'claude-desktop': 'claude-opus-5-5'}
+
+
+def continuation_model(target, *, native_profile=False):
     if target in ('agy', 'agy-desktop'):
         return 'native'
+    if native_profile and target in PROFILE_MODELS:
+        return PROFILE_MODELS[target]
     return 'opencode-go/gpt-6-luna' if target in ('codex', 'codex-desktop') else GO_KIMI
 
 
@@ -116,26 +122,28 @@ def local_receipts():
             return {}
         rows = db.execute("""SELECT src,dst,started,model FROM checks
                              WHERE status='passed' AND turns=2 AND error='' AND started>0""")
-        return {(src, dst): date.fromtimestamp(start).isoformat() for src, dst, start, model in rows
-                if model == continuation_model(dst)}
+        return {(src, dst): (date.fromtimestamp(start).isoformat(), model) for src, dst, start, model in rows
+                if model in (continuation_model(dst), continuation_model(dst, native_profile=True))}
 
 
 def receipt_replay(source, target, checked=None):
     tested = RECEIPT_REPLAYS.get((source, target))
     if not tested and not checked:
         return None
-    phase, summary, continuation = tested or ('none', None, continuation_model(target))
+    phase, summary, continuation = tested or ('none', None, checked[1])
+    native_profile = target in PROFILE_MODELS and continuation == PROFILE_MODELS[target]
     back = ('read-only' if source in READ_ONLY else 'queued' if source in ('opencode', 'opencode-desktop')
             else 'appended')
     return {
-        'date': '2026-12-13' if tested else checked, 'scope': 'isolated-background',
+        'date': '2026-12-13' if tested else checked[0],
+        'scope': 'native-profile-background' if native_profile else 'isolated-background',
         'evidence': 'recorded' if tested else 'local-checkpoint',
         'executor': 'agy' if target == 'agy-desktop' else target,
         'compact': phase, 'summary_model': summary, 'continuation_model': continuation,
         'turns': 2, 'same_session': True, 'inbox_ack': True,
         'exact_prompt_verified': not tested or (source, target) in EXACT_REPLAYS,
-        'inference_via': 'test-loopback' if target in LOOPBACK_REPLAY_TARGETS else
-                         ('native' if continuation == 'native' else 'opencode-go'),
+        'inference_via': 'native' if native_profile or continuation == 'native' else
+                         ('test-loopback' if target in LOOPBACK_REPLAY_TARGETS else 'opencode-go'),
         'return_original': source not in READ_ONLY,
         'return_delivery': back,
         'return_batches': 0 if source in READ_ONLY else 1 if target == 'grok-app' else 2,

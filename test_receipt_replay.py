@@ -26,6 +26,15 @@ CALLER = 'synthetic-receipt'
 QUESTION = 'Return only the exact verification code from our earlier conversation. Do not use tools.'
 
 
+class WorkerFailure(RuntimeError):
+    def __init__(self, message):
+        super().__init__('worker')
+        self.category = next((word for word in ('quota', 'authentication', 'connection', 'timeout',
+                              'model', 'configuration', 'missing', 'malformed', 'prefix', 'no matching',
+                              'no assistant', 'permission', 'history', '超时', '模型', '拒绝', '目录')
+                              if word in message), 'other')
+
+
 def cancel_and_wait(jobs, job, timeout=15):
     # The detached worker reads cancellation from the per-case database.
     # Keep that database alive until it has stopped the client.
@@ -75,12 +84,9 @@ def queued(root, project, migration, agent, model, previous, config=None, extra_
         time.sleep(.5)
     if result['status'] != 'completed':
         message = (result.get('message') or '').lower()
-        category = next((word for word in ('quota', 'authentication', 'connection', 'timeout',
-                         'model', 'configuration', 'missing', 'malformed', 'prefix', 'no matching',
-                         'no assistant', 'permission', 'history', '超时', '模型', '拒绝', '目录')
-                         if word in message), 'other')
-        emit(step='worker', status=result['status'], category=category)
-        raise RuntimeError('worker')
+        error = WorkerFailure(message)
+        emit(step='worker', status=result['status'], category=error.category)
+        raise error
     assert not decoy.exists()
     assert result['model'] == ticket['model'] == model and result['agent'] == agent
     assert Path(ticket['cwd']) == project == Path(result['cwd'])
@@ -248,7 +254,7 @@ def turns(root, project, migration, receipt, point, initial, marker, agent, mode
             server.expected = expected + [('user', QUESTION)]
             server.reply = None
             server.called = server.failed = server.rejected = False
-        elif agent in CLAUDE:
+        elif agent in CLAUDE and server is not None:
             server.allowed_context = expected
             server.go_called = server.strict_context_validated = False
         elif agent == 'grok-app':
@@ -262,7 +268,7 @@ def turns(root, project, migration, receipt, point, initial, marker, agent, mode
                 emit(step='rejected-extra-request', agent=agent, answered=server.reply == marker)
                 assert agent == 'grok'
             assert server.called and not server.failed and server.reply == marker
-        elif agent in CLAUDE:
+        elif agent in CLAUDE and server is not None:
             assert server.strict_context_validated and server.go_call_count == index and not server.error
             emit(step='go', tokens=server.go_usage.get('total_tokens'))
         elif agent == 'grok-app':

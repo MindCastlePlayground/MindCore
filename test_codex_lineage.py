@@ -143,6 +143,29 @@ def test_codex_abort_notice_preserves_native_bytes_user_text_and_old_receipts(tm
         assert PortableMigration.target_history(receipt, locator, 1) == current['records']
 
 
+def test_imported_assistant_opening_preserves_old_projection_and_real_user_messages(tmp_path):
+    sid = str(uuid4())
+    note = SessionFlow.codex_opening('Hello')
+    def transcript(turn='external-import-turn-1', greeting='Hello'):
+        events = [{'type': 'session_meta', 'payload': {'id': sid}},
+                  {'type': 'event_msg', 'payload': {'type': 'task_started', 'turn_id': turn}}]
+        for role, text in [('user', note), ('assistant', greeting), ('user', note), ('assistant', 'Hello')]:
+            events.append({'type': 'response_item', 'payload': {'type': 'message', 'role': role,
+                           'content': [{'type': 'input_text' if role == 'user' else 'output_text', 'text': text}]}})
+        return b''.join(json.dumps(event).encode() + b'\n' for event in events)
+
+    raw = transcript()
+    old = SessionFlow.capture_raw(raw, 'codex', tmp_path / 'old', codex_version=4)
+    current = SessionFlow.capture_raw(raw, 'codex', tmp_path / 'new')
+    assert [row['text'] for row in current['records']] == ['Hello', note, 'Hello']
+    assert old['records'][1:] == current['records']
+    assert SessionFlow.verify(tmp_path / 'old/session.json')['records'] == old['records']
+    assert SessionFlow.verify(tmp_path / 'old/session.json', current=True)['records'] == current['records']
+    assert (tmp_path / 'new/native.jsonl').read_bytes() == raw
+    for alternate in (transcript('regular'), transcript(greeting='Other')):
+        assert len(SessionFlow.parse('codex', alternate)[1]) == 4
+
+
 def test_missing_or_inconsistent_parent_never_migrates_partial_thread(tmp_path):
     a, b = str(uuid4()), str(uuid4())
     parent = make_thread(a, 'root')

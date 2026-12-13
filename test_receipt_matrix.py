@@ -60,7 +60,7 @@ def test_busy_temporary_file_retries_cleanup_without_replaying_the_model(tmp_pat
 
 def test_local_matrix_requires_two_real_turns_and_matching_model(tmp_path):
     path = tmp_path / 'checks.sqlite'
-    names = ['grok-ide', 'grok-app', 'opencode', 'dsh', 'gemini-app', 'agy', 'kimi-code', 'codex']
+    names = ['grok-ide', 'grok-app', 'opencode', 'dsh', 'gemini-app', 'agy', 'kimi-code', 'codex', 'claude-code']
     with patch('agent_matrix.RECEIPT_DB', path), patch('agent_matrix.inventory', return_value=dict.fromkeys(names)):
         assert not matrix('opencode', 'dsh', local=True)[0]['migration_resume_replay']
         assert not path.exists()
@@ -70,6 +70,9 @@ def test_local_matrix_requires_two_real_turns_and_matching_model(tmp_path):
                     ('opencode', 'dsh', 'passed', 2, continuation_model('dsh')),
                     ('grok-ide', 'grok-app', 'passed', 2, continuation_model('grok-app')),
                     ('gemini-app', 'agy', 'passed', 2, 'native'),
+                    ('gemini-app', 'codex', 'passed', 2, 'gpt-6-luna'),
+                    ('gemini-app', 'claude-code', 'passed', 2, 'claude-opus-5-5'),
+                    ('gemini-app', 'dsh', 'passed', 2, 'gpt-6-luna'),
                     ('kimi-code', 'dsh', 'failed', 2, continuation_model('dsh')),
                     ('kimi-code', 'agy', 'passed', 1, 'native'),
                     ('kimi-code', 'codex', 'passed', 2, 'unexpected')]:
@@ -77,7 +80,11 @@ def test_local_matrix_requires_two_real_turns_and_matching_model(tmp_path):
         rows = matrix(local=True)
         tested = {(row['source'], row['target']): row['migration_resume_replay'] for row in rows
                   if (row['migration_resume_replay'] or {}).get('evidence') == 'local-checkpoint'}
-        assert len(tested) == 3
+        assert len(tested) == 5
+        assert tested['gemini-app', 'claude-code']['inference_via'] == 'native'
+        native = tested['gemini-app', 'codex']
+        assert native['scope'] == 'native-profile-background'
+        assert native['inference_via'] == 'native' and native['continuation_model'] == 'gpt-6-luna'
         assert tested['opencode', 'dsh']['return_delivery'] == 'queued'
         assert tested['grok-ide', 'grok-app']['return_branch'] is None
         assert tested['grok-ide', 'grok-app']['return_batches'] == 1
@@ -171,3 +178,34 @@ def test_shared_go_limit_leaves_unstarted_routes_pending_and_native_running(tmp_
             return result if pair == work[0] else ('', .1, 2)
         assert schedule(db, work, executor, run, 1) == 1
         assert checkpoint(db) == {work[0]: 'failed', work[2]: 'passed'}
+        calls = []
+        def passed(pair):
+            calls.append(pair)
+            return '', .1, 2
+        assert schedule(db, work, executor, passed, 1, retry=True) == 1
+        assert not calls
+        assert schedule(db, [work[1]], executor, passed, 1, native_profile=True) == 0
+        assert calls == [work[1]]
+        with patch('receipt_matrix.time.time', return_value=10**10):
+            assert schedule(db, work, executor, passed, 1, retry=True) == 0
+        assert calls == [work[1], work[0], work[3]]
+
+
+def test_pool_errors_drain_live_jobs_without_stranding_claims():
+    work = [('s', 'dsh'), ('s', 'agy'), ('s', 'codex'), ('s', 'aider')]
+    with closing(sqlite3.connect(':memory:')) as db, ThreadPoolExecutor(3) as executor:
+        checkpoint(db)
+        def run(pair):
+            if pair == work[1]:
+                raise ValueError('private detail')
+            return '', .1, 2
+        submit = executor.submit
+        def limited(fn, pair):
+            if pair == work[2]:
+                raise RuntimeError('private detail')
+            return submit(fn, pair)
+        with patch.object(executor, 'submit', side_effect=limited):
+            assert schedule(db, work, executor, run, 3) == 1
+        assert checkpoint(db) == {work[0]: 'passed', work[1]: 'failed', work[2]: 'failed'}
+        assert {r[0] for r in db.execute('SELECT error FROM checks')} == {
+            '', 'worker/ValueError', 'submit/RuntimeError'}

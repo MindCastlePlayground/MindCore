@@ -840,6 +840,13 @@ class PortableMigration:
         if go_provider is None:
             go_provider = (args.model or '').startswith(Runner.GO_PREFIX)
         home = root / '.claude'
+        # The native importer discards assistant messages preceding its first
+        # user turn. Keep the opening visible and distinct from the first question.
+        opening = rows and rows[0]['role'] == 'assistant'
+        if opening:
+            note = SessionFlow.codex_opening(rows[0]['text'])
+            rows = [SessionFlow.row('mindcore-opening', 'user', note), *rows]
+            identity += ':codex-opening-v1'
         session, _ = ClaudeSession.import_rows(home, project, rows, identity, title)
         target.mkdir(parents=True, exist_ok=True)
         options = argparse.Namespace(action='import-codex', project=project, source_dir=None, session=session,
@@ -849,7 +856,11 @@ class PortableMigration:
         if Migration.migrate(options):
             raise ValueError('Codex 导入后的历史核对未通过，详见本次操作目录')
         report = next(run.glob('import-codex-*/migration.json'))
-        return json.loads(report.read_bytes())['sessions'][0]
+        result = json.loads(report.read_bytes())['sessions'][0]
+        if opening:
+            result['openingNote'] = note
+            print('Codex 首轮包含 MindCore 导入说明，随后保留原助手开场白。')
+        return result
 
     @staticmethod
     def history_digest(rows):
@@ -1285,6 +1296,8 @@ class PortableMigration:
                 raise ValueError('Codex 公开历史副本的项目不匹配')
             turns, items, _, _ = codex.history(session, args.page_size)
         expected = cls.codex_messages({'records': rows})
+        if expected and expected[0][0] == 'assistant':
+            expected.insert(0, ('user', SessionFlow.codex_opening(expected[0][1])))
         if Archive.target_records(items)[:len(expected)] != expected:
             raise ValueError('Codex 分页记录与公开问答顺序或内容不一致，已保留原会话')
         projection = SessionFlow.projection(path.read_bytes(), source['provider'])

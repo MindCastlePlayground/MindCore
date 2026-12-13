@@ -2,11 +2,12 @@
 
 import argparse
 from collections import Counter, deque
-from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
+from concurrent.futures import Future, ProcessPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import ExitStack, closing, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import sys
@@ -17,11 +18,11 @@ from unittest.mock import patch
 
 import go_provider
 
-from agent_matrix import READ_ONLY, RECEIPT_DB, continuation_model, matrix
+from agent_matrix import PROFILE_MODELS, READ_ONLY, RECEIPT_DB, continuation_model, matrix
 from mindcore import PortableMigration
 from session_flow import SessionFlow
 from test_compact_matrix import invoke
-from test_receipt_replay import isolated_target, turns
+from test_receipt_replay import WorkerFailure, isolated_target, turns
 
 DEFAULT_DB = RECEIPT_DB
 NATIVE = {'agy', 'agy-desktop'}
@@ -47,10 +48,19 @@ def run_case(root, pool, marker, source, target):
                    'zcode': 'profile/.zcode'}.get(target, 'target')
     app = target == 'grok-app'
     agent = 'agy' if target == 'agy-desktop' else target
-    model = None if target in NATIVE or app else continuation_model(target)
+    native_profile = target in PROFILE_MODELS and bool(pool.get('native_home'))
+    model = None if target in NATIVE or app else continuation_model(target, native_profile=native_profile)
     writable = source not in READ_ONLY
     with ExitStack() as stack:
-        if not app:
+        if native_profile:
+            home = pool['native_home']
+            server = config = env = None
+            if target not in CODEX:
+                config = root / 'claude.json'
+                config.write_text(json.dumps({'agents': {target: {
+                    'args': ['--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}'],
+                    'env': {'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}}}}))
+        elif not app:
             server, model, config, env = stack.enter_context(isolated_target(root, home, target, marker, model))
         options = ['--model', model] if target in CODEX | {'opencode', 'opencode-desktop', 'zcode'} else []
         invoke('transfer', '--from', source, *origin.address, '--to', target, '--target-home', home,
@@ -93,6 +103,19 @@ def run_pair(pair):
     return worker(*_fixtures, pair)
 
 
+def native_profile_pair(pair):
+    from receipt_sources import seed_pool
+    base, home, _ = _fixtures
+    source, target = pair
+    # Both aliases share a library. Give each its own project and challenge
+    # so the native importer cannot reuse the other alias's thread.
+    root = base / target / source
+    marker = 'MC' + secrets.token_hex(6).upper()
+    pool = seed_pool(root, marker, sources={source})
+    pool['native_home'] = home
+    return worker(root, pool, marker, pair)
+
+
 def worker(root, pool, marker, pair):
     start = time.monotonic()
     error = ''
@@ -118,7 +141,9 @@ def worker(root, pool, marker, pair):
         except Exception as exc:
             frame = traceback.extract_tb(exc.__traceback__)[-1]
             error = f'{type(exc).__name__}@{Path(frame.filename).name}:{frame.lineno}'
-            if isinstance(exc, RuntimeError) and str(exc) in ('worker', 'enqueue'):
+            if isinstance(exc, WorkerFailure):
+                error += '/' + exc.category
+            elif isinstance(exc, RuntimeError) and str(exc) in ('worker', 'enqueue'):
                 error += '/' + str(exc)
         finally:
             # Windows can briefly retain a handle after a detached worker exits.
@@ -144,10 +169,28 @@ def worker(root, pool, marker, pair):
 
 
 def checkpoint(db):
+    db.execute('CREATE TABLE IF NOT EXISTS cooldown (provider TEXT PRIMARY KEY, until REAL NOT NULL)')
     db.execute("""CREATE TABLE IF NOT EXISTS checks (
         src TEXT, dst TEXT, status TEXT, model TEXT, started REAL, seconds REAL,
         turns INTEGER, error TEXT, PRIMARY KEY (src,dst))""")
     return {(a, b): status for a, b, status in db.execute('SELECT src,dst,status FROM checks')}
+
+
+def hold_go(db, until):
+    with db:
+        db.execute("""INSERT INTO cooldown VALUES ('opencode-go', ?)
+                      ON CONFLICT(provider) DO UPDATE SET until=max(until,excluded.until)""", (until,))
+
+
+def runnable(db, pairs, native_profile=False):
+    limit = db.execute("SELECT until FROM cooldown WHERE provider='opencode-go'").fetchone()
+    if not limit or limit[0] <= time.time():
+        return pairs
+    ready = [(src, dst) for src, dst in pairs if dst in NATIVE or (native_profile and dst in PROFILE_MODELS)]
+    if len(ready) < len(pairs):
+        resume = time.strftime('%Y-%m-%d %H:%M:%S %Z', time.localtime(limit[0]))
+        print(f'OpenCode Go: held={len(pairs)-len(ready)} retry_at={resume}', flush=True)
+    return ready
 
 
 def progress(db, selected):
@@ -173,24 +216,25 @@ def progress(db, selected):
     return statuses
 
 
-def schedule(db, pending, executor, submit, workers, *, retry=False):
+def schedule(db, pending, executor, submit, workers, *, retry=False, native_profile=False):
     # Hold only live work in the executor. A slow client cannot stall the next free slot.
-    todo, active = deque(pending), {}
+    todo, active = deque(runnable(db, pending, native_profile)), {}
     streak, blocked = Counter(), set()
     go_limited = False
     done = failures = 0
     busy_seconds = 0
     total = len(todo)
     started = time.monotonic()
-    while todo or active:
+    accepting = True
+    while (todo and accepting) or active:
         busy = Counter('agy' if dst in NATIVE else dst for _, dst in active.values())
         for _ in range(len(todo)):
-            if len(active) >= workers:
+            if not accepting or len(active) >= workers:
                 break
             pair = todo.popleft()
             src, dst = pair
             lane = 'agy' if dst in NATIVE else dst
-            if lane in blocked or (go_limited and dst not in NATIVE):
+            if lane in blocked or (go_limited and dst not in NATIVE and not (native_profile and dst in PROFILE_MODELS)):
                 continue
             # ZCode isolates the runtime and SQLite store in each case's own
             # profile. Do not apply that concurrency to a shared desktop host.
@@ -201,10 +245,18 @@ def schedule(db, pending, executor, submit, workers, *, retry=False):
                 claim = db.execute("""INSERT INTO checks VALUES (?,?,'running',?,?,0,0,'')
                     ON CONFLICT(src,dst) DO UPDATE SET status='running',started=excluded.started,
                     model=excluded.model,seconds=0,turns=0,error=''
-                    WHERE checks.status='failed' AND ?""", (src, dst, continuation_model(dst), time.time(), retry))
+                    WHERE checks.status='failed' AND ?""",
+                    (src, dst, continuation_model(dst, native_profile=native_profile), time.time(), retry))
             if not claim.rowcount:
                 continue
-            active[executor.submit(submit, pair)] = pair
+            try:
+                active[executor.submit(submit, pair)] = pair
+            except Exception as exc:
+                # Drain earlier jobs so a failed pool cannot strand paid checks as running.
+                accepting = False
+                failed = Future()
+                failed.set_result(('submit/' + type(exc).__name__, 0, 0))
+                active[failed] = pair
             busy[lane] += 1
         if not active:
             break
@@ -213,7 +265,12 @@ def schedule(db, pending, executor, submit, workers, *, retry=False):
             print(f'{done}/{total} active={list(active.values())} elapsed={time.monotonic()-started:.0f}s', flush=True)
         for job in ready:
             src, dst = active.pop(job)
-            error, seconds, completed = job.result()
+            try:
+                error, seconds, completed = job.result()
+            except Exception as exc:
+                error, seconds, completed = 'worker/' + type(exc).__name__, 0, 0
+            if match := re.fullmatch(r'Go HTTP 429 retry-after=([0-9]{1,9})s', error):
+                hold_go(db, time.time() + int(match[1]))
             if error.startswith('Go HTTP 429') and not go_limited:
                 go_limited = True
                 print('OpenCode Go limited: holding unstarted Go routes, continuing native routes', flush=True)
@@ -248,8 +305,17 @@ def main():
     parser.add_argument('--source', action='append')
     parser.add_argument('--target', action='append')
     parser.add_argument('--retry-failed', action='store_true')
+    parser.add_argument('--native-home', type=Path,
+                        help='Use a signed-in Codex or Claude profile for synthetic threads. '
+                             'Keeps test projects and threads. Choose a single client family.')
     parser.add_argument('--state', type=Path, default=DEFAULT_DB)
     args = parser.parse_args()
+    if args.native_home:
+        if not args.source or not args.target or not any(
+                set(args.target) <= group for group in (CODEX, PROFILE_MODELS.keys() - CODEX)):
+            parser.error('--native-home requires explicit sources and targets from one family (Codex or Claude)')
+        if not args.native_home.is_dir():
+            parser.error('Native profile directory not found')
     if not __debug__:
         parser.error('assertions must be enabled')
     all_rows = matrix(local=True)
@@ -263,15 +329,26 @@ def main():
         known = checkpoint(db)
         pending = [pair for pair in selected if pair not in known or
                    (args.retry_failed and known[pair] == 'failed')]
+        pending = runnable(db, pending, bool(args.native_home))
+        workers = 1 if args.native_home else args.workers
         print(f'eligible={sum(bool(r["migration_resume_via"]) for r in all_rows)} '
               f'selected={len(selected)} pending={len(pending)} '
               f'checkpoints={dict(Counter(known[p] for p in selected if p in known))} '
-              f'max_turns={len(pending)*2} workers={args.workers}', flush=True)
+              f'max_turns={len(pending)*2} workers={workers}', flush=True)
         if not args.run_billable:
             progress(db, selected)
             return 0
         if not pending:
-            return int(any(known[p] != 'passed' for p in selected))
+            return int(any(known.get(p) != 'passed' for p in selected))
+        if args.native_home:
+            base = Path(tempfile.mkdtemp(prefix='native-receipt-', dir=args.state.resolve().parent))
+            print(f'Native {PROFILE_MODELS[args.target[0]]}, synthetic projects under {base}', flush=True)
+            # Serialize imports into the same signed-in profile.
+            with ProcessPoolExecutor(max_workers=1, initializer=initialize_worker,
+                                     initargs=(base, args.native_home.resolve(), None)) as executor:
+                schedule(db, pending, executor, native_profile_pair, 1, retry=args.retry_failed, native_profile=True)
+            current = checkpoint(db)
+            return int(any(current.get(p) != 'passed' for p in selected))
         from receipt_sources import seed_pool
         with tempfile.TemporaryDirectory(prefix='mcr-') as temp:
             root = Path(temp).resolve()

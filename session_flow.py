@@ -77,7 +77,8 @@ class SessionFlow:
     CODEX_BEFORE_SUMMARY_MERGE = 1
     CODEX_BEFORE_DELEGATIONS = 2
     CODEX_BEFORE_ABORT_FILTER = 3
-    CODEX_PROJECTION = 4
+    CODEX_BEFORE_OPENING = 4
+    CODEX_PROJECTION = 5
     CLAUDE_BEFORE_PLACEHOLDER_FILTER = 1
     CLAUDE_PROJECTION = 2
     ZCODE_PROJECTION = 2
@@ -107,6 +108,11 @@ class SessionFlow:
         return '\n'.join(item['text'] for item in value if isinstance(item, dict)
                          and item.get('type') in types and isinstance(item.get('text'), str)
                          and not SessionFlow.sealed(item))
+
+    @staticmethod
+    def codex_opening(text):
+        digest = hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]
+        return f'【MindCore 导入说明 · {digest}】原会话由助手先发言。'
 
     @staticmethod
     def row(native_id, role, text='', kind='message'):
@@ -348,6 +354,7 @@ class SessionFlow:
         kimi_loop = _KimiLoop() if source_format == 'kimi' and current_desktop else None
         last_compact = None
         codex_assistant = None
+        imported_opening = False
         claude_boundary = None
         claude_compact_prompt = None
         for line_no, line in enumerate(raw.split(b'\n'), 1):
@@ -393,6 +400,14 @@ class SessionFlow:
                     event_type = event.get('type')
                     payload = event.get('payload') or {}
                     message_type = payload.get('type') if event_type == 'event_msg' else None
+                    if message_type == 'task_started':
+                        imported_opening = not records and payload.get('turn_id') == 'external-import-turn-1'
+                    if (imported_opening and codex_version > cls.CODEX_BEFORE_OPENING
+                            and len(records) == 1 and records[0]['role'] == 'user'
+                            and row and row['role'] == 'assistant'
+                            and records[0]['text'] == cls.codex_opening(row['text'])):
+                        records.pop()
+                        imported_opening = False
                     # A compatibility notification can accompany the persisted checkpoint.
                     if event_type == 'compacted':
                         if last_compact == 'notification':
@@ -522,8 +537,8 @@ class SessionFlow:
             effective, native_hint, prefixes = codex_lineage.resolve(raw, codex_parent)
         manifest = cls.projection(effective, provider, native_hint, claude_version=claude_version,
                                   codex_version=codex_version)
-        if source_format == 'codex' and codex_version == cls.CODEX_PROJECTION:
-            manifest['codex_projection'] = cls.CODEX_PROJECTION
+        if source_format == 'codex' and codex_version in (cls.CODEX_BEFORE_OPENING, cls.CODEX_PROJECTION):
+            manifest['codex_projection'] = codex_version
         if source_format == 'claude' and claude_version == cls.CLAUDE_PROJECTION:
             manifest['claude_projection'] = cls.CLAUDE_PROJECTION
         if source_format == 'zcode':
@@ -583,7 +598,7 @@ class SessionFlow:
             raw, hint = codex_lineage.verify(path.parent, raw, snapshot['lineage'])
         versioned_claude = source_format == 'claude' and 'claude_projection' in snapshot
         versioned_codex = source_format == 'codex' and 'codex_projection' in snapshot
-        if versioned_codex and snapshot['codex_projection'] != cls.CODEX_PROJECTION:
+        if versioned_codex and snapshot['codex_projection'] not in (cls.CODEX_BEFORE_OPENING, cls.CODEX_PROJECTION):
             raise ValueError('无法识别 Codex 快照投影版本')
         if versioned_claude and snapshot['claude_projection'] != cls.CLAUDE_PROJECTION:
             raise ValueError('无法识别 Claude 快照投影版本')
@@ -595,6 +610,10 @@ class SessionFlow:
         portable = cls.portable_rows(source_format, records)
         accepted = (records, portable)
         previous = portable
+        if versioned_codex and snapshot['codex_projection'] == cls.CODEX_BEFORE_OPENING:
+            identity, records, opaque, bad = cls.parse(source_format, raw, hint, codex_version=cls.CODEX_BEFORE_OPENING)
+            previous = cls.portable_rows(source_format, records)
+            accepted = (records, previous)
         if source_format == 'trae-export' and snapshot.get('trae_projection') == 2:
             from trae_history import TraeHistory
             identity, previous, opaque, bad = TraeHistory.parse(raw, hint, summaries=False)
