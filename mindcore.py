@@ -763,7 +763,8 @@ class PortableMigration:
             else:
                 path = Path(receipt['export' if kind == 'opencode' else 'path'])
             raw, hint = SessionFlow.read(path, provider)
-        native = SessionFlow.projection(raw, provider, hint)
+        native = SessionFlow.projection(raw, provider, hint, claude_version=locator.get(
+            'claudeProjection', SessionFlow.CLAUDE_BEFORE_PLACEHOLDER_FILTER))
         if native['invalid_lines'] or native['native_session_id'] != session:
             raise ValueError('目标历史有无法解析的记录或会话 ID 不一致')
         return native['records']
@@ -785,6 +786,8 @@ class PortableMigration:
         projected = data['records'] if projected is None else projected
         locator = {'project': str(project), 'rowCount': len(projected),
                    'originalSha256': data['raw_sha256']}
+        if SessionFlow.FORMATS[receipt['provider']] == 'claude':
+            locator['claudeProjection'] = SessionFlow.CLAUDE_PROJECTION
         if 'compaction' in receipt:
             locator['originalRowCount'] = len(data['records'])
         if home:
@@ -1102,7 +1105,8 @@ class PortableMigration:
         if payload.get('role') == 'developer':
             return all(item in ('model.base_instructions', 'host_skills.instructions',
                                 'permissions.instructions', 'collaboration_mode.instructions',
-                                'tools.deferred_namespaces') for item in kinds)
+                                'tools.deferred_namespaces', 'memories.instructions',
+                                'plugins.recommendations') for item in kinds)
         return payload.get('role') == 'user' and all(
             item in ('agents_md.instructions', 'environments.environment_context') for item in kinds)
 

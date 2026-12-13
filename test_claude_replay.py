@@ -65,10 +65,14 @@ def _events(reply, model):
 class ReplayGateway(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, marker, token, go_model=None):
+    def __init__(self, marker, token, go_model=None, *, allowed_context=None, question=None,
+                 expected_answer=None):
         self.marker = marker
         self.token = token
         self.go_model = go_model
+        self.allowed_context = allowed_context
+        self.question = question
+        self.expected_answer = expected_answer
         self.request_count = 0
         self.marker_seen = False
         self.reply = REPLY
@@ -76,6 +80,8 @@ class ReplayGateway(ThreadingHTTPServer):
         self.internal_error = None
         self.go_called = False
         self.go_call_count = 0
+        self.go_usage = None
+        self.strict_context_validated = False
         self._state_lock = threading.Lock()
         super().__init__(("127.0.0.1", 0), ReplayHandler)
 
@@ -129,18 +135,40 @@ class ReplayHandler(BaseHTTPRequestHandler):
                     self.server.go_call_count += 1
             reply = self.server.reply
             if call_go:
-                # The Go provider receives only the synthetic marker. Never pass
-                # Claude's original request, system prompt, transcript or IDs.
+                # Strict mode matches synthetic context against Claude's request,
+                # then rebuilds a minimal allowlisted prompt. It does not forward
+                # system text, settings, IDs or arbitrary request content.
                 from go_provider import complete
-                result = complete("Reply only with this synthetic marker: " + self.server.marker,
+                prompt = "Reply only with this synthetic marker: " + self.server.marker
+                if self.server.allowed_context is not None:
+                    by_role = {"user": [], "assistant": []}
+                    for item in messages:
+                        role = item.get("role") if isinstance(item, dict) else None
+                        if role in by_role:
+                            by_role[role].extend(_message_text(item.get("content")))
+                    selected = []
+                    for role, text in self.server.allowed_context:
+                        if not any(text in candidate for candidate in by_role[role]):
+                            raise ValueError("synthetic allowlisted history was not present")
+                        selected.append(f"{role}: {text}")
+                    if not any(self.server.question in candidate for candidate in by_role["user"]):
+                        raise ValueError("synthetic question was not present")
+                    selected.append("user: " + self.server.question)
+                    prompt = ("Use only this synthetic migrated conversation and answer its final question.\n"
+                              + "\n".join(selected))
+                    with self.server._state_lock:
+                        self.server.strict_context_validated = True
+                result = complete(prompt,
                                   model=self.server.go_model,
                                   session_id="mindcore-replay-" + uuid.uuid4().hex, max_tokens=1536)
                 reply = result["text"]
-                if reply.strip() != self.server.marker:
-                    raise ValueError("Go did not return the synthetic marker")
+                expected_answer = self.server.expected_answer or self.server.marker
+                if reply.strip() != expected_answer:
+                    raise ValueError("Go did not return the expected synthetic response")
                 with self.server._state_lock:
                     self.server.reply = reply
                     self.server.go_actual_model = result["model"]
+                    self.server.go_usage = result.get("usage", {})
             payload = _events(reply, request.get("model", "claude-opus-5-5"))
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")

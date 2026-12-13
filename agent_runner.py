@@ -82,6 +82,8 @@ class Runner:
 
     @classmethod
     def profile(cls, name, profile):
+        if profile['transport'] == 'codex-app':
+            raise AgentError('Codex Desktop 宿主收件须用 live 和 codex_app_turn 登记，不能作为启动配置')
         if name == 'workbuddy' and profile['transport'] == 'workbuddy':
             from workbuddy_runner import profile as workbuddy_profile
             return workbuddy_profile(profile)
@@ -149,6 +151,9 @@ class Runner:
         transport = profile['transport']
         if transport == 'live':
             return cls.run_live(job, store)
+        if transport == 'codex-app':
+            from bridge.codex_app import run
+            return run(job, store)
         if transport == 'workbuddy':
             from workbuddy_runner import run
             return run(job, store)

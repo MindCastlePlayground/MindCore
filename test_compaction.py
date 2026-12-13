@@ -58,6 +58,41 @@ def test_long_single_turn_and_cache(tmp_path):
         model.assert_not_called()
 
 
+@pytest.mark.parametrize('mode', ['before', 'after'])
+def test_summary_and_destination_have_independent_overhead(tmp_path, mode):
+    data = {'records': [SessionFlow.row('a', 'user', '长' * 13000)], 'raw_sha256': 'sha'}
+    args = options(tmp_path, '--compact', mode, '--context-window', '32768', '--reserve-tokens', '26500',
+                   '--compact-window', '16384', '--compact-reserve-tokens', '4096',
+                   '--compact-provider', 'opencode-go', '--compact-model', 'kimi-k3')
+    with patch('go_provider.complete', return_value={'text': 'summary'}) as go:
+        rows, report = Compaction.project(args, data, tmp_path)
+        assert report['compactInputBudget'] == 10752 and report['compactReserved'] == 4096
+        assert report['targetHistoryBudget'] == 6268 and report['reserved'] == 26500
+        assert report['sourceBudget'] > report['window'] > cost(rows)
+        assert report['projectedBudget'] == cost(rows) <= 6268
+        assert go.call_count == 5 and all(measure(c.args[0]) <= 10752 for c in go.call_args_list)
+        assert report['agent'] == ('claude-code' if mode == 'before' else 'dsh')
+        go.reset_mock()
+        for reserve in (None, -1, 16000):
+            args.compact_reserve_tokens = reserve
+            with pytest.raises(ValueError):
+                Compaction.project(args, data, tmp_path)
+        go.assert_not_called()
+
+
+def test_unchanged_reserve_reuses_original_summary_cache(tmp_path):
+    data = {'records': [SessionFlow.row('a', 'user', 'x' * 1000)], 'raw_sha256': 'sha'}
+    args = options(tmp_path, '--compact', 'before')
+    with patch.object(TextTurn, 'run', return_value={'text': 'short'}) as model:
+        Compaction.project(args, data, tmp_path)
+        args.compact_reserve_tokens = args.reserve_tokens
+        _, receipt = Compaction.project(args, data, tmp_path)
+        assert receipt['calls'][0]['reused'] and model.call_count == 1
+        args.compact = 'none'
+        with pytest.raises(ValueError, match='compact-reserve-tokens'):
+            Compaction.project(args, data, tmp_path)
+
+
 def test_no_implicit_billing_or_truncation(tmp_path):
     data = {'records': [SessionFlow.row('a', 'user', 'a' * 5000)], 'raw_sha256': 'sha'}
     with patch.object(TextTurn, 'run') as model:
@@ -71,6 +106,43 @@ def test_no_implicit_billing_or_truncation(tmp_path):
         with pytest.raises(ValueError, match='未缩短'):
             Compaction.project(options(tmp_path, '--compact', 'before'), data, tmp_path)
         assert not (tmp_path / 'target.json').exists()
+
+
+@pytest.mark.parametrize('mode', ['before', 'after'])
+def test_required_text_is_checked_in_source_and_summary_or_tail(tmp_path, mode):
+    data = {'records': [SessionFlow.row('u', 'user', 'Ticket MC-502'),
+                        SessionFlow.row('a', 'assistant', 'noted'),
+                        SessionFlow.row('b', 'user', 'Project Rivet')], 'raw_sha256': 'sha'}
+    args = options(tmp_path, '--compact', mode, '--keep-recent', '1',
+                   '--compact-require', 'MC-502', '--compact-require', 'Rivet')
+    with patch.object(TextTurn, 'run', return_value={'text': 'MC-502'}) as model:
+        rows, receipt = Compaction.project(args, data, tmp_path)
+        assert receipt['requiredTextCount'] == 2 and rows[-1] == data['records'][-1]
+        assert 'Rivet' not in model.call_args.args[2]
+        assert 'Rivet' not in json.dumps(receipt)
+        args.compact_require.append('wrong case')
+        with pytest.raises(ValueError, match='迁出正文.*第 3 项'):
+            Compaction.project(args, data, tmp_path)
+        assert model.call_count == 1
+
+
+def test_missing_required_text_in_cached_summary_prevents_publication(tmp_path, capsys):
+    home, target, runs = tmp_path / 'source', tmp_path / 'target', tmp_path / 'runs'
+    sid, source = ClaudeSession.import_rows(home, tmp_path, [SessionFlow.row('u', 'user', 'CaseID-104')],
+                                            'case-104', 'test')
+    original = source.read_bytes()
+    argv = ['mindcore.py', 'transfer', '--from', 'claude-code', '--session', sid,
+            '--source-home', str(home), '--to', 'claude-code', '--target-home', str(target),
+            '--project', str(tmp_path), '--backup-dir', str(runs), '--compact', 'after',
+            '--compact-require', 'CaseID-104']
+    with patch.object(sys, 'argv', argv), patch.object(TextTurn, 'run', return_value={'text': 'omitted'}) as model:
+        for _ in range(2):
+            assert Cli.main() == 1
+            error = capsys.readouterr().err
+            assert '压缩后的迁入内容缺少' in error and 'CaseID-104' not in error
+        assert model.call_count == 1
+    assert source.read_bytes() == original and not target.exists()
+    assert not list(runs.glob('transfer-*/target.json'))
 
 
 @pytest.mark.parametrize("mode", ["before", "after"])

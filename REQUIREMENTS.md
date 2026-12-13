@@ -127,6 +127,10 @@
 
 **避免对端无法自救。** 一次塞入全部原文可能使模型连“请压缩”这条指令也无法受理。接收区只接收数据，每一块交给独立的短请求处理。计算时分别考虑目标窗口与摘要模型窗口，为系统指令、工具、摘要输出和下一轮续聊留空。单条消息过长也须分块，保留字符边界。多份摘要仍过长就继续分批合并。摘要无效、合并没有缩短、服务拒绝或预算不够时，保留原件和已完成的分块，停止创建目标会话。
 
+摘要请求和正式续聊分别核算。CLI 用 `--reserve-tokens` 给目标会话预留空间，用 `--compact-reserve-tokens` 单独预留摘要端的系统和工具开销。后者省略时沿用前者，摘要输出另扣。回执分别列出单次摘要输入上限、正式会话历史上限及实际导入材料的估算值。
+
+需要核对公开项目名称、工单号等关键原文时，CLI 可重复指定 `--compact-require`。先在可交接内容中核对，缺项时不调用模型。摘要和保留的近文合并后再次检查，缺失任一项都停止写入目标。使用缓存也要检查。此项只验证指定文字是否保留，事实和语义仍需在续聊时确认。
+
 以目标窗口 16,384、预留 4,096 为例，历史最多使用 12,288 的预算。用超过窗口的单条消息验证摘要和再次续聊，要求能答出迁前随机口令，返回原会话后原有记录完整，重复执行不会再次追加。原生输入包装和分词因模型不同而变化，回执区分预算估算和提供方实报用量。
 
 <a id="console"></a>
@@ -191,7 +195,7 @@ Codex 主控会话
 | OpenCode · `opencode` / `opencode-desktop` | CLI 已找到，桌面 2.4.2 | [服务插件](https://opencode.ai/docs/build/plugins/server/)与[桌面插件](https://opencode.ai/docs/build/plugins/gui/) | 优先[目标服务 API](https://opencode.ai/docs/build/api)，按会话发消息、等执行事件、取当轮结果。确认桌面连接同一服务和工作区。入队不等于回答 |
 | DeepSeek Harness · `dsh` / `dsh-desktop` | 发现随桌面分发的命令，桌面 0.2.3-alpha.2 | [官方扩展机制](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cookbook/extension-cookbook.md) | 优先 [DSH SDK](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/sdk/client/README.md)，保留 ACP 运行路径，区分宿主内置与独立运行时。单目录项目按第 3 节处理 |
 | Kimi Code · `kimi-code` / `kimi-desktop` | CLI 已找到，桌面 1.4.3 | [原生插件](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/plugins.html) | 用 [Kimi ACP](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-acp) 驱动，核对[共享会话目录](https://www.kimi.com/code/docs/en/kimi-code-desktop/settings-and-extensions.html)及[主目录和关联目录](https://www.kimi.com/code/docs/en/kimi-code-desktop/project-and-session-management.html)。另验向已开对话直接发送 |
-| Antigravity · `agy` / App | CLI 路径版本 1.1.22，App 2.40.0 | [原生插件](https://antigravity.google/docs/features/?tab=cli) | 用 [`agy acp`](https://antigravity.google/docs/cli/acp/) 驱动，核对会话加载能力和[会话所属项目](https://antigravity.google/docs/cli/conversations/)。App 的本地与每个 SSH 窗口分别定位 |
+| Antigravity · `agy` / App | CLI 安装目录标注 1.1.22，运行时报告 1.5.10，App 2.40.0 | [原生插件](https://antigravity.google/docs/features/?tab=cli) | 用 [`agy acp`](https://antigravity.google/docs/cli/acp/) 驱动，核对会话加载能力和[会话所属项目](https://antigravity.google/docs/cli/conversations/)。App 的本地与每个 SSH 窗口分别定位 |
 | Grok Build · `grok` / IDE / Agents Window | CLI 1.0.92，桌面 3.33.23 | [官方插件](https://docs.grok.com/build/agents-window/plugins)，各运行环境单独确认生效 | 终端走 ACP，程序控制的任务评估官方 SDK，IDE 旧聊天与新窗口分别验证。详见第 7 节 |
 | Gemini CLI · `gemini-cli` | 本机未解析到命令。另有 Gemini 1.27.4 桌面登记 | 旧版扩展或 MCP，按版本和授权保留 | 沿用 ACP 和旧格式读取。Google 已[调整个人账号服务](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals)，企业或 API 渠道另核。独立 Gemini 应用不算该 CLI 的桌面入口，不自动换成 agy |
 
@@ -287,7 +291,7 @@ Codex 主控会话
 
 ### 8.1 怎样查一条方向
 
-**本机矩阵。** `python mindcore.py matrix --local` 列出 24 × 24 个有向组合。可加 `--from`、`--to` 和 `--json`。安装证据、可用的存储适配器、可运行的后台通道和桌面是否可见分别记录。“桌面复验”按迁出入口、目标桌面和实测版本登记。`desktop_replay` 记录完整历史、仅摘要、重启和回迁的结果。反向迁移、其他共享存储的入口和原位投递须分别验证。复测数据见[本机验收](ACCEPTANCE.md#local-20261213)。
+**本机矩阵。** `python mindcore.py matrix --local` 列出 24 × 24 个有向组合。可加 `--from`、`--to` 和 `--json`。安装证据、可用的存储适配器、可运行的后台通道和桌面是否可见分别记录。“桌面复验”按迁出入口、目标桌面和实测版本登记。`desktop_replay` 记录完整历史、仅摘要、重启和回迁的结果。`host_replay` 单列宿主工具能读到迁入线程并续聊的证据，`host_live` 列出由宿主投递、MindCore 收件的条件。`host_return_replay` 记录接手之后回到桌面原会话和新分支的实际续聊，区分模型收到上下文和桌面轮次列表展示正文。反向迁移、其他共享存储的入口和原位投递须分别验证。复测数据见[本机验收](ACCEPTANCE.md#local-20261213)。
 
 | 本机入口 | 迁出和接收历史 | 委派与续接 |
 | --- | --- | --- |
@@ -363,7 +367,7 @@ Codex 主控会话
 
 | 接收方 | 后台新建 | 按 ID 续接 | 已开会话原位投递 | 完成信号与桌面检查 |
 | --- | --- | --- | --- | --- |
-| Codex | 现有 `exec`，目标 App Server | 现有 CLI 恢复，目标 `thread/resume` | Bridge 有桌面历史证据 | 匹配线程和轮次结束事件，查目标项目 |
+| Codex | 现有 `exec`，目标 App Server | 现有 CLI 恢复，目标 `thread/resume` | Codex Desktop 向本机另一个空闲线程投递已验证。宿主发送，MindCore 收件。旧 Bridge 管道本机探测失败 | 先查线程、项目和上次轮次 ID。匹配主控线程和委派原文，只收下一轮已确认的最终答复 |
 | Claude Code | 现有非交互命令，目标 SDK | 原 ID 恢复，分支另选 | Bridge 只验过本地 Desktop Code | SDK 结果或本轮回复，查原生索引 |
 | OpenCode | 现有 ACP，目标服务 API | ACP 声明加载或服务 ID | 同服务、同会话、同窗口待验 | 等执行结束再取消息，入队单列 |
 | DSH | 现有 ACP，目标 SDK | `session/resume` 须由运行时声明 | 待验 | 汇总事件和审批结果，查桌面单目录项目 |
@@ -443,7 +447,7 @@ Codex 主控会话
 | 历史迁移 | [本机验收记录](ACCEPTANCE.md#local-20261213)覆盖 361 个兼容读写组合、76 个只读方向及 196 个原会话回迁存储组合，包含未安装的 Gemini CLI 格式。OpenCode 2.4.2 已验证同 ID 下一轮消费队列 | 两个缺少已验证单会话接口的桌面入口、四种只读来源的写回以及各客户端的独立验证 |
 | 压缩与私有字段 | 已实现源端、接收端压缩及显式 Go 计费。已验证超窗分块、原始前缀保留和重复回迁。Grok App → Aider 迁前仅摘要，回原会话后能答出增量中的新口令。DSH → Grok App 迁后仅摘要也已验证 | 加密字段换 ID 后能否继续使用，逐客户端核验 |
 | 后台委派 | [CLI 与 MCP](mindcore_mcp.py)共用任务、父子关系、收件与授权。可生成 Codex、Claude 插件包和 DSH 技能 | 宿主安装、反向发起、即时桌面回调须分别验证 |
-| 直接对话 | 已合入 [Bridge](bridge/cli.py)，可绑定单端或双端。本机 Codex 官方应用工具已验证同一迁入线程收发 | 原 Bridge 的 Codex 管道探测失败。旧版验收记录只说明当时版本的表现 |
+| 直接对话 | 已合入 [Bridge](bridge/cli.py)，可绑定单端或双端。本机 Codex Desktop 已验证[宿主投递、收件、确认及回迁](ACCEPTANCE.md#codex-host) | 原 Bridge 的 Codex 管道探测失败。旧版验收记录只说明当时版本的表现 |
 | 桌面显示 | DSH → Kimi Desktop、OpenCode Desktop、Void、Grok App，以及 Kimi Code CLI → DSH Desktop。在独立配置下用完整历史和仅摘要两种输入通过[续聊、重启后窗口显示和回迁](ACCEPTANCE.md#desktop-replay) | 原生窗口列表、重启后继续、跨项目定位按具体产品验收 |
 | 额度 | 中控台支持手动登记共享额度和周期预测。Go 的直接注入、回环测试与会话材料测试分别记录 | 目前没有各厂商统一的自动采集，不能把 Go 消耗当作原订阅用量 |
 

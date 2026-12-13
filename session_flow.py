@@ -77,6 +77,8 @@ class SessionFlow:
     CODEX_BEFORE_SUMMARY_MERGE = 1
     CODEX_BEFORE_DELEGATIONS = 2
     CODEX_PROJECTION = 3
+    CLAUDE_BEFORE_PLACEHOLDER_FILTER = 1
+    CLAUDE_PROJECTION = 2
     CODEX_DELEGATION_TOOLS = {'create_thread', 'send_message_to_thread'}
     CODEX_DELEGATION = re.compile(
         r'<codex_delegation>\n  <source_thread_id>[\da-f-]{36}</source_thread_id>'
@@ -272,7 +274,10 @@ class SessionFlow:
 
     @classmethod
     def parse(cls, source_format, raw, native_hint=None, *, legacy=False, codex_version=CODEX_PROJECTION,
-              desktop_events=True):
+              desktop_events=True, claude_version=CLAUDE_PROJECTION):
+        if source_format == 'claude' and claude_version not in (cls.CLAUDE_BEFORE_PLACEHOLDER_FILTER,
+                                                                 cls.CLAUDE_PROJECTION):
+            raise ValueError('无法识别 Claude 会话投影版本')
         if source_format == 'aider':
             return AiderSession.parse(raw, native_hint)
         if source_format == 'cursor':
@@ -352,6 +357,11 @@ class SessionFlow:
                 if kimi_loop:
                     row = kimi_loop.project(event, line_no, row, records)
                 if source_format == 'claude' and not legacy and row is not None:
+                    # Claude Code 2.1.284 closes a trailing summary with a synthetic assistant turn.
+                    if (claude_version == cls.CLAUDE_PROJECTION and event.get('type') == 'assistant'
+                            and row['role'] == 'assistant' and event['message'].get('model') == '<synthetic>'
+                            and event['message'].get('content') == [{'type': 'text', 'text': 'No response requested.'}]):
+                        continue
                     if event.get('type') == 'system' and event.get('subtype') == 'compact_boundary':
                         claude_boundary = event.get('uuid')
                     elif event.get('isCompactSummary'):
@@ -463,9 +473,9 @@ class SessionFlow:
         return raw, native_hint
 
     @classmethod
-    def projection(cls, raw, provider, native_hint=None):
+    def projection(cls, raw, provider, native_hint=None, *, claude_version=CLAUDE_PROJECTION):
         source_format = cls.FORMATS[provider]
-        identity, records, opaque, invalid = cls.parse(source_format, raw, native_hint)
+        identity, records, opaque, invalid = cls.parse(source_format, raw, native_hint, claude_version=claude_version)
         return {'provider': provider, 'native_session_id': identity, 'opaque_record_count': opaque,
                 'invalid_lines': invalid, 'records': cls.portable_rows(source_format, records)}
 
@@ -487,6 +497,8 @@ class SessionFlow:
         if source_format == 'codex':
             effective, native_hint, prefixes = codex_lineage.resolve(raw, codex_parent)
         manifest = cls.projection(effective, provider, native_hint)
+        if source_format == 'claude':
+            manifest['claude_projection'] = cls.CLAUDE_PROJECTION
         output.mkdir(parents=True, exist_ok=False)
         if prefixes:
             manifest['lineage'] = codex_lineage.archive(output, prefixes)
@@ -537,6 +549,9 @@ class SessionFlow:
             if source_format != 'codex':
                 raise ValueError('只有 Codex 分支可带父线程快照')
             raw, hint = codex_lineage.verify(path.parent, raw, snapshot['lineage'])
+        versioned_claude = source_format == 'claude' and 'claude_projection' in snapshot
+        if versioned_claude and snapshot['claude_projection'] != cls.CLAUDE_PROJECTION:
+            raise ValueError('无法识别 Claude 快照投影版本')
         identity, records, opaque, bad = cls.parse(source_format, raw, hint)
         portable = cls.portable_rows(source_format, records)
         accepted = (records, portable)
@@ -552,7 +567,12 @@ class SessionFlow:
             identity, records, opaque, bad = cls.parse(source_format, raw, hint, desktop_events=False)
             previous = cls.portable_rows(source_format, records)
             accepted = (records, previous)
-        if source_format in {'codex', 'claude', 'kimi'} and snapshot['records'] not in accepted:
+        if source_format == 'claude' and not versioned_claude and snapshot['records'] not in accepted:
+            identity, records, opaque, bad = cls.parse(source_format, raw, hint,
+                                                       claude_version=cls.CLAUDE_BEFORE_PLACEHOLDER_FILTER)
+            previous = records
+            accepted = (records,)
+        if not versioned_claude and source_format in {'codex', 'claude', 'kimi'} and snapshot['records'] not in accepted:
             # An existing transfer still needs the row count from its verified receipt.
             identity, records, opaque, bad = cls.parse(source_format, raw, hint, legacy=True)
             previous = cls.portable_rows(source_format, records)

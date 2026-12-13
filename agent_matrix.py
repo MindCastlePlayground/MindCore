@@ -89,6 +89,12 @@ def matrix(source=None, target=None, *, local=False):
                 'new': runnable, 'resume': runnable,
                 'live': dst in LIVE_TARGETS,
                 'live_condition': 'requires-bound-session' if dst in LIVE_TARGETS else None,
+                'host_live': {
+                    'transport': 'codex-app', 'sender': 'send_message_to_thread',
+                    'requires': ['explicit-user-permission', 'local-idle-thread', 'same-project',
+                                 'codex_app_turn', 'CODEX_THREAD_ID'],
+                    'collector': 'mindcore', 'sends_automatically': False,
+                } if src == dst == 'codex-desktop' else None,
                 'dialogue': paired_desktops,
                 'transport': transport,
                 'inbox': runnable or dst in LIVE_TARGETS,
@@ -112,6 +118,19 @@ def matrix(source=None, target=None, *, local=False):
                                            'explicit-matching-provider-model' if dst == 'zcode' else None),
                 'source_installation': clients[src], 'target_installation': clients[dst],
                 'desktop_visible': 'tested-isolated' if tested_version else 'unverified',
+                'host_replay': {
+                    'tested_version': '26.1209.2770.0', 'date': '2026-12-13',
+                    'history': ['full', 'after-summary-only'], 'restart': False,
+                    'return_original': True, 'return_branch': 'projection',
+                    'model': 'gpt-6-luna', 'scope': 'codex-app-tools',
+                } if (src, dst) == ('dsh', 'codex-desktop') else None,
+                'host_return_replay': {
+                    'tested_version': '26.1209.2770.0', 'date': '2026-12-13',
+                    'history': 'before-summary-only', 'summary_model': 'gpt-6-luna',
+                    'target_model': 'opencode-go/kimi-k3', 'return_model': 'gpt-6-luna',
+                    'return_original': True, 'return_branch': 'native',
+                    'scope': 'codex-app-model-context', 'delta_in_turn_list': False,
+                } if (src, dst) == ('codex-desktop', 'aider') else None,
                 'desktop_replay': {
                     'tested_version': tested_version, 'date': '2026-12-13',
                     'history': ['full', 'after-summary-only'], 'restart': True,
@@ -135,7 +154,7 @@ def matrix(source=None, target=None, *, local=False):
 def render(rows):
     """Render a compact static capability table with aligned Chinese columns."""
     rows = list(rows)
-    lines = ['Agent 能力矩阵（静态代码能力。桌面复验列记录独立配置下的历史实测版本，不代表当前窗口在线）']
+    lines = ['Agent 能力矩阵（静态代码能力。桌面复验列记录已测版本或宿主操作，不代表当前窗口在线）']
     headers = ('来源', '目标', '迁移', '回迁', '新建', '续接', '原位', '双端协作', '后台协议', '桌面复验')
     relation_labels = {'clone': '克隆', 'shared-storage': '同格式', 'cross-storage': '跨存储',
                        'unverified': '待核', 'separate-homes': '分库存储'}
@@ -148,11 +167,14 @@ def render(rows):
                      {'opencode:queue': '排队', 'append': '追加', None: '—'}[row['return_mode']],
                      '是' if row['new'] else '否',
                      '是' if row['native_resume_by_id'] else '按文件' if row['resume'] else '否',
-                     '需绑定' if row['live'] else '否', '是' if row['dialogue'] else '否',
+                     '需绑定或宿主投递' if row.get('host_live') else '需绑定' if row['live'] else '否',
+                     '是' if row['dialogue'] else '否',
                      (row['transport'] + '（仅 OpenCode Go）'
                       if row.get('resume_model_condition') == 'opencode-go-only' else
                       'workbuddy（独立配置，无工具）' if row['target'] == 'workbuddy' else
                       'zcode（独立配置，指定模型）' if row['target'] == 'zcode' else row['transport']),
+                     '宿主续聊（未重启）' if row.get('host_replay') else
+                     '回原线程及分支续聊' if row.get('host_return_replay') else
                      (row.get('desktop_replay') or {}).get('tested_version', '—')))
 
     def width(value):

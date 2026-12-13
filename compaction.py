@@ -109,6 +109,10 @@ class Compaction:
         parser.add_argument('--context-window', type=int, help='接收端可用的上下文总量，压缩时默认按 32768 规划')
         parser.add_argument('--compact-window', type=int, help='摘要模型的上下文上限，默认同接收端')
         parser.add_argument('--reserve-tokens', type=int, default=8192, help='预留系统提示、工具和续聊空间')
+        parser.add_argument('--compact-reserve-tokens', type=int,
+                            help='摘要请求的系统与工具预留量，默认沿用 --reserve-tokens，输出另扣')
+        parser.add_argument('--compact-require', action='append', metavar='TEXT',
+                            help='压缩后必须仍包含的公开项目名或编号，可重复指定。不要输入凭证')
         parser.add_argument('--keep-recent', type=int, default=4, help='最多保留几条最近的原文，过长时也会分块')
         parser.add_argument('--compact-output', type=int, default=1536, help='每次摘要的输出预算')
 
@@ -121,12 +125,25 @@ class Compaction:
         if reserve < 0 or (window is not None and window <= reserve):
             raise ValueError('目标上下文需要大于非负的预留量')
         if mode == 'none':
+            if getattr(args, 'compact_require', None):
+                raise ValueError('--compact-require 需要 --compact before 或 after')
+            if getattr(args, 'compact_reserve_tokens', None) is not None:
+                raise ValueError('--compact-reserve-tokens 需要 --compact before 或 after')
             if getattr(args, 'compact_model', None) or getattr(args, 'compact_provider', 'native') != 'native':
                 raise ValueError('设置压缩模型或提供商时请明确选择 --compact before 或 after')
             if window is not None and cost(rows) > window - reserve:
                 raise ValueError('历史超过目标预算，未写入目标。可选择 --compact before 或 after')
             return rows, None
         return cls(args, data, run).execute(rows)
+
+    @staticmethod
+    def check_required(rows, required, *, original):
+        for index, text in enumerate(required, 1):
+            if not text.strip():
+                raise ValueError(f'--compact-require 第 {index} 项不能为空')
+            if not any(text in row['text'] for row in rows):
+                location = '迁出正文' if original else '压缩后的迁入内容'
+                raise ValueError(f'{location}缺少 --compact-require 第 {index} 项，未写入目标会话')
 
     def __init__(self, args, data, run):
         self.args = args
@@ -141,9 +158,14 @@ class Compaction:
             raise ValueError('请用 --compact-provider opencode-go 显式选择 Go')
         window = args.context_window if args.context_window is not None else 32768
         model_window = args.compact_window if args.compact_window is not None else window
+        self.model_reserve = getattr(args, 'compact_reserve_tokens', None)
+        if self.model_reserve is None:
+            self.model_reserve = args.reserve_tokens
+        if self.model_reserve < 0:
+            raise ValueError('摘要请求预留量不能为负数')
         self.capacity = window - args.reserve_tokens
         self.output = args.compact_output
-        self.input = model_window - args.reserve_tokens - self.output
+        self.input = model_window - self.model_reserve - self.output
         self.summary = min(self.output, self.capacity - 128, (self.input - 480) // 3)
         if self.summary < 128 or args.keep_recent < 0:
             raise ValueError('摘要模型或接收端空间不足，检查窗口、预留量、输出预算和保留条数')
@@ -166,6 +188,9 @@ class Compaction:
                      'compactWindow': model_window, 'reserved': args.reserve_tokens,
                      'maxOutput': self.output, 'keepRecent': args.keep_recent,
                      'sourceSha256': data['raw_sha256'], 'target': args.target}
+        # Preserve keys for earlier runs, including an explicit equivalent default.
+        if self.model_reserve != args.reserve_tokens:
+            self.plan['compactReserved'] = self.model_reserve
         identity = digest([self.plan, str(self.home), digest(data['records']), self.header])
         self.cache = args.backup_dir.resolve() / 'summaries' / identity
         self.calls = []
@@ -201,6 +226,8 @@ class Compaction:
         return result['text'].strip()
 
     def execute(self, rows):
+        required = getattr(self.args, 'compact_require', None) or []
+        self.check_required(rows, required, original=True)
         # A handoff can exceed either model window. The receiving inbox is an archive, not a model turn.
         if self.mode == 'after':
             staging = self.run / 'incoming.json'
@@ -234,7 +261,12 @@ class Compaction:
         projected = [SessionFlow.row('summary-' + digest(combined), None, combined, 'compact'), *tail]
         if cost(projected) > self.capacity:
             raise ValueError('压缩结果仍超出目标预算')
+        self.check_required(projected, required, original=False)
         receipt = {**self.plan, 'sourceRows': len(rows), 'summarizedRows': len(prefix),
                    'retainedRows': len(tail), 'projectedRows': len(projected),
+                   'compactReserved': self.model_reserve, 'compactInputBudget': self.input,
+                   'sourceBudget': cost(rows), 'targetHistoryBudget': self.capacity,
                    'projectedBudget': cost(projected), 'calls': self.calls}
+        if required:
+            receipt['requiredTextCount'] = len(required)
         return projected, receipt

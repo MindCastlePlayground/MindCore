@@ -2,12 +2,62 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from mindcore import PortableMigration
 from session_flow import SessionFlow
 
 
 class SnapshotCompatibilityTests(unittest.TestCase):
+    def test_claude_placeholder_filter_keeps_old_snapshots_and_receipt_deltas(self):
+        session = 'ed171930-441a-5557-93db-72c631c1e969'
+        text = 'No response requested.'
+
+        def line(identity, role, body, model=None, **extra):
+            message = {'role': role, 'content': [{'type': 'text', 'text': body}]}
+            if model:
+                message['model'] = model
+            return json.dumps(dict(sessionId=session, uuid=identity, type=role,
+                                   message=message, **extra)).encode() + b'\n'
+
+        boundary = dict(type='system', subtype='compact_boundary', uuid='boundary', sessionId=session)
+        prefix = json.dumps(boundary).encode() + b'\n' + line(
+            'summary', 'user', 'code', parentUuid='boundary', isCompactSummary=True)
+        before = prefix + line('placeholder', 'assistant', text, '<synthetic>')
+        raw = before + line('question', 'user', text) + line('answer', 'assistant', text, 'claude')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            start = root / 'start' / 'session.json'
+            end = root / 'end' / 'session.json'
+            old = SessionFlow.capture_raw(before, 'claude-desktop', start.parent)
+            SessionFlow.capture_raw(raw, 'claude-desktop', end.parent)
+            old['records'].append(SessionFlow.row('placeholder', 'assistant', text))
+            start.write_text(json.dumps(old), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, '投影'):
+                SessionFlow.verify(start)
+            del old['claude_projection']
+            start.write_text(json.dumps(old), encoding='utf-8')
+            self.assertEqual(SessionFlow.verify(start)['records'], old['records'])
+            self.assertEqual(SessionFlow.verify(start, current=True)['records'], old['records'][:1])
+            delta = SessionFlow.transfer(start, start, end)
+            self.assertEqual([row['id'] for row in delta['records']], ['question', 'answer'])
+            self.assertEqual(start.with_name('native.jsonl').read_bytes(), before)
+
+            # Reopening the same native transcript must honor the projection used on first return.
+            receipt = {'provider': 'claude-code', 'sessionId': session, 'path': str(end.with_name('native.jsonl'))}
+            locator = {'rowCount': 1, 'prefixSha256': PortableMigration.history_digest(old['records'][:1]),
+                       'originalSha256': 'seed'}
+            source = {'records': old['records'][:1], 'raw_sha256': 'seed',
+                      'provider': 'dsh', 'native_session_id': 'original'}
+            args = SimpleNamespace(migration=root, timeout=1, original_file=None, codex_home=None,
+                                   opencode_home=None, opencode_cli=None)
+            for expected in (['placeholder', 'question', 'answer'], ['question', 'answer']):
+                receipt['returnPoint'] = locator
+                (root / 'target.json').write_text(json.dumps(receipt), encoding='utf-8')
+                returned = PortableMigration.automatic_delta(args, source)
+                self.assertEqual([row['id'] for row in returned['records']], expected)
+                locator['claudeProjection'] = SessionFlow.CLAUDE_PROJECTION
+
     def test_codex_return_accepts_runtime_context_but_detects_conflicting_text(self):
         session = 'ed171930-441a-5557-93db-72c631c1e969'
 
@@ -20,7 +70,12 @@ class SnapshotCompatibilityTests(unittest.TestCase):
                 },
             }}
 
+        kinds = ['memories.instructions', 'host_skills.instructions', 'permissions.instructions',
+                 'tools.deferred_namespaces', 'plugins.recommendations']
+        combined = message('developer', 'Host context', kinds, {'client_authored': False})
+        combined['payload']['content'] *= len(kinds)
         context = [
+            combined,
             {'type': 'event_msg', 'payload': {'type': 'thread_settings_applied', 'thread_id': session}},
             {'type': 'response_item', 'metadata': {'client_authored': False},
              'payload': {'type': 'additional_tools', 'role': 'developer', 'tools': []}},
@@ -38,6 +93,10 @@ class SnapshotCompatibilityTests(unittest.TestCase):
 
         self.assertEqual(PortableMigration.codex_return_suffix(encode(context + delta), session),
                          [('user', 'Added question'), ('assistant', 'Added answer')])
+        self.assertEqual(PortableMigration.codex_return_suffix(
+            encode([{**combined, 'metadata': {'retained_source': {}}}] + delta), session), [None])
+        self.assertEqual(PortableMigration.codex_return_suffix(
+            encode([message('developer', 'Other instruction', ['unknown'], {})] + delta), session), [None])
         for event in context:
             event.pop('metadata', None)
         self.assertEqual(PortableMigration.codex_return_suffix(encode(context + delta), session),

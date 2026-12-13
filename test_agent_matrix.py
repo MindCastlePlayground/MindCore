@@ -122,6 +122,24 @@ def test_desktop_replay_is_for_a_specific_direction_and_does_not_enable_live_dis
     assert matrix('kimi-desktop', 'dsh')[0]['desktop_replay'] is None
 
 
+def test_codex_host_delivery_is_separate_from_migration_and_gui_restart():
+    replay = matrix('dsh', 'codex-desktop')[0]
+    assert replay['host_replay']['return_original'] and not replay['host_replay']['restart']
+    assert not replay['desktop_replay'] and not replay['host_live']
+    assert '宿主续聊（未重启）' in render([replay])
+    live = matrix('codex-desktop', 'codex-desktop')[0]
+    assert live['host_live']['sender'] == 'send_message_to_thread'
+    assert not live['host_live']['sends_automatically'] and not live['host_replay']
+    assert '宿主投递' in render([live])
+    assert not matrix('codex', 'codex-desktop')[0]['host_live']
+    returned = matrix('codex-desktop', 'aider')[0]
+    assert returned['host_return_replay']['return_branch'] == 'native'
+    assert not returned['host_return_replay']['delta_in_turn_list']
+    assert not returned['host_replay'] and not returned['desktop_replay']
+    assert '回原线程及分支续聊' in render([returned])
+    assert not matrix('aider', 'codex-desktop')[0]['host_return_replay']
+
+
 def test_invalid_aliases_raise_value_error():
     for kwargs in ({'source': 'not-registered'}, {'target': 'not-registered'}):
         try:

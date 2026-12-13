@@ -21,10 +21,16 @@ def _skill_text(host: str) -> str:
     entrypoint = _ps_quote(str((Path(__file__).resolve().parent / "mindcore.py").resolve()))
     prefix = f"& {executable} {entrypoint}"
     desktop = (
-        "\n在 Codex Desktop 内，用户明确授权向指定线程投递且选用官方应用工具时，先用 "
-        " `read_thread` 核对目标线程和项目。用 `send_message_to_thread` 投递一次，"
-        "通过 `wait_threads` 和 `read_thread` 核对同一线程的新轮次。只把该轮最终回复交还主控。"
-        "此路径由宿主执行，不生成 MindCore 后台任务。缺少授权或工具时说明条件并停止。\n"
+        "\n## Codex Desktop 官方工具原位投递\n\n"
+        "仅在用户明确授权向指定本地线程投递且选用官方应用工具时使用。先用 `read_thread` 核对目标 ID、"
+        "项目、状态 `idle` 和最近完成的轮次 ID。忙碌、未加载或目标不符时停止。\n\n"
+        f"用 `{prefix} call --to codex-desktop --mode live --session <目标线程ID> "
+        "--codex-app-turn <最近完成的轮次ID> --cwd <目标项目绝对路径> --caller <主控标识> --text <原文>` "
+        "登记收件。记下 job_id。此步骤没有发送消息。\n\n"
+        "仅在返回 host_action 为 `send_message_to_thread` 且任务仍在运行或排队时，复核目标仍空闲且轮次未变，"
+        "用官方 `send_message_to_thread` 向同一线程投递一次原文，沿用目标模型。"
+        "有冲突则取消收件。投递结果不明时不要重发。用 `job status` 收件，"
+        "再用 `read_thread` 核对完成的轮次 ID。只交还该轮的最终回复，读取后按调用方确认。\n"
         if host == "codex" else ""
     )
     return f'''---

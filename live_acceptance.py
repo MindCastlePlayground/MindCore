@@ -167,6 +167,25 @@ def test(args, folder):
     emit(step='return', originalPrefix=True, idempotent=True)
 
 
+def option_error(args):
+    """Reject Grok App modes that cannot use live_acceptance's generic isolation."""
+    if args.agent != 'grok-app':
+        return None
+    if args.isolate:
+        return ('grok-app has no isolated live runner; use '
+                'python -B -m unittest test_grok_app_runner for synthetic loopback validation, '
+                'or python -B test_grok_app_replay.py --dispatch for isolated App acceptance')
+    if args.transfer:
+        return ('grok-app does not support live_acceptance --transfer: migration requires an '
+                'explicit, closed isolated --target-home, then App access uses its independent '
+                'session-api.json. Use python -B test_grok_app_replay.py --window or '
+                'python -B test_grok_app_replay.py --window --summary for isolated native App acceptance')
+    if args.model:
+        return ('grok-app uses its configured App model and does not accept --model; '
+                'use python -B test_grok_app_runner.py for synthetic loopback validation')
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('agent', choices=Runner.DEFAULTS)
@@ -183,6 +202,9 @@ def main():
     parser.add_argument('--consume-queue', action='store_true',
                         help='test OpenCode inbox consumption using an isolated Go session')
     args = parser.parse_args()
+    error = option_error(args)
+    if error:
+        parser.error(error)
     if args.consume_queue and (args.agent not in ('opencode', 'opencode-desktop')
                                or not (args.model or '').startswith('opencode-go/')
                                or args.transfer or args.registered_target or args.compact != 'none' or args.long):

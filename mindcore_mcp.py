@@ -113,6 +113,7 @@ class Jobs:
         with self.connect() as database:
             row = database.execute('''SELECT job_id,caller,cwd,created,updated,status,session_id,
                                      json_extract(spec,'$.agent') AS agent,
+                                     json_extract(spec,'$.profile.transport') AS transport,
                                      json_extract(spec,'$.parent_job_id') AS parent_job_id,
                                      coalesce(json_extract(spec,'$.root_job_id'), job_id) AS root_job_id,
                                      json_extract(spec,'$.root_caller') AS root_caller,
@@ -220,9 +221,10 @@ class Server:
         'matrix': ('查询内置入口的静态迁移和调用能力。可按 source 与 target 筛选，不探测在线状态。',
                    {'source': 'string', 'target': 'string', 'local': 'boolean'}, ()),
         'dispatch': ('mode 可选 new 新建、resume 按 ID 续接、live 向已绑定的桌面原位投递。'
-                     '省略时沿用原有新建或续接语义。用 status 按 job_id 收取结果。', {
+                     'live 指定 codex_app_turn 时仅登记收件，须由已获授权的 Codex Desktop 宿主另行投递。'
+                     '省略模式时沿用原有新建或续接语义。用 status 按 job_id 收取结果。', {
             'agent': 'string', 'cwd': 'string', 'prompt': 'string', 'model': 'string', 'caller': 'string',
-            'mode': 'string', 'timeout': 'integer', 'parent_job_id': 'string',
+            'mode': 'string', 'timeout': 'integer', 'parent_job_id': 'string', 'codex_app_turn': 'string',
             'resume_job_id': 'string', 'resume_session': 'string', 'handoff': 'string', 'wake_caller': 'boolean',
         }, ('agent', 'cwd', 'prompt')),
         'status': ('按同一 job_id 查询状态、结果或待审批请求。wait_seconds 最长 15 秒。',
@@ -310,7 +312,16 @@ class Server:
             if model is None:
                 model = spec.get('model')
         self.validate_session(resume)
-        if mode == 'live':
+        if 'codex_app_turn' in args:
+            if mode != 'live' or name != 'codex-desktop' or not resume or not prompt.strip():
+                raise AgentError('codex_app_turn 仅用于指定 codex-desktop 线程和正文的 live 收件')
+            if args.get('wake_caller'):
+                raise AgentError('codex_app_turn 仅登记收件，不支持 wake_caller 自动续接主控')
+            from bridge.codex_app import prepare
+            profile = prepare(resume, cwd, args['codex_app_turn'])
+            args = {'caller': profile['sender'], **args}
+            resume = str(UUID(resume))
+        elif mode == 'live':
             profile, resume = self.live_profile(name, resume)
         else:
             profile = Runner.profile(name, self.profiles[name])
@@ -341,7 +352,12 @@ class Server:
                 raise AgentError('唤起路由只接受 resume 或 live')
             spec['wake_route'] = {'agent': agent, 'mode': caller_mode, 'cwd': str(caller_cwd), 'resume_session': session,
                                   'profile': caller_profile, 'model': caller_model}
-        return self.enqueue(self.store, spec)
+        result = self.enqueue(self.store, spec)
+        if 'codex_app_turn' in args:
+            result.update(host_action='send_message_to_thread', sent_by_mindcore=False,
+                          thread_id=resume, previous_turn_id=args['codex_app_turn'],
+                          instruction='仅登记收件。宿主须有用户明确授权，确认同一项目的目标仍空闲且轮次未变，再按原文投递一次。')
+        return result
 
     def live_profile(self, name, session):
         if name not in LIVE_TARGETS:
@@ -512,6 +528,7 @@ class TaskCLI:
         call.add_argument('--handoff', type=Path)
         call.add_argument('--timeout', type=int, help='原位投递等待秒数')
         call.add_argument('--bridge-home', type=Path, help='含 .local 绑定的目录')
+        call.add_argument('--codex-app-turn', help='用 Codex Desktop 最近完成的轮次 ID 登记收件，由宿主投递')
         session = call.add_mutually_exclusive_group()
         session.add_argument('--session', dest='resume_session')
         session.add_argument('--resume-job-id')
@@ -547,6 +564,8 @@ class TaskCLI:
             data = {key: value for key, value in vars(args).items() if key in fields and value is not None}
             roots = [Path.cwd().resolve()]
             if calling:
+                if args.codex_app_turn is not None and args.bridge_home:
+                    raise AgentError('请选择 Codex Desktop 宿主收件或 Bridge 管道绑定中的一种')
                 data['prompt'] = args.text if args.text is not None else args.file.read_text(encoding='utf-8')
                 data['cwd'] = str(args.cwd.resolve(strict=True))
                 roots.append(Path(data['cwd']))

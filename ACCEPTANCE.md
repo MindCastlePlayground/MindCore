@@ -46,15 +46,47 @@ WorkBuddy 以 ID 和文件作为来源合成验证，分别迁往 18 个目标�
 | Codex 0.177.1、Antigravity CLI 1.5.10、DSH、Grok Build CLI 1.0.92 | 原生模型通过迁入、同 ID 续聊和回迁。Grok 当前会话使用 `grok-4.7`，另一次调用超时 | 不推断桌面侧边栏和重启结果 |
 | OpenCode 2.4.2 | 默认模型通过新建和续接。Go `kimi-k3` 通过迁入续聊与回迁。以 OpenCode 为来源另测 DSH 回迁，原 ID 下一轮答对只出现在回迁增量里的口令，重导出角色和顺序正确，重复回迁后队列为空 | CLI 已消费。另在中控台中分别复查“已入队”和“已载入原会话历史”。未重启当前桌面 |
 | Codex、Kimi Code 2.3.1、Aider 0.86.2 | 分别使用 Go `gpt-6-luna`、`kimi-k3`、`kimi-k3` 通过迁入、续聊和回迁。Kimi 原生请求被拒。Aider 通过原历史文件恢复 | Go 额度单列。Aider 不提供原生会话 ID |
-| Codex Desktop 26.1209.2770.0 | 官方应用工具通过读取、向同一迁入线程投递和获得新轮次回复 | 旧 Bridge 管道报 `Codex pipe I/O failed`。未验证日常窗口重启 |
+| Codex Desktop 26.1209.2770.0 | DSH → Codex 的完整历史、仅摘要和超长输入均通过[宿主续聊、回原 ID 和回新分支](#codex-host)。前两组另验已加载线程的原位投递、收件和确认 | 旧 Bridge 管道报 `Codex pipe I/O failed`。未验证日常窗口重启 |
 | Kimi Desktop 1.4.3、DSH Desktop 0.2.3-alpha.2、OpenCode Desktop 2.4.2 | 三条迁入路径均通过[原生窗口续聊、重启与回迁](#desktop-replay)。每条各验完整历史和仅摘要 | 仅对应已测方向和独立配置。桌面使用 Go，CLI 原生计费结果另列 |
-| Claude Code 2.1.284、Claude Desktop Code 6.28899.6.0、Antigravity Desktop 2.40.0 | 三者的迁入材料均通过 Go 单独核验。Claude CLI 另以 `--model claude-opus-5-5 --effort medium` 接本地测试回环，恢复同一 ID，回环只向 Go 提交合成口令，答复写回原文件 | 原生 Claude 模型请求返回 400。回环仅作测试，参见 [Claude 网关的协议限制](https://code.claude.com/docs/en/llm-gateway-protocol)。材料验证不证明桌面接入、原生推理或生产网关可用 |
+| Claude Code 2.1.284、Claude Desktop Code 6.28899.6.0、Antigravity Desktop 2.40.0 | 三者的迁入材料均通过 Go 单独核验。Claude CLI 另以 `--model claude-opus-5-5 --effort medium` 接本地测试回环，恢复同一 ID，[完整历史和仅摘要](#claude-return)均用合成上下文答对口令，并回到 DSH 原 ID | 原生 Claude 模型请求返回 400。回环仅作测试，参见 [Claude 网关的协议限制](https://code.claude.com/docs/en/llm-gateway-protocol)。材料验证不证明桌面接入、原生推理或生产网关可用 |
 | Void 1.99.30044 | 合成 DSH → Void 在普通历史和只保留摘要两种模式下均通过。OpenAI 兼容测试服务核对完整的历史和问题，只把已核实的合成文字交给 Go `kimi-k3`。重启后答案仍在，返回 DSH 原 ID 仅追加一问一答，重复回迁原文件不变 | Void 使用独立配置。只有摘要时，历史标题在首次提问前显示 `""`。使用默认自定义模型设置曾出现截断，复测条件见下方 |
 | ZCode Desktop 3.14.5 自带运行时 0.16.9 | 合成 DSH → ZCode → DSH 完整历史、接收端仅摘要两种模式均按原生 ID 续聊并返回一问一答。回环只把核对过的合成文字交给 Go `kimi-k3`。后台新建、按任务 ID 续接原会话、收件与确认也通过 | 日常库只读，测试使用隔离配置。桌面启动日志两次提示最低版本 3.15.1，主窗口未能打开，侧栏显示、重启与原位投递均未通过验收 |
 | WorkBuddy 5.4.4 随包运行时 | DSH → WorkBuddy → DSH 完整历史及仅摘要均找回口令，增量回迁和重复回迁通过。后台新建、按任务 ID 续接同一 UUID、收件和确认通过 | 工具关闭。独立配置未登录，桌面启动约 20 秒后 `workbuddy.db` 的 `sessions` 表仍为空，未自动登记测试 JSONL。没有验证登录后的侧栏显示和原位投递 |
 | 四种只读来源、未配对 Grok App 及旧结构 ZCode | 用合成历史分别迁至 Aider，Go `kimi-k3` 六次均答对口令。另测 Grok Agents 口令只在压缩前的归档中，答复正确 | 验证接手端能使用历史。本项仅调用 Aider 接手端的模型 |
 | Grok App 0.2.50 | [真实宿主本地 API](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md) 新建、按任务 ID 续接同一侧栏会话、收件和确认均通过。回环另测项目不符、排队、超时和拒用旧预览 | [独立目录仍可能使用 CLI 认证](https://github.com/RongleCat/grok-app/blob/v0.2.50/src-tauri/src/agent_proc_home.rs)，未用日常账号测试 |
 | 后台任务 | Codex 显式 Go 新建、按任务 ID 续接同一线程、收件和确认。委派按主控和上级任务归档 | 插件包生成经过验证，未在各宿主启用。其余仅识别安装的桌面见[需求矩阵](REQUIREMENTS.md#matrix) |
+
+<a id="codex-host"></a>
+
+**Codex Desktop 宿主续聊和原位投递。** 本机 26.1209.2770.0 的官方应用工具能按 ID 读取迁入历史。首次读取状态为 `notLoaded`，在宿主里按 ID 续聊，问题不含口令。首次答对后，另外两次原位委派均先查到 `idle`，再通过 `call --mode live --codex-app-turn` 登记。官方 `send_message_to_thread` 发送要求小写回答的原文，MindCore 按主控线程、目标项目、迁入线程和新增轮次收件。`job status` 的轮次和答复与应用读取结果一致，`inbox` 各有一条，`ack` 后均为空。
+
+| DSH → Codex Desktop | Go 摘要用量 | Codex 首次续聊 | Codex 原位委派 | 本机 `.mindcore/` 证据目录 |
+| --- | ---: | ---: | ---: | --- |
+| 完整历史 | 无 | 23,993 | 24,403 | `cc-host-kqaph580` |
+| 迁后仅摘要 | 494 | 24,044 | 24,448 | `cc-host-7p084b_t` |
+| 超长单条消息，迁后仅摘要 | 8,630 | 24,230 | 未执行 | `cc-host-p7iqil22` |
+
+表中单位为 token。摘要为显式 Go `kimi-k3`，宿主首轮选用 `gpt-6-luna`，后续沿用线程设置。Codex 取本轮 `last_token_usage.total_tokens`，包括宿主附加上下文，不据此推算费用。三组都先回到不同的新 DSH 会话，再回原 ID。分支显式允许正文投影，原会话逐字节核对旧前缀。前两组各只新增两问两答，超长组只新增一问一答，重复回迁复用分支和原 ID，Codex 端记录未变化。未重启日常桌面，也未验收窗口侧栏。
+
+同一线程在应用工具中为空闲时，官方 CLI `app-server proxy` 连接的 0.177.4 守护进程返回 `notLoaded`，`thread/loaded/list` 为空。[App Server 文档](https://learn.chatgpt.com/docs/app-server)说明该列表反映当前服务内存中的线程。同一目录能读到记录，不足以证明两个入口控制着同一实例。现有管道失败时不会改用另一个服务恢复会话。
+
+<a id="codex-return"></a>
+
+**Codex Desktop → Aider → 原线程及原生分支。** 本机 `.mindcore/cc-project-i_pg19u6/reverse/`。桌面工具先核对合成线程可读且尚未加载。`before` 调用本端 Codex CLI 的 `gpt-6-luna`，输入 24,521、输出 41 个 token，其中输入有 11,264 个缓存 token。`--keep-recent 0` 只传一条摘要，`--compact-require` 核对公开项目名。Aider 使用 Go `kimi-k3` 回答原名，在本次提问中首次引入新项目名。Aider 此次用量未单列。
+
+先回原生分支，再回原 ID，各执行两次。首次分支写入后，旧校验未识别 `memories.instructions` 和 `plugins.recommendations`，报历史不一致。只对自动生成的开发者说明补充识别，保留用户输入和注入正文的冲突检查。复测复用已有分支，核对原线程历史前缀及重复回迁不变。两条线程均由宿主用 `gpt-6-luna` 续聊，问题不含项目名。两者都答出仅在 Aider 增量中出现的新名字，本轮用量分别为 35,390 和 35,458 个 token。重新解析原线程和分支，三组问答的角色和原文逐项匹配，分支按分叉时的父线程字节范围读取。
+
+**显示范围。** `thread/inject_items` 写入了模型上下文。两条线程的 `read_thread` 轮次列表都没有单列 Aider 那一问一答。能在原线程和分支继续工作已经实测，桌面逐条显示回迁消息仍有缺口。
+
+**摘要漏项。** 另一次 `.mindcore/cc-host-lyeqq06o/reverse/` 测试中，原生摘要只描述了“验证码”，省略了合成值。该次输入 24,523、输出 157 个 token。加入 `--compact-require` 后，重用原摘要复测，确认报告缺项、没有创建新目标、没有额外模型调用。检查仅用于公开非敏感文字。
+
+**定向检查。** 桌面收件、Bridge、插件、矩阵、MCP 重连、压缩、验收入口、Grok App 运行时、Claude 回环与旧快照兼容用例通过 85 项。两个需真实 Go 额度的 Claude 用例在常规测试中跳过，计费实测单列如下。
+
+<a id="claude-return"></a>
+
+**Claude Code CLI 2.1.284。** 用 `python -B test_claude_return_replay.py --scenario both --go-model kimi-k3` 实测 DSH → Claude CLI → 原 DSH。CLI 以 `--model claude-opus-5-5 --effort medium` 恢复迁入 ID，连接本地测试网关。网关核对 Claude 实际收到的合成历史或摘要，以及不含答案的问题，只把白名单文字交给 Go。推理来自 Go，未验证 Anthropic 原生额度或 Claude Desktop 窗口。
+
+完整历史续聊使用 208 个 Go token。首次仅摘要测试的压缩和续聊分别使用 407、309 个。检查两份原生记录（`.mindcore/claude-return-replay/3fbcf99f4cdc458db4f55a261cf53347/`）时，发现摘要后有 Claude 客户端生成的 `<synthetic>` 占位回复 `No response requested.`。旧逻辑将它作为额外一条助手消息带回。修正后单独复测 `--scenario summary`（`54799499eeda4dec995c4d37bb55902a/summary`），压缩 523、续聊 237。两种场景最终均核对回迁内容恰好为原问题和正确答案，保留原 ID、原字节前缀，重复回迁不重写。此前调试用量另计 2,014。
 
 <a id="desktop-replay"></a>
 
@@ -82,7 +114,7 @@ WorkBuddy 以 ID 和文件作为来源合成验证，分别迁往 18 个目标�
 
 桌面历史、压缩、快照兼容、分支、矩阵和中控台定向用例共通过 46 项。并发执行的回迁测试曾因时间戳相同共用目录，改为每次独占目录后，DSH 与 Kimi 双向回原会话均通过（`roundtrip-20261212T224844891576Z`、`roundtrip-20261212T224845052617Z`），另测回新会话 4/4（`run-20261212T224722833876Z`）。
 
-**其他桌面。** 本机 Claude Code 2.1.284 低于[官方 `--desktop --resume` 入口](https://code.claude.com/docs/en/desktop#coming-from-the-cli)要求的 2.1.285。链接打开和桌面内恢复另验，独立配置还需要[桌面进程使用同一目录](https://code.claude.com/docs/en/desktop#environment-variables-in-local-sessions)。Antigravity 独立配置还需[登录](https://antigravity.google/docs/install/)和[定位会话](https://antigravity.google/docs/search/)。把 CLI 会话导入为副本不能证明桌面打开了原 ID。
+**其他桌面。** 本机 Claude Code 2.1.284 低于[官方 `--desktop --resume` 入口](https://code.claude.com/docs/en/desktop#coming-from-the-cli)要求的 2.1.285。[桌面内 `/resume`](https://code.claude.com/docs/en/desktop#coming-from-the-cli) 是另一条可继续原会话的路径，须确认应用使用同一配置目录。桌面采用[第三方推理配置](https://code.claude.com/docs/en/llm-gateway-connect#desktop-app)，不能直接沿用 CLI 回环的 `ANTHROPIC_BASE_URL`。Antigravity 独立配置还需[登录](https://antigravity.google/docs/install/)和[定位会话](https://antigravity.google/docs/search/)。把 CLI 会话导入为副本不能证明桌面打开了原 ID。
 
 **Gemini App 只读迁出。** 用两条交错的合成聊天验证 `MyActivity.json`，选中的活动保留对象原文，源文件字节不变。另一条的标记未进入快照、迁入内容或压缩材料。迁出前和接收后两次真实 Go 摘要分别消耗 474 和 679 个 token，常规测试改用模拟响应逐项检查发送内容。另用 `python -B test_readonly_replay.py --run-go --go-model kimi-k3 --source gemini-app` 验证 Aider 续聊，单独计费。桌面和手机宽度的中控台截图在 `.mindcore/ui-dregodoy/takeout*.png`。未访问实际账号或验证 Gemini App 写回。
 
@@ -92,7 +124,11 @@ WorkBuddy 以 ID 和文件作为来源合成验证，分别迁往 18 个目标�
 
 **Void 摘要复测。** 本机版本为自定义模型默认设置了 4096 的上下文和 4096 的输出预留。实测界面仍有全文，模型请求却截断了摘要，首次验证因此拒绝转发。独立配置中通过 Advanced Settings 开启 Override model defaults，使用 `contextWindow=32768`、`reservedOutputTokenSpace=4096`、`supportsSystemMessage="system-role"`。复测收到单独的系统提示、完整助手摘要和用户问题。DSH 原 ID 为 `d10e80ce-0140-5b14-9f29-c1331358ff9d`，Void 线程为 `a4574a2f-d52f-5639-b13f-7519f2a6db8a`。成功这轮的接收后摘要和续聊分别消耗 411、249 个 Go token。截图保存在本机 `.mindcore/void-ui-fotqludq/reopened.png`。
 
-**长会话。** Antigravity CLI 迁出前由本端生成摘要，Codex 迁入后由目标端生成摘要，分别通过原生续聊。另以超过 38,000 字符的材料迁到 OpenCode，在 16,384 窗口预留 4,096，Go 共执行 5 次分块与合并请求。正式会话只载入预算内的投影，成功答对口令并回到原会话。原始签名、密文和工具记录随源快照保存。换账号、换 ID 后能否由原厂继续使用私有字段仍取决于各客户端。
+**长会话的两种预留量。** DSH → Codex Desktop 的超长组包含一条超过 39,000 字符的消息。目标窗口按 32,768 规划，给宿主和续聊预留 26,500。原文预算估值 39,780 超过可用 6,268，关闭压缩时拒绝写入，隔离目标没有创建。开启 `after` 后，摘要窗口 16,384，独立预留 4,096，输出 1,536。四次分块和一次合并的最大输入 10,708 字节，低于 10,752 的预算。正式会话只迁入一条估值 1,174 的摘要。包含宿主指令的首轮实际输入 24,215，输出 15。这里的窗口是测试设定的预算，未更改真实模型窗口。不同宿主应按实际附加开销预留。
+
+**迁前长会话。** `.mindcore/live/opencode-yfcaxpy7/transfer-p42dowbw/target.json` 记录了 Claude Code → OpenCode 使用 `before` 且明确选择 Go `kimi-k3` 的结果。分四块再合并，摘要调用共 9,830 个 Go token，单次输入最大 10,708 字节。目标会话仅含一条估值 1,136 的摘要，低于 12,288 的历史预算。OpenCode 按 ID 答对随机口令，回到 Claude 原 ID 保留旧字节，重复执行没有新增内容。
+
+**其他长会话。** Antigravity CLI 迁出前由本端生成摘要，Codex 迁入后由目标端生成摘要，分别通过原生续聊。另以超过 38,000 字符的材料迁到 OpenCode，在 16,384 窗口预留 4,096，Go 共执行 5 次分块与合并请求。正式会话只载入预算内的投影，成功答对口令并回到原会话。原始签名、密文和工具记录随源快照保存。换账号、换 ID 后能否由原厂继续使用私有字段仍取决于各客户端。
 
 ```powershell
 python -B test_transfer_matrix.py --workers 4 --timeout 120

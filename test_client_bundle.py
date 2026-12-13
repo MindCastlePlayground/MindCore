@@ -32,6 +32,8 @@ class ClientBundleTests(unittest.TestCase):
                 skills = list(output.rglob("SKILL.md"))
                 self.assertEqual(len(skills), 1)
                 content = skills[0].read_text(encoding="utf-8")
+                self.assertEqual("--codex-app-turn" in content, host == "codex")
+                self.assertEqual("此步骤没有发送消息" in content, host == "codex")
                 for required in (
                     "--mode new", "--mode resume", "--mode live", "job status",
                     "job inbox", "job ack", "matrix --local", "禁止静默替换",

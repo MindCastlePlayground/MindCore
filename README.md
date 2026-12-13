@@ -57,7 +57,23 @@ python mindcore.py bridge doctor
 python mindcore.py call --mode live --to claude-desktop --session $claudeSession --text '请补充测试结论'
 ```
 
-Codex 单端绑定使用 `--codex-pipe` 与 `--codex-thread`。当前本机旧管道探测失败，官方 Codex 应用工具单独通过同线程投递测试。`live` 失败会返回错误，用户需自行决定是否改用后台续接。
+Codex 旧管道绑定使用 `--codex-pipe` 与 `--codex-thread`。当前本机旧管道探测失败。`live` 失败会返回错误，用户可自行决定是否改用后台续接。
+
+### 在 Codex Desktop 内向另一个已打开的线程发任务
+
+这是 Codex 官方工具和 MindCore 配合使用的路径。**发送由桌面宿主完成，MindCore 负责登记、核对和收件。** 需要用户明确授权，发起端须能使用 `read_thread` 和 `send_message_to_thread`，且当前进程有宿主提供的 `CODEX_THREAD_ID`。仅支持本机可读取的目标会话。插件生成命令见 `python mindcore.py plugin --help`。
+
+1. 用 `read_thread` 核对目标线程、项目、最近已完成的轮次 ID 和 `idle` 状态。`notLoaded` 表示尚未加载，需要另选按 ID 续接。不要向忙碌线程插入任务。
+2. 在主控线程中执行下面的命令登记收件。MCP 的 `dispatch` 对应字段为 `codex_app_turn`。该参数与旧管道的 `--bridge-home` 互斥，且不能同时请求 `wake_caller` 自动续接主控。
+
+```powershell
+python mindcore.py call --to codex-desktop --mode live --session $targetId --codex-app-turn $lastTurnId --cwd $project --caller $caller --text $task
+```
+
+3. 记录 `job_id`。返回 `sent_by_mindcore=false` 和 `host_action=send_message_to_thread` 时，任务尚未发送。确认任务仍在等待，目标线程仍空闲且轮次未变，再由桌面工具向同一 ID 投递一次 `$task` 原文，沿用目标模型。目标有变就取消收件。
+4. 用 `job status` 查结果，核对返回的轮次与桌面一致，再通过 `job inbox` 和 `job ack` 收件、确认。默认等待 300 秒。取消仅停止等待，超时或发送结果不明时请先检查原线程，避免重复计费。
+
+收件只接受登记后紧接着的新一轮。发起线程、任务原文和目标线程均须匹配，最终答复与该轮结束事件一致才会记为完成。当前只验证了[本机两条合成线程](ACCEPTANCE.md#codex-host)，独立命令行无法替桌面宿主发送。
 
 ### 选择计费渠道
 
@@ -225,7 +241,7 @@ OpenCode 目标要求 `--model provider/model`，请填客户端中的实际模�
 python mindcore.py transfer --from claude-code --session $claudeId --to opencode-desktop --model $model --backup-dir .mindcore\backups
 ```
 
-Antigravity CLI 默认使用 `~/.gemini/antigravity-cli`。使用 `agy --app-data-dir <名称>` 的命名配置时，把对应的 `~/.gemini/<名称>` 作为迁移的源或目标目录。Grok Build 默认使用 `~/.grok`，也接受 `GROK_HOME`。Grok 的原生压缩摘要可能存于会话目录下的 `compaction_checkpoints`。提供原目录中的 `updates.jsonl` 可以一起读取和备份这些检查点。[Antigravity CLI 恢复会话](https://antigravity.google/docs/cli/commands/resume) · [Grok Build 会话文档](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/17-sessions.md)
+Antigravity CLI 默认使用 `~/.gemini/antigravity-cli`。本机路径含 `1.1.22`，但 `agy --version` 返回 `1.5.10`，帮助中列出 `--conversation`，未列出 `--app-data-dir`。使用自定义目录时请显式向 MindCore 提供 `--source-home` 或 `--target-home`，再核对实际客户端使用的目录。Grok Build 默认使用 `~/.grok`，也接受 `GROK_HOME`。Grok 的原生压缩摘要可能存于会话目录下的 `compaction_checkpoints`。提供原目录中的 `updates.jsonl` 可以一起读取和备份这些检查点。[Antigravity CLI 恢复会话](https://antigravity.google/docs/cli/commands/resume) · [Grok Build 会话文档](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/17-sessions.md)
 
 Gemini CLI 的源目录和目标目录默认为 `~/.gemini`。设置 `GEMINI_CLI_HOME` 时，使用该目录下的 `.gemini`。从独立日志或缺少项目索引的旧目录读取时，传入 `--project` 指定工作区。压缩摘要和空压缩点保存为 Gemini 历史记录，以便重开后仍可读且可进入模型上下文。旧版完整 JSON 可迁出。需要回迁时，先用新版 Gemini CLI 打开旧会话，生成 JSONL 后再启动迁移。[Gemini CLI 会话管理](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/session-management.md)
 
@@ -234,7 +250,7 @@ python mindcore.py transfer --from agy --session $agyId --to grok --backup-dir .
 python mindcore.py transfer --from grok --session $grokId --to codex --backup-dir .mindcore\backups
 ```
 
-迁移保留用户和助手正文、压缩位置及可读摘要。Codex 应用转发到其他会话的用户消息也会按原顺序迁移。Codex 本地压缩摘要会与同一轮次的重复输出合并，只有加密内容的压缩段会携带压缩位置。Claude Code 的原生 `/compact` 边界和摘要合为一条压缩记录，命令回显保留在源备份里。各客户端按其原生格式呈现压缩记录。源文件中的工具事件、图片和私有思考随原文件保存在本次操作目录的 `source` 下。相同源文件和目标项目重跑，沿用同一备份目录可复用已有导入。缺少 Codex 转发消息或包含重复压缩摘要的旧导入，可以重跑原迁移生成修正后的会话。
+迁移保留用户和助手正文、压缩位置及可读摘要。Codex 应用转发到其他会话的用户消息也会按原顺序迁移。Codex 本地压缩摘要会与同一轮次的重复输出合并，只有加密内容的压缩段会携带压缩位置。Claude Code 的原生 `/compact` 边界和摘要合为一条压缩记录，命令回显保留在源备份里。Claude 客户端标为 `<synthetic>` 的 `No response requested.` 占位行保留在原件中，新迁移会从正文中去掉这一行。同名用户发言和模型回复照常保留。旧回执沿用旧规则，重新迁移可创建修正后的记录。各客户端按其原生格式呈现压缩记录。源文件中的工具事件、图片和私有思考随原文件保存在本次操作目录的 `source` 下。相同源文件和目标项目重跑，沿用同一备份目录可复用已有导入。缺少 Codex 转发消息或包含重复压缩摘要的旧导入，可以重跑原迁移生成修正后的会话。
 
 ### 多目录项目和长会话
 
@@ -247,10 +263,14 @@ python mindcore.py transfer --from dsh --session $dshId --to codex --compact aft
 
 - `none` 为默认值，不发起摘要推理。CLI 只有显式指定 `--context-window` 才拦截超出预算的原文，兼容旧脚本。中控台默认传 32768。
 - `before` 由源端做摘要，`after` 在接收区暂存后由目标端做摘要。默认使用相应端的运行时和账号，显式选择 Go 改用 Go 额度。原始快照、缓存和暂存材料含私有数据，请保管好备份目录。
-- `--compact-window` 设摘要模型窗口，默认同目标窗口。`--compact-output` 默认 1536，`--keep-recent` 最多保留 4 条近文。按 UTF-8 字节和每条记录额外 96 的开销估算，给系统、工具及下一轮预留空间。原生客户端还有额外包装开销，实际窗口应按选用的模型设置。
+- `--context-window` 减去 `--reserve-tokens` 是可迁入的历史预算。应为目标端的系统指令、工具、下一次提问和回答留足空间。用 UTF-8 字节数加每条记录 96 的开销保守估算历史大小，`--keep-recent` 默认最多保留 4 条近文。
+- `--compact-window` 是摘要模型窗口，默认同目标窗口。单次摘要输入预算还要扣除 `--compact-reserve-tokens`（默认沿用 `--reserve-tokens`）和 `--compact-output`（默认 1536）。两个客户端附带的系统内容可能相差很大。比如目标窗口 32,768、预留 26,500，能放 6,268 的历史。另给摘要模型 16,384 的窗口、4,096 的预留，每次可提交 10,752 的材料。按实际客户端开销设置，窗口参数不会修改模型本身。
+- 需要接手端继续使用某个公开工单号时，可加 `--compact-require MC-502`，多项可重复指定。系统先在迁出正文中逐项查找，生成或复用摘要后再检查将要导入的摘要和近文。每项须在一条记录内原样出现，区分大小写。缺项会停止写入，错误只给出序号。参数不会额外发给模型。请勿把密钥等敏感信息放进命令行。若缓存的摘要漏项，可调整保留的近文范围、切换摘要模型，或在目标预算允许时关闭压缩。
 - 单条超长消息也会切分。先分块摘要，再逐层合并，达标后才创建可续聊会话。摘要不收敛、空答复、接口报错都会停止。用相同参数和备份目录重跑可复用已校验的摘要。`target.json` 的 `compaction` 记录计费端、分块、缓存与可用的用量数据。
 
 ## 把续聊内容迁回原会话
+
+**Codex 桌面回迁会写入模型可用的上下文。** [经 Aider 接手后回迁的实测](ACCEPTANCE.md#codex-return)中，原线程和新分支都能回答只出现在回迁材料里的问题。宿主的轮次列表没有单列这部分问答，需要逐条查阅时请保留接手端历史。
 
 从 Claude Code、Claude Desktop 的 Code 会话、Codex、OpenCode 2.x、DSH v4、Kimi Code、Antigravity CLI / Desktop、Grok Build CLI、Void、ZCode、WorkBuddy 的独立配置、Aider 或 Gemini CLI JSONL 迁出后，记下 `transfer` 输出的“本次操作记录”目录。关闭原会话和目标会话后，用该目录把新增正文和压缩段回迁到原会话。
 
