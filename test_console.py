@@ -367,3 +367,96 @@ def test_grok_ide_target_receipts_are_bound_to_console_profile(tmp_path):
     assert '启动时指定的独立配置' in response['message']
     assert '2 轮完整公开问答' in response['message']
     assert '窗口显示待验证' in response['message']
+
+
+@pytest.fixture
+def grok_installations():
+    with patch('agent_matrix.inventory', return_value={'dsh': {}, 'grok-ide': {}, 'grok-agents': {}}):
+        yield
+
+
+def test_grok_agents_console_passes_profile_and_rejects_compressed_target(tmp_path, grok_installations):
+    home = tmp_path / 'agents-home'
+    home.mkdir()
+    project = tmp_path / 'project'
+    project.mkdir()
+    view = Console(Jobs(tmp_path / 'jobs.db'), project, tmp_path / 'backup', grok_agents_home=home)
+    assert view.state()['grokAgentsProfile'] is True
+    command = view.command('transfer', {'source': 'dsh', 'target': 'grok-agents',
+                                        'compact': 'none', 'session': 'demo'})[0]
+    assert command[command.index('--target-home') + 1] == str(home.resolve())
+    assert not any(arg.startswith('--model=') for arg in command)
+    with pytest.raises(ValueError, match='不支持压缩'):
+        view.command('transfer', {'source': 'dsh', 'target': 'grok-agents',
+                                  'compact': 'before', 'session': 'demo'})
+
+
+def test_grok_agents_console_passes_source_profile(tmp_path, grok_installations):
+    home = tmp_path / 'agents-home'
+    home.mkdir()
+    project = tmp_path / 'project'
+    project.mkdir()
+    view = Console(Jobs(tmp_path / 'jobs.db'), project, tmp_path / 'backup', grok_agents_home=home)
+    command = view.command('transfer', {'source': 'grok-agents', 'target': 'dsh',
+                                        'compact': 'before', 'session': 'demo'})[0]
+    assert command[command.index('--source-home') + 1] == str(home.resolve())
+
+
+@pytest.mark.parametrize(('direction', 'mismatch'), [
+    ('agents-to-ide', 'source-home'), ('agents-to-ide', 'session-id'),
+    ('agents-to-ide', 'target-home'), ('ide-to-agents', 'source-home'),
+    ('ide-to-agents', 'target-home'),
+])
+def test_grok_agents_and_ide_returns_require_matching_receipt_bindings(tmp_path, direction, mismatch, grok_installations):
+    from grok_agents_return import DATABASE, SESSIONS
+    from cursor_return import DB
+    from test_cursor_archive import native_fixture
+
+    project = tmp_path / 'project'
+    project.mkdir()
+    agents_home = tmp_path / 'agents-home'
+    agents_home.mkdir()
+    other_agents_home = tmp_path / 'other-agents-home'
+    other_agents_home.mkdir()
+    ide_home, *_ = native_fixture(tmp_path / 'ide-home')
+    other_ide_home, *_ = native_fixture(tmp_path / 'other-ide-home')
+    backups = tmp_path / 'backup'
+    backups.mkdir()
+
+    if direction == 'agents-to-ide':
+        source, target, session_id = 'grok-agents', 'grok-ide', 'agents-session'
+        source_home, target_home = agents_home, ide_home
+        original_file = agents_home / SESSIONS / session_id / DATABASE
+        state_key, state = 'grokAgentsState', {'issues': {}}
+        source_home_key = 'originalGrokAgentsHome'
+    else:
+        source, target, session_id = 'grok-ide', 'grok-agents', 'ide-session'
+        source_home, target_home = ide_home, agents_home
+        original_file = ide_home / DB
+        state_key, state = 'grokIdeState', {'issues': {}}
+        source_home_key = 'originalCursorHome'
+
+    def receipt(name, bad=None):
+        migration = backups / name
+        migration.mkdir()
+        bound_source = other_agents_home if direction == 'agents-to-ide' else other_ide_home
+        bound_target = other_ide_home if target == 'grok-ide' else other_agents_home
+        bound_id = 'different-session' if bad == 'session-id' else session_id
+        point = {'project': str(project), 'originalFile': str(original_file),
+                 source_home_key: str(bound_source if bad == 'source-home' else source_home),
+                 'targetHome': str(bound_target if bad == 'target-home' else target_home)}
+        data = {'sourceProvider': source, 'provider': target, 'sourceSessionId': bound_id,
+                'sessionId': 'target-session', 'targetHome': point['targetHome'],
+                'projectMapping': {'primary': str(project)}, state_key: state, 'returnPoint': point}
+        (migration / 'target.json').write_text(json.dumps(data))
+        return migration
+
+    valid = receipt('transfer-valid')
+    invalid = receipt('transfer-invalid', mismatch)
+    kwargs = {'grok_agents_home': agents_home, 'grok_ide_home': ide_home}
+    view = Console(Jobs(tmp_path / f'{direction}-{mismatch}.db'), project, backups, **kwargs)
+    records = {row['name']: row for row in view.transfers()}
+    assert records[valid.name]['canReturn'] is True
+    assert records[invalid.name]['canReturn'] is False
+    with pytest.raises(ValueError, match='未找到可回迁'):
+        view.command('return', {'name': invalid.name, 'destination': 'original'})

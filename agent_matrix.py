@@ -38,12 +38,12 @@ DISPATCH_DESKTOP_REPLAYS = {
 
 FILE_ONLY = {'trae-ide': 'vscode-chat-export.chat.json',
              'gemini-app': 'takeout-myactivity.json-and-chat-id'}
-READ_ONLY = {'grok-agents': 'agent-host-session-id',
-             **dict.fromkeys(FILE_ONLY)}
-TEXT_PAIR_TARGETS = ('grok-ide',)
+READ_ONLY = dict.fromkeys(FILE_ONLY)
+TEXT_PAIR_TARGETS = ('grok-ide', 'grok-agents')
 OFFLINE_TARGETS = ('void', 'zcode', 'workbuddy', 'grok-app', *TEXT_PAIR_TARGETS)
 PROFILE_TARGETS = ('agy-desktop', *OFFLINE_TARGETS)
 ID_CONDITIONS = {**READ_ONLY, 'grok-app': 'grok-app-sidebar-id',
+                 'grok-agents': 'agent-host-session-id',
                  'grok-ide': 'cursor-composer-id-in-state.vscdb',
                  'void': 'void-thread-id-in-state.vscdb', 'workbuddy': 'project-jsonl-uuid',
                  'zcode': 'zcode-session-id-in-db.sqlite', 'aider': 'aider-file-path-handle'}
@@ -117,10 +117,11 @@ def matrix(source=None, target=None, *, local=False):
                 'source_id_condition': ID_CONDITIONS.get(src),
                 'requires_linked_cli': src == 'grok-app' and returning,
                 'return_condition': ('explicit-offline-source-home+intact-state+complete-text-turns'
-                                     if src == 'grok-ide' and returning else
+                                     if src in TEXT_PAIR_TARGETS and returning else
                                      'explicit-offline-source-home' if src in OFFLINE_TARGETS and returning else None),
                 'target_condition': ('explicit-offline-target-home+registered-project+complete-text-turns'
                                      if dst == 'grok-ide' else
+                                     'explicit-offline-target-home+complete-text-turns' if dst == 'grok-agents' else
                                      'explicit-offline-target-home' if dst in OFFLINE_TARGETS else None),
                 'source_read_only': src in READ_ONLY,
                 'compact_before': compact_options(src) if can_compact else [],
@@ -182,6 +183,8 @@ def render(rows):
     lines = ['Agent 能力矩阵（静态代码能力。桌面复验按迁移方向记录。委派后可见仅验证目标端。版本均为历史实测）']
     if any('grok-ide' in (r['source'], r['target']) and r['relation'] != 'unverified' for r in rows):
         lines.append('Grok Build IDE 仅向已关闭的独立配置写入完整问答。迁入需同项目登记，回原 ID 需原生状态完整，新分支仅复制公开问答。')
+    if any('grok-agents' in (r['source'], r['target']) and r['relation'] != 'unverified' for r in rows):
+        lines.append('Agents Window 仅在已关闭的独立配置写入完整问答。回原 ID 需完整的 Agent Host v2 原生状态。')
     headers = ('来源', '目标', '迁移', '回迁', '新建', '续接', '原位', '双端协作', '后台协议', '桌面复验', '委派后可见')
     relation_labels = {'clone': '克隆', 'shared-storage': '同格式', 'cross-storage': '跨存储',
                        'unverified': '待核', 'separate-homes': '分库存储'}
@@ -190,10 +193,10 @@ def render(rows):
         relation = relation_labels[row['relation']]
         if row.get('source_file_condition') and row['relation'] != 'unverified':
             relation = '导出文件及聊天 ID' if row['source'] == 'gemini-app' else '仅导出文件'
-        if row['target'] == 'grok-ide' and row['relation'] != 'unverified':
+        if row['target'] in TEXT_PAIR_TARGETS and row['relation'] != 'unverified':
             relation += '·仅问答'
         data.append((row['source'], row['target'], relation,
-                     '独立库问答' if row['source'] == 'grok-ide' and row['return_mode'] else
+                     '独立库问答' if row['source'] in TEXT_PAIR_TARGETS and row['return_mode'] else
                      {'opencode:queue': '排队', 'append': '追加', None: '—'}[row['return_mode']],
                      '是' if row['new'] else '否',
                      '是' if row['native_resume_by_id'] else '按文件' if row['resume'] else '否',

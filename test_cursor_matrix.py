@@ -1,4 +1,4 @@
-"""Opt-in offline round trips from an intact IDE snapshot to installed targets."""
+"""Opt-in offline round trips from Grok Build IDE or Agents Window to installed targets."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -15,16 +15,36 @@ from test_roundtrip_matrix import DELTA, append_target
 from test_transfer_matrix import (ROOT, STORAGE, TARGET_ALIASES, OPEN_CODE_MODEL, canonical,
                                   run_cli, safe_env, target_raw)
 from test_zcode_store_fixture import init_zcode_home
+from grok_agents_history import GrokAgentsHistory
+from grok_agents_return import import_rows as import_agents_rows
+from session_flow import SessionFlow
 
 
-def exercise(root, alias, cli):
+def exercise(root, alias, cli, endpoint="grok-ide"):
     case = root / alias
     project = case / "project"
     project.mkdir(parents=True)
-    home, db, session, _ = native_fixture(case)
-    workspace = home / "User/workspaceStorage/workspace-fixture/workspace.json"
-    workspace.write_text(json.dumps({"folder": project.as_uri()}), encoding="utf-8")
-    before = inspect(home, session)
+    if endpoint == "grok-ide":
+        home, db, session, _ = native_fixture(case)
+        workspace = home / "User/workspaceStorage/workspace-fixture/workspace.json"
+        workspace.write_text(json.dumps({"folder": project.as_uri()}), encoding="utf-8")
+        before = inspect(home, session)
+    else:
+        home = case / "agents"
+        home.mkdir()
+        seed_rows = [SessionFlow.row("agent-user", "user", "Synthetic agent question."),
+                     SessionFlow.row("agent-assistant", "assistant", "Synthetic agent answer.")]
+        session, session_dir = import_agents_rows(home, project, seed_rows,
+                                                  "synthetic-agent-session", "Synthetic Agents Window")
+        db = session_dir / "session.sqlite"
+        raw, _, _ = GrokAgentsHistory.source(home, session)
+        before = (raw, project, GrokAgentsHistory.parse(raw, session)[1])
+
+    def source_state():
+        if endpoint == "grok-ide":
+            return inspect(home, session)
+        raw, found_project, _ = GrokAgentsHistory.source(home, session)
+        return raw, found_project, GrokAgentsHistory.parse(raw, session)[1]
     target = case / "target"
     if alias == "zcode":
         init_zcode_home(target)
@@ -42,19 +62,23 @@ def exercise(root, alias, cli):
         return path.parent, json.loads(path.read_bytes())
 
     options = ["--model", OPEN_CODE_MODEL, "--opencode-cli", cli] if STORAGE[alias] == "opencode" else []
-    migration, receipt = command("send", "transfer", "--from", "grok-ide", "--session", session,
+    migration, receipt = command("send", "transfer", "--from", endpoint, "--session", session,
                                  "--source-home", home, "--project", project, "--to", alias,
                                  "--target-home", target, *options)
-    assert "returnPoint" in receipt and inspect(home, session) == before
+    assert "returnPoint" in receipt and source_state() == before
     target_id = receipt.get("sessionId") or receipt["threadId"]
     original, _ = target_raw(alias, receipt, target, project, cli, 90)
     append_target(STORAGE_ALIAS[STORAGE[alias]], target, receipt, target_id, project,
                   original, case / "append", 90, cli, delta=DELTA[:2])
     args = ["return", "--migration", migration]
     command("original", *args)
-    current = inspect(home, session)
-    assert current[3][:2] == before[3] and current[4] == before[4]
-    assert canonical(current[3][2:]) == canonical(DELTA[:2])
+    current = source_state()
+    if endpoint == "grok-ide":
+        assert current[3][:2] == before[3] and current[4] == before[4]
+        assert canonical(current[3][2:]) == canonical(DELTA[:2])
+    else:
+        assert canonical(current[2][:2]) == canonical(before[2])
+        assert canonical(current[2][2:]) == canonical(DELTA[:2])
     first = db.read_bytes()
     command("repeat", *args)
     assert db.read_bytes() == first
@@ -62,14 +86,19 @@ def exercise(root, alias, cli):
     _, branch = command("branch", *branch_args)
     _, repeat = command("branch-repeat", *branch_args)
     assert branch["sessionId"] == repeat["sessionId"] != session
-    assert canonical(inspect(home, branch["sessionId"])[3]) == canonical(current[3])
-    assert inspect(home, session) == current
+    if endpoint == "grok-ide":
+        assert canonical(inspect(home, branch["sessionId"])[3]) == canonical(current[3])
+    else:
+        raw, _, _ = GrokAgentsHistory.source(home, branch["sessionId"])
+        assert canonical(GrokAgentsHistory.parse(raw, branch["sessionId"])[1]) == canonical(current[2])
+    assert source_state() == current
     print(alias, "OK", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=TARGET_ALIASES, action="append")
+    parser.add_argument("--endpoint", choices=("grok-agents", "grok-ide"), default="grok-ide")
     args = parser.parse_args()
     clients = inventory()
     targets = args.target or [a for a in TARGET_ALIASES if a in clients]
@@ -80,7 +109,7 @@ if __name__ == "__main__":
     print(root.name, len(targets), "targets", flush=True)
     failures = []
     with ThreadPoolExecutor(max_workers=3) as pool:
-        futures = {alias: pool.submit(exercise, root, alias, cli) for alias in dict.fromkeys(targets)}
+        futures = {alias: pool.submit(exercise, root, alias, cli, args.endpoint) for alias in dict.fromkeys(targets)}
         for alias, future in futures.items():
             try:
                 future.result()

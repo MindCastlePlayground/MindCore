@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from uuid import UUID
 
-from agent_matrix import CLIENTS, PROFILE_TARGETS, READ_ONLY, matrix, render
+from agent_matrix import CLIENTS, PROFILE_TARGETS, READ_ONLY, TEXT_PAIR_TARGETS, matrix, render
 from agent_runner import AgentError, MINDCORE_VERSION, Runner
 from agy_session import AgySession
 from aider_session import AiderSession
@@ -608,11 +608,12 @@ class PortableMigration:
 
     @classmethod
     def send(cls, args):
-        if args.target == 'grok-ide':
+        if args.target in TEXT_PAIR_TARGETS:
+            label = 'Grok Build IDE' if args.target == 'grok-ide' else 'Agents Window'
             if getattr(args, 'compact', 'none') != 'none':
-                raise ValueError('Grok Build IDE 暂不能接收压缩记录，未调用摘要模型')
+                raise ValueError(f'{label} 暂不能接收压缩记录，未调用摘要模型')
             if args.model:
-                raise ValueError('Grok Build IDE 迁入只写入问答，不能指定模型')
+                raise ValueError(f'{label} 迁入只写入问答，不能指定模型')
         if args.target == 'zcode':
             cls.session_home('zcode', args.target_home)
             ZCodeHistory.selection(args.model)
@@ -675,7 +676,14 @@ class PortableMigration:
         if compaction:
             identity_parts.extend([compaction['mode'], cls.history_digest(rows)])
         identity = json.dumps(identity_parts, ensure_ascii=False)
-        if args.target == 'grok-ide':
+        if args.target == 'grok-agents':
+            from grok_agents_return import import_rows
+            session, folder = import_rows(args.target_home, project, rows, identity, title)
+            home = args.target_home.resolve()
+            result = {'sessionId': session, 'path': str(folder / 'session.sqlite'), 'targetHome': str(home),
+                      'textAndCompactRows': len(rows), 'grokAgentsProjection': 'complete-text-turns-only'}
+            print(f'Agents Window 独立库会话 {session}，{len(rows) // 2} 轮公开问答，窗口显示待验证')
+        elif args.target == 'grok-ide':
             from cursor_return import import_rows
             session, path = import_rows(args.target_home, project, rows, identity, title)
             home = args.target_home.resolve()
@@ -726,6 +734,12 @@ class PortableMigration:
                    'sourceProvider': args.provider, 'sourceSessionId': data['native_session_id']}
         if ide_state is not None:
             receipt['grokIdeState'] = ide_state
+        if args.provider == 'grok-agents':
+            from grok_agents_return import state_report
+            receipt['grokAgentsState'] = state_report(
+                None if args.source_file else args.source_home, data['native_session_id'])
+            if receipt['grokAgentsState']['issues']:
+                print('Agents Window 未提供可写的独立原生状态，本次仅迁出。', file=sys.stderr)
         if args.target == 'zcode':
             receipt['zcodeModelSelection'] = ZCodeHistory.selection(args.model)
             print('ZCode 模型已登记，推理级别 high' if args.model else '在 ZCode 中选择模型后才能续聊')
@@ -779,7 +793,11 @@ class PortableMigration:
         kind = SessionFlow.FORMATS[provider]
         session = receipt.get('sessionId') or receipt['threadId']
         home = Path(locator['targetHome']) if locator.get('targetHome') else None
-        if kind == 'cursor':
+        if kind == 'grok-agents':
+            from grok_agents_return import target_history
+            raw = target_history(home, session, Path(locator['project']))
+            hint = session
+        elif kind == 'cursor':
             from cursor_archive import state_report
             from cursor_history import CursorHistory
             from cursor_return import independent
@@ -820,7 +838,9 @@ class PortableMigration:
     @classmethod
     def save_return_point(cls, args, receipt, data, source, home, project, projected=None):
         kind = SessionFlow.FORMATS[data['provider']]
-        if kind not in ('codex', 'claude', 'opencode', 'cursor') and kind not in cls.RETURN_ADAPTERS:
+        if kind not in ('codex', 'claude', 'opencode', 'cursor', 'grok-agents') and kind not in cls.RETURN_ADAPTERS:
+            return
+        if kind == 'grok-agents' and receipt['grokAgentsState']['issues']:
             return
         if kind == 'cursor':
             from cursor_return import independent
@@ -862,7 +882,13 @@ class PortableMigration:
             if (not args.source_file or desktop_index
                     or source.resolve().parent.parent == claude_home / 'projects'):
                 locator['originalFile'] = str(source.resolve())
-        if kind == 'cursor':
+        if kind == 'grok-agents':
+            from grok_agents_return import SESSIONS, DATABASE
+            root = args.source_home.resolve()
+            locator['originalGrokAgentsHome'] = str(root)
+            locator['originalFile'] = str(root / SESSIONS / data['native_session_id'] / DATABASE)
+            locator['deltaCondition'] = 'complete-text-turns-only'
+        elif kind == 'cursor':
             from cursor_return import DB
             locator['originalCursorHome'] = str(args.source_home.resolve())
             locator['originalFile'] = str(args.source_home.resolve() / DB)
@@ -939,7 +965,7 @@ class PortableMigration:
             args.original = args.migration / 'source' / 'session.json'
         source = SessionFlow.verify(args.original)
         provider = SessionFlow.FORMATS[source['provider']]
-        if provider not in ('codex', 'claude', 'opencode', 'cursor') and provider not in cls.RETURN_ADAPTERS:
+        if provider not in ('codex', 'claude', 'opencode', 'cursor', 'grok-agents') and provider not in cls.RETURN_ADAPTERS:
             raise ValueError('此来源尚未支持写回原会话，支持情况见 matrix')
         if source['invalid_lines']:
             raise ValueError('来源存在无法解析的记录，请检查快照')
@@ -969,13 +995,19 @@ class PortableMigration:
             state = '已入队，原会话下次发言时载入' if delivery['state'] == 'queued' else '已载入原会话历史'
             print(f'原 OpenCode 会话 {session} 的 {len(rows)} 项续聊记录{state}')
             return 0
-        if provider == 'cursor':
-            from cursor_return import return_original
-            path = return_original(args.original_file, args.original, session, delta['records'], run)
+        if provider in ('cursor', 'grok-agents'):
+            if provider == 'cursor':
+                from cursor_return import return_original
+                path = return_original(args.original_file, args.original, session, delta['records'], run)
+                label = 'Grok Build IDE'
+            else:
+                from grok_agents_return import return_original
+                path = return_original(args.original_file, original, session, delta['records'], run)
+                label = 'Agents Window'
             Archive.json(run / 'target.json', {'sessionId': session, 'path': str(path),
                                                'textAndCompactRows': len(delta['records']),
                                                'previousHistorySha256': source['raw_sha256']})
-            print(f'Grok Build IDE 原会话 {session} 已核对 {len(delta["records"]) // 2} 轮续聊')
+            print(f'{label} 原会话 {session} 已核对 {len(delta["records"]) // 2} 轮续聊')
             return 0
         if provider in cls.RETURN_ADAPTERS:
             rows = delta['records']
@@ -1232,9 +1264,10 @@ class Cli:
         capabilities.add_argument('--to', dest='target')
         capabilities.add_argument('--local', action='store_true', help='仅列本机发现的入口，含待核应用')
         commands.add_parser('inventory', help='查看本机 CLI 和桌面入口及登记版本')
-        ide_restore = commands.add_parser('restore-grok-ide', help='从迁出快照恢复到全新的独立 Grok Build IDE 目录')
-        ide_restore.add_argument('--snapshot', type=Path, required=True, help='迁出时的 source/session.json')
-        ide_restore.add_argument('--target-home', type=Path, required=True, help='尚不存在的独立用户数据目录')
+        for endpoint, label in (('grok-ide', 'Grok Build IDE'), ('grok-agents', 'Agents Window')):
+            restore = commands.add_parser('restore-' + endpoint, help=f'从迁出快照恢复到全新的独立 {label} 目录')
+            restore.add_argument('--snapshot', type=Path, required=True, help='迁出时的 source/session.json')
+            restore.add_argument('--target-home', type=Path, required=True, help='尚不存在的独立用户数据目录')
         wb_index = commands.add_parser('workbuddy-index', help='在已关闭的独立配置中登记一条 WorkBuddy 会话')
         wb_index.add_argument('--home', type=Path, required=True, help='WorkBuddy 独立配置根目录')
         wb_index.add_argument('--session', required=True, help='已迁入或委派完成的会话 UUID')
@@ -1250,6 +1283,7 @@ class Cli:
         console.add_argument('--workbuddy-home', type=Path, help='启用 WorkBuddy 写入，指定关闭窗口后的独立 .workbuddy 目录')
         console.add_argument('--grok-app-home', type=Path, help='启用 Grok App 写入，指定已关闭的 independent 配置目录')
         console.add_argument('--grok-ide-home', type=Path, help='指定已关闭的 Grok Build IDE 独立配置以迁入或回迁完整问答')
+        console.add_argument('--grok-agents-home', type=Path, help='指定已关闭的 Agents Window 独立配置以迁入或回迁完整问答')
         console.add_argument('--gemini-takeout', type=Path, help='启用 Gemini App 只读迁出，绑定本地 MyActivity.json')
         capabilities.add_argument('--json', action='store_true')
         bridge = BridgeCLI(commands.add_parser('bridge', help='绑定桌面会话、诊断、问答和双端协作'))
@@ -1311,14 +1345,19 @@ class Cli:
             for key, info in inventory().items():
                 print(key, info['kind'], info.get('version') or info.get('runtime') or info.get('evidence'))
             return 0
-        if args.action == 'restore-grok-ide':
-            from cursor_archive import restore
+        if args.action in ('restore-grok-ide', 'restore-grok-agents'):
+            if args.action == 'restore-grok-ide':
+                from cursor_archive import restore
+                label = 'IDE'
+            else:
+                from grok_agents_return import restore
+                label = 'Agents Window'
             try:
                 session = restore(args.snapshot, args.target_home)
             except (OSError, ValueError, KeyError, sqlite3.Error) as error:
                 print(f'MindCore：{error}', file=sys.stderr)
                 return 1
-            print(f'已在独立目录恢复 IDE 会话 {session} 的迁出快照，未合并对端新增内容')
+            print(f'已在独立目录恢复 {label} 会话 {session} 的迁出快照，未合并对端新增内容')
             return 0
         if args.action == 'workbuddy-index':
             from workbuddy_index import register

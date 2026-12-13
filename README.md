@@ -87,12 +87,12 @@ python mindcore.py transfer --from dsh --session $dshId --to codex --model openc
 python mindcore.py call --mode resume --to codex --session $codexId --model opencode-go/gpt-6-luna --text '继续此前任务'
 ```
 
-OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的运行时会拒绝这种调用。`--compact-provider` 独立选择摘要计费渠道。`matrix --local --json` 的 `compact_before` 和 `compact_after` 分别列出两端的可选渠道。Aider、Antigravity Desktop、Void、Grok App、Grok Build IDE 和仅迁出的桌面入口在发送侧压缩时须显式选择 Go。Grok Build IDE 作为目标只接收完整问答，暂不接收压缩记录。
+OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的运行时会拒绝这种调用。`--compact-provider` 独立选择摘要计费渠道。`matrix --local --json` 的 `compact_before` 和 `compact_after` 分别列出两端的可选渠道。Aider、Antigravity Desktop、Void、Grok App、Grok Build IDE、Agents Window 和仅迁出的桌面入口在发送侧压缩时须显式选择 Go。Grok Build IDE 与 Agents Window 作为目标只接收完整公开问答，暂不接收压缩记录。
 
 ## 当前限制
 
 - **签名和加密思考随原会话保留。** Codex 和 Claude Code 回迁时保留源会话的原始加密或签名条目，并追加可迁移的正文和压缩信息。目标 Agent 无法复用其他提供方的签名，回迁时也无法从明文重建相应的加密内容。原生记录中已有的工具、图片引用等条目保存在原始归档内。独立附件、文件检查点、分支及目标新增非文本数据的完整往返未覆盖。每个方向的完整验收条件见[无损迁移与往返测试设计](LOSSLESS-ACCEPTANCE.md)。
-- **回迁原会话。** Claude Code、Claude Desktop Code、Codex、DSH v4、Kimi Code、Antigravity CLI / Desktop、Grok Build CLI、Void、ZCode、WorkBuddy 和 Grok App 的独立配置和 Gemini CLI JSONL 支持将新增正文及压缩记录写回原 ID。[Grok Build IDE](#grok-ide) 的独立配置仅追加完整公开问答。Aider 按原历史文件回迁。OpenCode 2.x 将回迁内容放入原会话的持久输入队列。
+- **回迁原会话。** Claude Code、Claude Desktop Code、Codex、DSH v4、Kimi Code、Antigravity CLI / Desktop、Grok Build CLI、Void、ZCode、WorkBuddy 和 Grok App 的独立配置和 Gemini CLI JSONL 支持将新增正文及压缩记录写回原 ID。[Grok Build IDE](#grok-ide) 和 [Agents Window](#grok-agents) 的独立配置仅追加完整公开问答。Aider 按原历史文件回迁。OpenCode 2.x 将回迁内容放入原会话的持久输入队列。
 - **实测范围。** Antigravity CLI 和 Grok Build CLI 已从迁入的长会话分别完成真实续聊，续聊前后的历史均可再迁入 Codex。隔离环境还验证了五种运行时的 MCP 断连后续接回传，以及 Codex 加密思考、加密压缩及 Claude 签名思考的原 ID 往返。OpenCode Desktop 2.3.0 已在界面中打开迁入会话并续聊，2.4.1 的自带运行时已用旧 ID 打开、续聊并迁出。Kimi CLI 2.3.1 经 Go 完成真实续聊。DSH 迁往 Kimi Desktop 1.4.3、OpenCode Desktop 2.4.2、Void 1.99.30044、Grok App 0.2.50、ZCode 4.2.0，以及 Kimi CLI 迁往 DSH Desktop 0.2.3-alpha.2，均已在独立配置下用完整历史和仅摘要两种输入续聊、重启后打开窗口并回迁。OpenCode 2.4.2 的 CLI 已在真实续聊中消费回迁队列。详情见[本机验收与缺口](ACCEPTANCE.md#local-20261213)。
 
 完整无损往返仍受各客户端原生格式限制。当前交付位于 MindCastlePlayground 的私有仓库。
@@ -150,7 +150,7 @@ python mindcore.py transfer --from opencode --source-file $exportJson --to codex
 | Aider | MindCore 管理的历史文件标识，或 `--source-file` 指定 Markdown | `aider`，默认写入 `~/.mindcore/aider` 下的独立文件 |
 | Void | `void`，以线程 ID 选中 `void.chatThreadStorageII` 中的一条，或读取单线程 JSON。指定 `--project` | 默认配置只读。关闭独立配置后可按原线程回迁，也可回到新线程 |
 | Grok Build IDE | `grok-ide`，Cursor 目录中的 composer ID 或备份 ZIP | 日常配置和旧 ZIP 只读。已关闭的独立配置可[接收完整问答、回原 ID 或新分支](#grok-ide)。按原 ID 恢复快照另有命令 |
-| Grok Build Agents Window | `grok-agents`，`~/.grok/agent-host-daemon/sessions` 下的会话 ID 或备份 ZIP | 只读迁出。按原生消息引用顺序读取，未解码的归档停止迁移 |
+| Grok Build Agents Window | `grok-agents`，`~/.grok/agent-host-daemon/sessions` 下的会话 ID 或备份 ZIP | 按原生顺序迁出。已关闭的独立配置可[接收完整问答](#grok-agents)，Agent Host v2 原生状态完整时可回原 ID 或新分支。日常目录和单独的备份只读 |
 | Grok App | `grok-app`，侧栏 ID 或单会话快照。`--source-home` 指含 `sessions_index.json` 的目录 | 默认配置只读。关闭独立配置后可迁入。侧栏与原生 CLI 历史配对时可回原 ID 或另建分支 |
 | WorkBuddy | `workbuddy`，按 UUID 读取 `~/.workbuddy/projects/` 下的单个 JSONL，或用 `--source-file` 指定文件 | 默认目录和文件来源只读。独立配置可迁入、按原 ID 回迁及另存分支。桌面列表另验 |
 | ZCode | `zcode`，按原生 ID 读取 `~/.zcode/cli/db/db.sqlite`，或指定单会话快照 | 日常配置只读。独立配置支持接收、按原 ID 追加及投影到新 ID |
@@ -178,6 +178,24 @@ python mindcore.py restore-grok-ide --snapshot <第二次迁出的操作目录>\
 - **回原 ID** 会核对迁出前的原生状态和已回迁轮次，只追加新增的完整问答。写入时同时保留聊天轮次和模型读取的消息顺序。**回新分支** 在原项目创建新 ID，只重建公开问答。任一方式遇到半轮对话、无法配对的消息或新增压缩事件都会停止。迁入 IDE 时选择压缩会在调用摘要模型前被拒绝。
 - **恢复快照** 将迁出时的原 ID、消息、已收集的原生状态和工作区资料恢复到新目录，不带回对端新增内容。查看 `target.json` 中的 `grokIdeState.issues`。缺少状态、引用损坏或仍在生成时可以迁出可读正文，不能用这份快照恢复或回原 ID。回迁还要求回执含 `returnPoint`。
 - 隔离配置已验证数据库写入和原生迁移器离线导入。登录后的窗口显示和 IDE 原生续聊待验，详见[验收记录](ACCEPTANCE.md#grok-ide)。
+
+<a id="grok-agents"></a>
+
+**在 Grok Build Agents Window 中交接。** 使用独立目录，先关闭占用它的窗口和 Agent Host。`$hostHome` 指向包含 `agent-host-daemon` 的目录，首次迁入也可以指定空目录。它与 IDE 的 `User` 目录分开。中控台用 `console --grok-agents-home <独立目录>` 绑定，若要与 IDE 互迁，同时传入 `--grok-ide-home <独立 IDE 配置>`。
+
+```powershell
+python mindcore.py transfer --from dsh --session $sid --to grok-agents --target-home $hostHome --project . --backup-dir .mindcore\backups
+python mindcore.py transfer --from grok-agents --source-home $hostHome --session $agentHostId --to aider --project . --target-home $aiderHome --backup-dir .mindcore\backups
+python mindcore.py return --migration $migration --backup-dir .mindcore\backups
+python mindcore.py return --migration $migration --destination new --allow-projection --backup-dir .mindcore\backups
+```
+
+`$agentHostId` 取第一条命令输出的会话 ID。用第二条命令输出的操作目录作为 `$migration`。在 Aider 完成续聊后，最后两条命令任选其一。
+
+- **回原会话** 会保留原生私有记录，备份当前会话后只追加新增问答。若原会话有其他改动、引用损坏或数据库日志尚未合并，写入会停止。重复回迁不重复追加。
+- **回新会话** 会在原项目生成另一个 ID，只带公开问答。密文、工具数据、附件和思考签名留在原件。回迁需要 `target.json` 里的 `returnPoint`。日常 `~/.grok`、`GROK_HOME`、旧版存储和单独的备份只用于迁出。
+- **仅恢复迁出时的状态** 可以运行 `python mindcore.py restore-grok-agents --snapshot "$migration\source\session.json" --target-home $newHostHome`。`$newHostHome` 须为尚不存在的独立目录。恢复完整的 v2 会话 ID、数据库和元数据，不合并后续问答，不复制账号或运行中的锁。
+- **压缩与续聊** 从这里交给可接收摘要的应用时，可用 `--compact before` 或 `--compact after`。迁出前压缩须指定 `--compact-provider opencode-go --compact-model kimi-k3`，费用计入 Go。迁入 Agents Window 时，压缩、半轮对话和单独的摘要都会被拒绝。3.33.23 随包检查器已读回项目、轮次和模型消息，登录后窗口显示及原生续聊[仍待验证](ACCEPTANCE.md#grok-agents)。
 
 **在 Grok App 中接手。** 使用 [Grok App 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50) 和本地 Grok Build CLI。先退出应用。`--target-home` 可指向空目录，或已关闭且采用 `independent` 模式的原生配置。以下示例在当前 PowerShell 中设置应用目录。
 

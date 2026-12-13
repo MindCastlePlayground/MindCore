@@ -5,10 +5,12 @@ inject a request into, or resume, a desktop client's native UI/runtime.
 """
 
 import argparse
+from contextlib import closing
 import json
 import os
 import re
 import secrets
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,7 @@ import uuid
 from pathlib import Path
 
 import go_provider
+from agent_matrix import TEXT_PAIR_TARGETS
 from agy_session import AgySession
 from claude_session import ClaudeSession
 from dsh_session import DshSession
@@ -25,6 +28,7 @@ from session_flow import SessionFlow
 
 ROOT = Path(__file__).resolve().parent
 TARGETS = ("claude-code", "claude-desktop", "agy-desktop")
+SUPPORTED = TARGETS + TEXT_PAIR_TARGETS
 MODEL = "kimi-k3"
 TIMEOUT = 90
 _SAFE_GO_FAILURES = {
@@ -108,6 +112,29 @@ def _append_native_answer(target, receipt, raw, answer, work):
         AgySession.return_rows(path, raw, session, [answer], backup)
 
 
+def _check_grok_prompts(target, receipt, expected):
+    """Cross-check model messages against the UI projection before any Go call."""
+    from cursor_state import _children, decode_head, payload
+    from cursor_return import _composer
+    from grok_agents_return import _state, _meta
+
+    session = receipt["sessionId"]
+    path = Path(receipt["path"])
+    with closing(sqlite3.connect(path.as_uri() + "?immutable=1", uri=True)) as db:
+        if target == "grok-agents":
+            refs = _state(db, _meta(path.parent))[3]
+        else:
+            head = decode_head(_composer(db, session)["conversationState"])
+            refs = [ref for kind, ref in _children("state", head) if kind == "*raw"]
+        messages = []
+        for ref in refs:
+            blob, = db.execute("SELECT value FROM cursorDiskKV WHERE key=?", ("agentKv:blob:" + ref.hex(),)).fetchone()
+            record = json.loads(payload(blob))
+            messages.append((record["role"], record["content"]))
+    if messages != [(r["role"], [{"type": "text", "text": r["text"]}]) for r in expected]:
+        raise RuntimeError("Grok Build model messages differ from the synthetic fixture")
+
+
 def _one_target(root, target):
     work = root / target
     project = work / "project"
@@ -116,6 +143,12 @@ def _one_target(root, target):
     operations = work / "operations"
     for directory in (project, dsh_home, target_home, operations):
         directory.mkdir(parents=True, exist_ok=True)
+
+    if target == "grok-ide":
+        from test_cursor_archive import native_fixture
+        target_home, *_ = native_fixture(target_home)
+        workspace = target_home / "User/workspaceStorage/workspace-fixture/workspace.json"
+        workspace.write_text(json.dumps({"folder": project.as_uri()}), encoding="utf-8")
 
     challenge = secrets.token_hex(8).upper()
     docket_token = "DOCKET-" + secrets.token_hex(5).upper()
@@ -149,6 +182,8 @@ def _one_target(root, target):
         tuple(row[key] for key in ("kind", "role", "text")) for row in rows
     ]:
         raise RuntimeError("target projection differs from synthetic source material")
+    if target in TEXT_PAIR_TARGETS:
+        _check_grok_prompts(target, receipt, rows)
     try:
         completion = go_provider.complete(
             build_prompt(material, challenge), model=MODEL,
@@ -163,11 +198,27 @@ def _one_target(root, target):
     if not check_response(answer_text, docket_token, challenge):
         raise RuntimeError("Go response did not recover both synthetic answer markers")
     answer = {"id": "synthetic-go-answer", "kind": "message", "role": "assistant", "text": answer_text}
-    target_raw, _ = SessionFlow.read(Path(receipt["path"]), target)
-    _append_native_answer(target, receipt, target_raw, answer, work)
+    delta = [answer]
+    if target in TEXT_PAIR_TARGETS:
+        delta.insert(0, SessionFlow.row("synthetic-go-question", "user",
+                                       f"What is the docket token? One-time challenge: {challenge}"))
+        path = Path(receipt["path"]).resolve(strict=True)
+        if not path.is_relative_to(target_home.resolve()):
+            raise ValueError("Grok Build fixture escaped its isolated target home")
+        if target == "grok-agents":
+            from grok_agents_return import append_rows
+            append_rows(target_home, receipt["sessionId"], delta)
+        else:
+            from cursor_return import _append
+            with closing(sqlite3.connect(path)) as db, db:
+                _append(db, receipt["sessionId"], delta)
+        _check_grok_prompts(target, receipt, rows + delta)
+    else:
+        target_raw, _ = SessionFlow.read(Path(receipt["path"]), target)
+        _append_native_answer(target, receipt, target_raw, answer, work)
     after_material = PortableMigration.target_history(receipt, locator, TIMEOUT)
     shape = lambda items: [tuple(row.get(key) for key in ("kind", "role", "text")) for row in items]
-    if shape(after_material[:len(material)]) != shape(material) or shape(after_material[len(material):]) != shape([answer]):
+    if shape(after_material[:len(material)]) != shape(material) or shape(after_material[len(material):]) != shape(delta):
         raise RuntimeError("native adapter answer was not present in target history")
 
     for _ in range(2):
@@ -176,7 +227,7 @@ def _one_target(root, target):
     returned = source_path.read_bytes()
     parsed_id, returned_rows, _, invalid = SessionFlow.parse("dsh", returned, source_id)
     if (parsed_id != source_id or invalid or shape(returned_rows[:len(rows)]) != shape(rows)
-            or shape(returned_rows[len(rows):]) != shape([answer])):
+            or shape(returned_rows[len(rows):]) != shape(delta)):
         raise RuntimeError("returned DSH session failed ID, prefix, or delta verification")
     if returned == original:
         raise RuntimeError("return did not change the isolated DSH source")
@@ -190,12 +241,13 @@ def _one_target(root, target):
     if source_path.read_bytes() != returned or Path(receipt["path"]).read_bytes() != target_after_return:
         raise RuntimeError("repeated return changed an already completed history")
     return {"target": target, "model": completion.get("model", MODEL),
-            "material_rows": len(material), "native_answer_rows": 1,
+            "material_rows": len(material), "native_answer_rows": 1, "delta_rows": len(delta),
+            "tokens": completion.get("usage", {}).get("total_tokens"),
             "exact_source_backup": True, "idempotent_return": True}
 
 
 def run_material_checks(targets=TARGETS):
-    if not targets or any(target not in TARGETS for target in targets):
+    if not targets or any(target not in SUPPORTED for target in targets):
         raise ValueError("unsupported material target")
     base = ROOT / ".mindcore" / "live" / "go-material"
     base.mkdir(parents=True, exist_ok=True)
@@ -211,8 +263,8 @@ class SafeGoFailure(RuntimeError):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true", help="perform explicit live Go material checks")
-    parser.add_argument("--target", choices=TARGETS, action="append",
-                        help="run one isolated target; repeat to select several (default: all three)")
+    parser.add_argument("--target", choices=SUPPORTED, action="append",
+                        help="run one isolated target; repeat to select several (default: Claude CLI/Desktop and Antigravity Desktop)")
     args = parser.parse_args(argv)
     if not args.run:
         parser.error("live Go calls require explicit --run")

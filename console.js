@@ -62,9 +62,10 @@ function preview() {
   const allowed=route&&route.relation!=='unverified'
   const fileOnly=!!route?.source_file_condition
   const takeout=a==='gemini-app'
+  const publicOnly=['grok-ide','grok-agents'].includes(b)
   $('addressMode').textContent=takeout?'从 Takeout 筛选':fileOnly?'按导出文件':a==='aider'?'按历史文件':'按会话 ID'
-  $('sessionLabel').textContent=takeout?'Gemini 聊天 ID':fileOnly?'项目内的导出文件':a==='grok-app'?'Grok App 侧栏会话 ID':a==='grok-ide'?'Grok Build IDE 会话 ID':'原会话 ID'
-  tf.session.placeholder=takeout?'填写聊天链接中最后一段 ID':fileOnly?'例如 exports/demo.chat.json':a==='grok-app'?'填写桌面会话 ID，和 CLI 的 ID 不同':a==='grok-ide'?'填写原项目的 composer ID':'粘贴原生会话 ID 或 Aider 文件标识'
+  $('sessionLabel').textContent=takeout?'Gemini 聊天 ID':fileOnly?'项目内的导出文件':a==='grok-app'?'Grok App 侧栏会话 ID':a==='grok-ide'?'Grok Build IDE 会话 ID':a==='grok-agents'?'Agents Window 会话 ID':'原会话 ID'
+  tf.session.placeholder=takeout?'填写聊天链接中最后一段 ID':fileOnly?'例如 exports/demo.chat.json':a==='grok-app'?'填写桌面会话 ID，和 CLI 的 ID 不同':a==='grok-ide'?'填写原项目的 composer ID':a==='grok-agents'?'填写 Agent Host 会话 ID':'粘贴原生会话 ID 或 Aider 文件标识'
   $('ability').className='route-info'+(allowed?'':' notice')
   $('ability').textContent=!allowed?'此方向尚未接入。可在能力矩阵中查看已有接口。':
     relation[route.relation]+' · '+(!route.return_mode?'只读迁出，无法自动写回原会话':route.return_mode==='append'?'可回原会话，保留原件并追加增量':'回迁增量进入原会话输入队列')
@@ -80,17 +81,21 @@ function preview() {
     $('ability').textContent='写入 Grok App 需要独立配置。启动中控台时用 --grok-app-home 指定该目录。'
   else if(b==='grok-ide'&&!state.grokIdeProfile)
     $('ability').textContent='写入 Grok Build IDE 需要独立配置。启动中控台时用 --grok-ide-home 指定该目录。'
+  else if(b==='grok-agents'&&!state.grokAgentsProfile)
+    $('ability').textContent='请先用 --grok-agents-home 指定 Agents Window 的独立配置，再启动中控台。'
   else if(allowed){
     const offline=[state.voidProfile&&[a,b].includes('void')&&'Void',
       state.grokAppProfile&&[a,b].includes('grok-app')&&'Grok App',
       state.grokIdeProfile&&[a,b].includes('grok-ide')&&'Grok Build IDE',
+      state.grokAgentsProfile&&[a,b].includes('grok-agents')&&'Agents Window',
       state.workbuddyProfile&&[a,b].includes('workbuddy')&&'WorkBuddy',
       state.zcodeProfile&&[a,b].includes('zcode')&&'ZCode'].filter(Boolean)
     if(offline.length)$('ability').textContent+='。请先关闭使用独立配置的 '+offline.join(' 和 ')+' 窗口。'
     if(b==='workbuddy')$('ability').textContent+='随包运行时可按 ID 续聊，桌面列表显示待验证。'
     if(b==='grok-app')$('ability').textContent+='新项目须在应用里确认信任后才能执行任务。'
     if(a==='grok-app'&&state.grokAppProfile)$('ability').textContent+='仅与 CLI 历史一致的配对会话支持写回。'
-    if(a==='grok-ide'&&state.grokIdeProfile)$('ability').textContent+='回原 ID 需保留完整原生状态，只追加成对问答。'
+    if((a==='grok-ide'&&state.grokIdeProfile)||(a==='grok-agents'&&state.grokAgentsProfile))$('ability').textContent+='回原 ID 需保留完整原生状态，只追加成对问答。'
+    if(b==='grok-agents')$('ability').textContent+='仅写入当前项目的完整公开问答。窗口显示待验证。'
     if(b==='grok-ide')$('ability').textContent+='请先在该配置中登记当前项目。仅接收完整的公开问答。'
     if(b==='zcode')$('ability').textContent+='指定模型后使用 high 推理级别，留空可稍后在客户端选模型。'
     if(takeout)$('ability').textContent+=(offline.length?'':'。')+'只保存指定聊天的活动。导出记录可能遗漏或截短回复。'
@@ -102,7 +107,7 @@ function preview() {
   tf.model.disabled=$('modelLabel').hidden
   tf.model.placeholder=open?'填写 provider/model':b==='zcode'?'可选，填写 provider/model':'可留空，使用默认服务'
   const go=tf['compact-provider'].value==='opencode-go'
-  const hideBilling=m==='none'||b==='grok-ide'
+  const hideBilling=m==='none'||publicOnly
   $('billing').hidden=hideBilling
   $('compactSettings').hidden=$('compactSettings').disabled=hideBilling
   tf['compact-provider'].disabled=tf['compact-model'].disabled=hideBilling
@@ -112,7 +117,7 @@ function preview() {
   const missing=m!=='none'&&allowed&&(!route['compact_'+m].includes(tf['compact-provider'].value)
     ||(!go&&payer==='zcode'&&!state.zcodeProfile)||(!go&&payer==='workbuddy'&&!state.workbuddyProfile))
   $('budgetHint').textContent=m==='none'?'不调用摘要模型。超过下方窗口预算时停止写入。':
-    b==='grok-ide'?'Grok Build IDE 暂不接收摘要。请选择不压缩或更换接收方。':
+    publicOnly?(b==='grok-ide'?'Grok Build IDE':'Agents Window')+' 暂不接收摘要。请选择不压缩或更换接收方。':
     (m==='before'?'先在来源端生成摘要。':'接收后先暂存，再分块摘要。完整历史不会塞进新会话。')+
     (missing?'此端暂无原生压缩接口，请另选推理渠道。':go?'正文将发给 OpenCode Go，消耗 Go 额度。':'使用 '+payer+' 的原生账号计费。')
   $('start').disabled=!estimate()||!allowed||missing||busy
@@ -136,8 +141,8 @@ function renderMatrix() {
   replay.innerHTML=notes.join('<br>')
   $('routes').innerHTML=tbl(['接收方','流转','回原会话','新建','续接','原位投递','后台通道'],rows.map(r=>[
     r.target,(r.source_file_condition&&r.relation!=='unverified'?(r.source==='gemini-app'?'Takeout 及聊天 ID':'仅导出文件'):relation[r.relation])+
-      (r.target==='grok-ide'&&r.relation!=='unverified'?' · 仅完整问答':''),
-    r.source==='grok-ide'&&r.return_mode?'仅追加完整问答':r.return_mode==='append'?'追加':r.return_mode?'排队':'—',r.new?'支持':'—',
+      (['grok-ide','grok-agents'].includes(r.target)&&r.relation!=='unverified'?' · 仅完整问答':''),
+    ['grok-ide','grok-agents'].includes(r.source)&&r.return_mode?'仅追加完整问答':r.return_mode==='append'?'追加':r.return_mode?'排队':'—',r.new?'支持':'—',
     r.native_resume_by_id?'按 ID':r.resume?'按文件':'—',r.host_live?'绑定或桌面投递':r.live?'需绑定':'—',
     r.resume_model_condition==='opencode-go-only'?'Aider · 仅 Go':
     r.target==='zcode'?'ZCode · 独立配置与指定模型':r.target==='workbuddy'?'WorkBuddy · 随包运行时与独立配置':r.transport]))
@@ -234,7 +239,7 @@ $('budgetPanel').addEventListener('invalid',()=>$('budgetPanel').open=true,true)
 $('refresh').onclick=()=>{notify('');refresh()}
 $('fromAgent').onchange=renderMatrix
 $('filter').oninput=renderJobs
-$('swap').onclick=()=>{const a=tf.source.value;tf.source.value=tf.target.value;tf.target.value=a;tf.session.value='';preview()}
+$('swap').onclick=()=>{const a=tf.source.value;tf.source.value=tf.target.value;tf.target.value=a;tf.session.value='';notify('');preview()}
 $('history').onclick=e=>{
   if(e.target.dataset.return===undefined)return
   const r=state.records[+e.target.dataset.return]
@@ -244,6 +249,8 @@ $('history').onclick=e=>{
   const open=r.source.startsWith('opencode'), model=rf['branch-model']
   $('nativeBranch').hidden=!native
   rf.projection.parentElement.hidden=native
+  rf.projection.parentElement.lastChild.textContent=['grok-ide','grok-agents'].includes(r.source)?
+    '新会话只保留完整公开问答，私有记录和附件留在原会话':'允许只带正文和压缩段的新分支'
   model.parentElement.hidden=!open&&r.source!=='zcode'
   model.placeholder=open?'填写 provider/model':'可选，填写 provider/model'
   rf.destination.onchange=()=>{

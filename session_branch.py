@@ -51,6 +51,7 @@ def _branch_home(args, provider):
             "workbuddy": ("originalWorkBuddyHome", "originalFile"),
             "grok-app": ("originalGrokAppHome", "originalFile"),
             "cursor": ("originalCursorHome",),
+            "grok-agents": ("originalGrokAgentsHome",),
             "zcode": ("originalZcodeHome",),
             "claude": ("originalClaudeHome", "originalClaudeFile", "originalFile"),
             "dsh": ("originalDshHome", "originalDshFile", "originalFile"),
@@ -182,7 +183,7 @@ def branch(args, source, rows, run, project) -> dict:
     native import writers to create an explicitly gated portable projection.
     """
     provider = SessionFlow.FORMATS.get(source.get("provider"))
-    if provider not in {"claude", "dsh", "kimi", "agy", "grok", "grok-app", "cursor", "gemini", "aider", "void", "zcode", "workbuddy"}:
+    if provider not in {"claude", "dsh", "kimi", "agy", "grok", "grok-app", "cursor", "grok-agents", "gemini", "aider", "void", "zcode", "workbuddy"}:
         raise ValueError("branch provider is not supported by this adapter")
     if not isinstance(rows, list) or not rows:
         raise ValueError("branch requires at least one added row")
@@ -201,6 +202,14 @@ def branch(args, source, rows, run, project) -> dict:
         raw = _source_bytes(args, source)
         session_id, path = _claude_branch(source, raw, rows, project, home, identity, Path(args.original))
         retention = "native-history-clone; owned assets copied, service acceptance of signatures unverified"
+    elif provider == "grok-agents":
+        from grok_agents_return import import_rows, DATABASE
+        if not getattr(args, "allow_projection", False) or model:
+            raise ValueError("Agents Window 新分支仅继承公开问答，请指定 --allow-projection 并省略模型")
+        session_id, folder = import_rows(home, project, source["records"] + rows, identity,
+                                         f"MindCore branch {source['native_session_id']}")
+        path = folder / DATABASE
+        retention = "portable-row projection; no private Agent Host state copied to a different ID"
     elif provider == "cursor":
         from cursor_return import branch as ide_branch
         if not getattr(args, "allow_projection", False):

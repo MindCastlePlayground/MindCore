@@ -76,6 +76,15 @@ def test_matrix_counts_and_directed_relationships():
     assert workbuddy_source['return_mode'] == 'append'
     assert workbuddy_source['compact_before'] == ['native', 'opencode-go']
     assert sum(row['live'] for row in rows) == 2 * len(PortableMigration.SOURCES)
+    host = matrix('grok-agents', 'aider')[0]
+    assert host['return_mode'] == 'append' and host['new_branch'] == 'projection'
+    assert host['source_id_condition'] == 'agent-host-session-id' and not host['source_read_only']
+    assert host['return_condition'] == 'explicit-offline-source-home+intact-state+complete-text-turns'
+    assert host['compact_before'] == ['opencode-go']
+    into_host = matrix('grok-ide', 'grok-agents')[0]
+    assert into_host['target_condition'] == 'explicit-offline-target-home+complete-text-turns'
+    assert not any(into_host[k] for k in ('compact_before', 'compact_after', 'new', 'resume', 'live'))
+    assert '仅问答' in render([into_host])
     ide = matrix('grok-ide', 'agy-desktop')[0]
     assert ide['return_mode'] == 'append' and ide['new_branch'] == 'projection'
     assert ide['return_condition'] == 'explicit-offline-source-home+intact-state+complete-text-turns'
