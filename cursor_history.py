@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -10,7 +11,7 @@ import zipfile
 from io import BytesIO
 from pathlib import Path
 
-from cursor_state import workspace_key
+from cursor_state import _children, decode_head, payload, workspace_key
 
 
 class CursorHistory:
@@ -19,6 +20,7 @@ class CursorHistory:
     _HEADER = "composerHeaders/value.json"
     _COMPOSER = "composerData/value.json"
     _MANIFEST = "snapshot.json"
+    _SUMMARY = "mindcore/summary.json"
 
     @classmethod
     def source(cls, home: Path, session: str, *, assets=None, transaction=None) -> tuple[bytes, Path | None, str | None]:
@@ -61,6 +63,7 @@ class CursorHistory:
                 if not isinstance(item, dict) or not isinstance(item.get("bubbleId"), str):
                     raise ValueError(f"invalid Cursor bubble reference at index {index}")
                 bubble_ids.append(item["bubbleId"])
+            summary = cls._read_mindcore_summary(connection, composer)
             bubbles = cls._read_bubbles(connection, bubble_ids, session, workspace_id)
             entries = []
             for index, bubble_id in enumerate(bubble_ids, 1):
@@ -74,6 +77,10 @@ class CursorHistory:
             stream = BytesIO()
             manifest = {"version": 1, "composer_id": session, "workspace_id": workspace_id,
                         "composer_key": composer_key, "bubbles": entries}
+            if summary is not None:
+                manifest["mindcore_summary"] = {
+                    "reference": summary[0], "entry": cls._SUMMARY,
+                }
             with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as archive:
                 cls._write_member(archive, cls._MANIFEST,
                                   json.dumps(manifest, separators=(",", ":")).encode())
@@ -81,6 +88,8 @@ class CursorHistory:
                 cls._write_member(archive, cls._COMPOSER, composer_raw)
                 for entry in entries:
                     cls._write_member(archive, entry["entry"], bubbles[entry["bubble_id"]][1])
+                if summary is not None:
+                    cls._write_member(archive, cls._SUMMARY, summary[1])
             if assets is not None:
                 from cursor_archive import capture_state
                 capture_state(connection, manifest, composer, bubbles, assets)
@@ -122,7 +131,10 @@ class CursorHistory:
                 refs = composer.get("fullConversationHeadersOnly")
                 if not isinstance(refs, list) or not isinstance(bubbles, list) or len(refs) != len(bubbles):
                     raise ValueError("Cursor snapshot conversation index is invalid")
+                summary_record = cls._parse_mindcore_summary(archive, manifest, composer)
                 records, opaque, invalid = [], 0, []
+                if summary_record is not None:
+                    records.append(summary_record)
                 for index, (ref, descriptor) in enumerate(zip(refs, bubbles), 1):
                     try:
                         if not isinstance(ref, dict) or not isinstance(descriptor, dict):
@@ -195,6 +207,77 @@ class CursorHistory:
                         raise ValueError("Cursor bubble ID or owner does not match its key")
                     found[bubble_id] = (key, raw)
         return found
+
+    @classmethod
+    def _read_mindcore_summary(cls, connection, composer):
+        """Capture only a hash-verified first raw message matching MindCore's marker."""
+        head = composer.get("conversationState")
+        if not isinstance(head, str):
+            return None
+        try:
+            first_raw = next((data for kind, data in _children("state", decode_head(head))
+                              if kind == "*raw"), None)
+        except ValueError:
+            return None
+        if not isinstance(first_raw, bytes) or len(first_raw) != 32:
+            return None
+        reference = first_raw.hex()
+        row = connection.execute(
+            "SELECT value FROM cursorDiskKV WHERE key = ?", ("agentKv:blob:" + reference,)
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            raw = payload(row[0])
+            if hashlib.sha256(raw).hexdigest() != reference:
+                return None
+            message = cls._json_object(raw, "MindCore summary message")
+            text = message.get("content")
+            if not isinstance(text, str) or not text.strip():
+                return None
+            from grok_agents_history import GrokAgentsHistory
+            if message != GrokAgentsHistory.summary_message(text):
+                return None
+            return reference, raw
+        except (ValueError, TypeError):
+            return None
+
+    @classmethod
+    def _parse_mindcore_summary(cls, archive, manifest, composer):
+        descriptor = manifest.get("mindcore_summary")
+        if descriptor is None:
+            if cls._SUMMARY in archive.namelist():
+                raise ValueError("Cursor snapshot has an unreferenced MindCore summary")
+            return None
+        if (not isinstance(descriptor, dict) or set(descriptor) != {"reference", "entry"}
+                or descriptor.get("entry") != cls._SUMMARY
+                or not isinstance(descriptor.get("reference"), str)
+                or len(descriptor["reference"]) != 64
+                or any(char not in "0123456789abcdef" for char in descriptor["reference"])):
+            raise ValueError("Cursor snapshot MindCore summary descriptor is invalid")
+        try:
+            raw = archive.read(cls._SUMMARY)
+        except KeyError as exc:
+            raise ValueError("Cursor snapshot MindCore summary is missing") from exc
+        reference = descriptor["reference"]
+        if hashlib.sha256(raw).hexdigest() != reference:
+            raise ValueError("Cursor snapshot MindCore summary hash does not match")
+        head = composer.get("conversationState")
+        try:
+            first_raw = next((data for kind, data in _children("state", decode_head(head))
+                              if kind == "*raw"), None)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Cursor snapshot MindCore summary head is invalid") from exc
+        if not isinstance(first_raw, bytes) or first_raw.hex() != reference:
+            raise ValueError("Cursor snapshot MindCore summary does not match the first prompt")
+        message = cls._json_object(raw, "MindCore summary message")
+        text = message.get("content")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("Cursor snapshot MindCore summary content is invalid")
+        from grok_agents_history import GrokAgentsHistory
+        if message != GrokAgentsHistory.summary_message(text):
+            raise ValueError("Cursor snapshot MindCore summary marker is invalid")
+        return {"id": message["id"], "kind": "compact", "role": None, "text": text}
 
     @staticmethod
     def _json_object(raw, label):

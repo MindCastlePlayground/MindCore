@@ -276,7 +276,7 @@ def test_grok_ide_console_exposes_profile_and_conditional_route_fields(tmp_path)
     assert route['source_read_only'] is False
     assert route['source_id_condition'] == 'cursor-composer-id-in-state.vscdb'
     target_route = next(r for r in state['routes'] if r['target'] == 'grok-ide' and r['source'] == 'dsh')
-    assert target_route['target_condition'] == 'explicit-offline-target-home+registered-project+complete-text-turns'
+    assert target_route['target_condition'] == 'explicit-offline-target-home+registered-project+optional-leading-summary+complete-text-turns'
 
 
 def test_grok_ide_console_uses_resolved_profile_and_blocks_other_receipts(tmp_path):
@@ -329,7 +329,7 @@ def test_grok_ide_transfer_result_explains_return_scope(tmp_path, issues, return
         response = view.post('transfer', {})
     assert expected in response['message']
     assert ('仅接受完整公开问答' in response['message']) == return_point
-    assert ('新会话仅保留公开问答，不含 IDE 私有状态或附件' in response['message']) == return_point
+    assert ('新会话可保留开头摘要和完整公开问答，不含 IDE 私有状态或附件' in response['message']) == return_point
 
 
 def test_grok_ide_target_receipts_are_bound_to_console_profile(tmp_path):
@@ -367,6 +367,34 @@ def test_grok_ide_target_receipts_are_bound_to_console_profile(tmp_path):
     assert '启动时指定的独立配置' in response['message']
     assert '2 轮完整公开问答' in response['message']
     assert '窗口显示待验证' in response['message']
+
+
+@pytest.mark.parametrize('count, expected', [(1, '1 条上下文摘要和 0 轮完整问答'),
+                                            (3, '1 条上下文摘要和 1 轮完整问答'),
+                                            (2, '未能确认')])
+def test_ide_summary_billing_and_receipt_counts(tmp_path, count, expected):
+    from test_cursor_archive import native_fixture
+    home, *_ = native_fixture(tmp_path / 'profile')
+    project = tmp_path / 'project'
+    project.mkdir()
+    backups = tmp_path / 'backup'
+    migration = _grok_console_receipt(backups, project, home, source='dsh', target='grok-ide')
+    receipt = migration / 'target.json'
+    payload = json.loads(receipt.read_bytes())
+    payload.update(grokIdeProjection='summary-and-complete-text-turns', textAndCompactRows=count)
+    receipt.write_text(json.dumps(payload))
+    with patch('agent_matrix.inventory', return_value={'grok-ide': {}, 'dsh': {}}):
+        view = Console(Jobs(tmp_path / 'jobs.db'), project, backups, grok_ide_home=home)
+    request = {'source': 'dsh', 'target': 'grok-ide', 'compact': 'after', 'session': 'demo'}
+    with pytest.raises(ValueError, match='OpenCode Go'):
+        view.command('transfer', request)
+    request.update({'compact-provider': 'opencode-go', 'compact-model': 'kimi-k3'})
+    command = view.command('transfer', request)[0]
+    assert '--compact-provider=opencode-go' in command and '--compact-model=kimi-k3' in command
+    result = type('Completed', (), {'returncode': 0, 'stdout': f'本次操作记录 {migration.name}'.encode()})
+    with patch('console_app.subprocess.run', return_value=result):
+        response = view.post('transfer', request)
+    assert expected in response['message']
 
 
 @pytest.fixture

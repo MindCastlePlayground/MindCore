@@ -213,7 +213,7 @@ def branch(args, source, rows, run, project) -> dict:
     elif provider == "cursor":
         from cursor_return import branch as ide_branch
         if not getattr(args, "allow_projection", False):
-            raise ValueError("Grok Build IDE 新分支仅继承成对的公开问答，请显式指定 --allow-projection")
+            raise ValueError("Grok Build IDE 新分支可保留开头摘要和完整公开问答，请显式指定 --allow-projection")
         if model:
             raise ValueError("Grok Build IDE 新分支不支持指定模型")
         session_id, path = ide_branch(home, source, rows, project, identity)

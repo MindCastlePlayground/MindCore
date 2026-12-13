@@ -3,7 +3,7 @@ import json
 import unittest
 
 from cursor_state import _children, collect, decode_head
-from cursor_turns import append_turns
+from cursor_turns import _bytes_field, append_turns, text_field
 
 
 class CursorTurnsTests(unittest.TestCase):
@@ -59,6 +59,35 @@ class CursorTurnsTests(unittest.TestCase):
         head, bubbles, _ = append_turns(b"\x88\x01\x00", "session-A", rows)
         self.assertTrue(head.startswith(b"\x88\x01\x00"))
         self.assertEqual(len(bubbles), 2)
+
+    def test_summary_reference_stays_ahead_of_appended_original_turns(self):
+        from grok_agents_history import GrokAgentsHistory
+
+        summary = "synthetic compact summary"
+        summary_raw = json.dumps(GrokAgentsHistory.summary_message(summary), ensure_ascii=False,
+                                 separators=(",", ":")).encode()
+        summary_hash = hashlib.sha256(summary_raw).digest()
+        initial = text_field(9, "file:///synthetic/project") + _bytes_field(1, summary_hash)
+        rows = [{"role": "user", "text": "question"}, {"role": "assistant", "text": "answer"}]
+
+        extended, bubbles, blobs = append_turns(initial, "session-summary", rows)
+        references = [value.hex() for name, value in _children("state", extended) if name == "*raw"]
+        self.assertEqual(references[0], summary_hash.hex())
+        self.assertNotIn(summary_hash.hex(), blobs)
+        self.assertTrue(extended.startswith(initial))
+        self.assertEqual(decode_head(bubbles[0]["conversationState"]), initial)
+        self.assertEqual(json.loads(summary_raw)["content"], summary)
+
+    def test_summary_only_is_a_valid_initial_head(self):
+        from grok_agents_history import GrokAgentsHistory
+
+        summary = "summary without retained turns"
+        raw = json.dumps(GrokAgentsHistory.summary_message(summary), ensure_ascii=False,
+                         separators=(",", ":")).encode()
+        state = text_field(9, "file:///synthetic/project") + _bytes_field(
+            1, hashlib.sha256(raw).digest())
+        self.assertEqual(decode_head(state.hex()), state)
+        self.assertEqual(list(_children("state", state))[0][1], hashlib.sha256(raw).digest())
 
     def test_rejects_incomplete_or_non_public_turn_rows(self):
         cases = [

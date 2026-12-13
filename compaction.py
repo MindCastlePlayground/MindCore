@@ -290,8 +290,8 @@ class Compaction:
         # Keep complete turns when possible.
         while tail and tail[0]['role'] == 'assistant':
             tail.pop(0)
-        if self.args.target == 'grok-agents':
-            # A Host root accepts one summary followed by whole turns only.
+        if self.args.target in ('grok-ide', 'grok-agents'):
+            # A Grok Build root accepts one summary followed by whole turns only.
             # Move every earlier unmatched row into the summary input.
             start = len(tail)
             while start >= 2:

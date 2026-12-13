@@ -87,7 +87,7 @@ python mindcore.py transfer --from dsh --session $dshId --to codex --model openc
 python mindcore.py call --mode resume --to codex --session $codexId --model opencode-go/gpt-6-luna --text '继续此前任务'
 ```
 
-OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的运行时会拒绝这种调用。`--compact-provider` 独立选择摘要计费渠道。`matrix --local --json` 的 `compact_before` 和 `compact_after` 分别列出两端的可选渠道。Aider、Antigravity Desktop、Void、Grok App、Grok Build IDE、Agents Window 和仅迁出的桌面入口在发送侧压缩时须显式选择 Go。Agents Window 可接收一条开头摘要和其后的完整问答。Grok Build IDE 和 TRAE 手动交接文件仅接收完整问答。
+OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的运行时会拒绝这种调用。`--compact-provider` 独立选择摘要计费渠道。`matrix --local --json` 的 `compact_before` 和 `compact_after` 分别列出两端的可选渠道。Aider、Antigravity Desktop、Void、Grok App、Grok Build IDE、Agents Window 和仅迁出的桌面入口在发送侧压缩时须显式选择 Go。Grok Build IDE 和 Agents Window 可接收一条开头摘要、完整问答或两者。TRAE 手动交接文件仅接收完整问答。
 
 ## 当前限制
 
@@ -149,7 +149,7 @@ python mindcore.py transfer --from opencode --source-file $exportJson --to codex
 | Antigravity Desktop | 独立的 `~/.gemini/antigravity/conversations/<ID>.db` | `agy-desktop`，与 CLI 分库，原生桌面续聊待验证 |
 | Aider | MindCore 管理的历史文件标识，或 `--source-file` 指定 Markdown | `aider`，默认写入 `~/.mindcore/aider` 下的独立文件 |
 | Void | `void`，以线程 ID 选中 `void.chatThreadStorageII` 中的一条，或读取单线程 JSON。指定 `--project` | 默认配置只读。关闭独立配置后可按原线程回迁，也可回到新线程 |
-| Grok Build IDE | `grok-ide`，Cursor 目录中的 composer ID 或备份 ZIP | 日常配置和旧 ZIP 只读。已关闭的独立配置可[接收完整问答、回原 ID 或新分支](#grok-ide)。按原 ID 恢复快照另有命令 |
+| Grok Build IDE | `grok-ide`，Cursor 目录中的 composer ID 或备份 ZIP | 日常配置和旧 ZIP 只读。已关闭的独立配置可[接收开头摘要及完整问答、回原 ID 或新分支](#grok-ide)。按原 ID 恢复快照另有命令 |
 | Grok Build Agents Window | `grok-agents`，`~/.grok/agent-host-daemon/sessions` 下的会话 ID 或备份 ZIP | 按原生顺序迁出。已关闭的独立配置可[接收开头摘要及完整问答](#grok-agents)，Agent Host v2 原生状态完整时可回原 ID 或新分支。日常目录和单独的备份只读 |
 | Grok App | `grok-app`，侧栏 ID 或单会话快照。`--source-home` 指含 `sessions_index.json` 的目录 | 默认配置只读。关闭独立配置后可迁入。侧栏与原生 CLI 历史配对时可回原 ID 或另建分支 |
 | WorkBuddy | `workbuddy`，按 UUID 读取 `~/.workbuddy/projects/` 下的单个 JSONL，或用 `--source-file` 指定文件 | 默认目录和文件来源只读。独立配置可迁入、按原 ID 回迁及另存分支。桌面列表另验 |
@@ -175,7 +175,8 @@ python mindcore.py return --migration <第二次迁出的操作目录> --destina
 python mindcore.py restore-grok-ide --snapshot <第二次迁出的操作目录>\source\session.json --target-home <尚不存在的目录>
 ```
 
-- **回原 ID** 会核对迁出前的原生状态和已回迁轮次，只追加新增的完整问答。写入时同时保留聊天轮次和模型读取的消息顺序。**回新分支** 在原项目创建新 ID，只重建公开问答。任一方式遇到半轮对话、无法配对的消息或新增压缩事件都会停止。迁入 IDE 时选择压缩会在调用摘要模型前被拒绝。
+- **压缩后迁入 IDE** 可在第一条命令末加 `--compact before`，由 DSH 在迁出前生成摘要。也可用 `--compact after --compact-provider opencode-go --compact-model kimi-k3`，接收后分块生成摘要，消耗 Go 额度。两种方式都会在计费前检查独立配置和项目登记。`--keep-recent 0` 只带摘要，保留近期消息时只留下完整问答。关闭压缩时，只接受完整问答和可选的一条开头摘要。
+- **回原 ID** 会核对迁出前的原生状态和已回迁轮次，只追加新增的完整问答。写入时同时保留聊天轮次和模型读取的消息顺序。**回新分支** 在原项目创建新 ID，可保留已有的开头摘要和完整公开问答。摘要进入模型上下文，不计作用户提问。回原 ID 时，新增压缩事件或半轮对话会阻止追加。
 - **恢复快照** 将迁出时的原 ID、消息、已收集的原生状态和工作区资料恢复到新目录，不带回对端新增内容。查看 `target.json` 中的 `grokIdeState.issues`。缺少状态、引用损坏或仍在生成时可以迁出可读正文，不能用这份快照恢复或回原 ID。回迁还要求回执含 `returnPoint`。
 - 隔离配置已验证数据库写入和原生迁移器离线导入。登录后的窗口显示和 IDE 原生续聊待验，详见[验收记录](ACCEPTANCE.md#grok-ide)。
 

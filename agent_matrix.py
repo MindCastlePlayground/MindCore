@@ -90,7 +90,7 @@ def matrix(source=None, target=None, *, local=False):
             tested_version = DESKTOP_REPLAYS.get((src, dst))
             runnable = dst in runtimes
             returning = relation != 'unverified' and src not in READ_ONLY
-            can_compact = relation not in ('unverified', 'manual-file') and dst != 'grok-ide'
+            can_compact = relation not in ('unverified', 'manual-file')
             aider_target = dst == 'aider'
             if aider_target:
                 transport = 'aider'
@@ -127,7 +127,7 @@ def matrix(source=None, target=None, *, local=False):
                                      'explicit-offline-source-home' if src in OFFLINE_TARGETS and returning else None),
                 'target_condition': ('manual-chat-file+enabled-vscode-chat+complete-text-turns'
                                      if dst == 'trae-ide' else
-                                     'explicit-offline-target-home+registered-project+complete-text-turns'
+                                     'explicit-offline-target-home+registered-project+optional-leading-summary+complete-text-turns'
                                      if dst == 'grok-ide' else
                                      'explicit-offline-target-home+optional-leading-summary+complete-text-turns'
                                      if dst == 'grok-agents' else
@@ -191,7 +191,7 @@ def render(rows):
     rows = list(rows)
     lines = ['Agent 能力矩阵（静态代码能力。桌面复验按迁移方向记录。委派后可见仅验证目标端。版本均为历史实测）']
     if any('grok-ide' in (r['source'], r['target']) and r['relation'] != 'unverified' for r in rows):
-        lines.append('Grok Build IDE 仅向已关闭的独立配置写入完整问答。迁入需同项目登记，回原 ID 需原生状态完整，新分支仅复制公开问答。')
+        lines.append('Grok Build IDE 需在独立配置中登记同一项目后退出。可写入一条开头摘要和完整问答。接收后压缩须指定 Go。回原 ID 需原生状态完整。')
     if any('grok-agents' in (r['source'], r['target']) and r['relation'] != 'unverified' for r in rows):
         lines.append('Agents Window 独立配置须先关闭。可写入一条开头摘要和完整问答。接收后压缩须指定 Go。回原 ID 需完整的 Agent Host v2 状态。')
     if any(r['relation'] == 'manual-file' for r in rows):
@@ -205,7 +205,7 @@ def render(rows):
         if row.get('source_file_condition') and row['relation'] not in ('unverified', 'manual-file'):
             relation = '导出文件及聊天 ID' if row['source'] == 'gemini-app' else '仅导出文件'
         if row['target'] in TEXT_PAIR_TARGETS and row['relation'] != 'unverified':
-            relation += '·可带首条摘要' if row['target'] == 'grok-agents' else '·仅问答'
+            relation += '·可带首条摘要'
         data.append((row['source'], row['target'], relation,
                      '独立库问答' if row['source'] in TEXT_PAIR_TARGETS and row['return_mode'] else
                      {'opencode:queue': '排队', 'append': '追加', None: '—'}[row['return_mode']],

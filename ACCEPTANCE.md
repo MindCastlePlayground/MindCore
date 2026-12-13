@@ -4,12 +4,12 @@
 
 ## 2026-12-13 本机验收 · MindCore 0.2.0
 
-**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合含同端复制。324 个方向支持正文和压缩段，再有 76 个涉及 Grok Build IDE 或 Agents Window 的往返方向按完整问答验证。满足回迁条件时，360 个直接追加，40 个进入 OpenCode 原会话队列。另有 40 个方向可单向迁出。合计 440 个方向已用合成历史验证存储读写。另有 22 个方向只生成手动交接文件，剩余 114 个方向缺少已验证的来源读取或目标写入能力。418 个方向提供迁前和接收后压缩选项，未逐方向调用模型。用 `python mindcore.py matrix --local --json` 查具体方向和条件。以下分别记录存储、模型答复、桌面显示和委派。
+**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合含同端复制。324 个方向支持正文和压缩段，再有 76 个涉及 Grok Build IDE 或 Agents Window 的往返方向按完整问答验证。满足回迁条件时，360 个直接追加，40 个进入 OpenCode 原会话队列。另有 40 个方向可单向迁出。合计 440 个方向已用合成历史验证存储读写。另有 22 个方向只生成手动交接文件，剩余 114 个方向缺少已验证的来源读取或目标写入能力。440 个方向提供迁前和接收后压缩选项，未逐方向调用模型。用 `python mindcore.py matrix --local --json` 查具体方向和条件。以下分别记录存储、模型答复、桌面显示和委派。
 
 | 范围 | 已通过 | 边界 |
 | --- | --- | --- |
 | 本机 18 个读写入口 | 324/324 个正向存储用例。按 13 个独立存储回到原会话，169/169 个组合通过 | 288 个入口组合直接追加，36 个由 OpenCode 原 ID 入队。Aider 按历史文件定位。Void、ZCode、WorkBuddy 和 Grok App 要求独立配置，Grok App 回迁还要配对 CLI 历史 |
-| [Grok Build IDE](#grok-ide) | 从 IDE 迁往 18 个常规入口，18/18。向 IDE 迁入 22/22，含同端复制。已补测 Agent Host v2 作为可回迁来源。可写来源回原 ID 和新分支均通过。缺少状态的旧样本另验 18 个方向的单向迁出 | 只在已关闭的独立配置写入完整公开问答。新分支不复制密文、工具或附件 |
+| [Grok Build IDE](#grok-ide) | 从 IDE 迁往 18 个常规入口，18/18。向 IDE 迁入 22/22，含同端复制。已补测 Agent Host v2 作为可回迁来源。可写来源回原 ID 和新分支均通过。缺少状态的旧样本另验 18 个方向的单向迁出 | 只向已登记当前项目且已关闭的独立配置写入开头摘要及完整问答。新分支不复制密文、工具或附件 |
 | [Grok Build Agents Window](#grok-agents) | 迁往常规目标 18/18，迁入 22/22，另验回到 IDE 及双方互迁。20 个可写来源均已验回原 ID 或原队列及新分支 | 关闭的独立配置可接收一条开头摘要、完整问答或两者。原 ID 回迁要求原生状态完整且可核对。应用随包检查器读取和 Aider 真实续聊分开验收 |
 | [TRAE 手动交接](#trae-file) | 22/22 个来源生成 `chat.json`。其中 18 个验证直接追加，2 个验证 OpenCode 原队列，这 20 个均另验新分支 | 离线运行随包的聊天导入导出代码。模拟另存续聊文件，未计入桌面收件或原生写入 |
 | 2 个只读来源 | TRAE IDE 和 Gemini App 各迁往 18 个常规目标及两个 Grok Build 桌面入口，共 40/40。检查源数据未改和重复迁入 ID 稳定 | TRAE IDE 使用合成的 VS Code Chat 导出文件，未覆盖 TRAE Agent 或 SOLO。Gemini App 只验合成 Takeout。两者均不能回原会话 |
@@ -45,7 +45,23 @@
 | 回到原 ID，增加两轮 | 3 | 16 | 1 |
 | 新分支，仅复制公开问答 | 3 | 11 | 0 |
 
-**迁前和接收后压缩。** 在上面的 `test_cursor_replay.py` 命令后分别加 `--compact before` 和 `--compact after`。Grok Build IDE 迁出前摘要用了 521 个 Go token，Aider 接收后摘要用了 424 个，记录分别在 `.mindcore/gbi-hkn9moro` 和 `.mindcore/gbi-tpzi02cw`。两次均显式使用 Go 的 `kimi-k3`，不计入 IDE 原生额度，数字不含 Aider 续聊。接手时只有一条摘要，Aider 连续两轮答对随机口令。回原 ID、回新分支、再次执行和恢复原件均通过。反向以 IDE 接收时，没有验证可写入的原生摘要格式，两个压缩选项都在请求模型前拦截。
+**迁前和接收后压缩。** 在上面的 `test_cursor_replay.py` 命令后分别加 `--compact before` 和 `--compact after`。Grok Build IDE 迁出前摘要用了 521 个 Go token，Aider 接收后摘要用了 424 个，记录分别在 `.mindcore/gbi-hkn9moro` 和 `.mindcore/gbi-tpzi02cw`。两次均显式使用 Go 的 `kimi-k3`，不计入 IDE 原生额度，数字不含 Aider 续聊。接手时只有一条摘要，Aider 连续两轮答对随机口令。回原 ID、回新分支、再次执行和恢复原件均通过。反向以 IDE 接收的实测见下文。
+
+**DSH 超长历史迁入 IDE。** 在已登记单个项目的独立配置运行 `python -B go_material.py --run --target grok-ide --compact before`，再改用 `--compact after`。目标窗口 8,192，预留 4,096，摘要窗口 16,384。原文估值 14,319。两次均由 OpenCode Go `kimi-k3` 处理两块原文，再合并成一条摘要。接收后压缩先写入暂存区。检查 IDE 供模型读取的首条消息后，仅将摘要和新问题交给 Go，均能答出历史口令与新随机值。两条新增消息回到 DSH 原 ID，源文件逐字节备份，重复回迁未追加副本。
+
+| 摘要时机 | 处理端 | 导入历史估值 | Go 摘要实报 token | Go 续答实报 token |
+| --- | --- | ---: | ---: | ---: |
+| 迁出前 | DSH | 784 | 5,064 | 549 |
+| 接收后 | Grok Build IDE | 760 | 4,991 | 505 |
+
+**中控台和原厂导入。** 在 Chrome 验证项目重复登记会阻止提交。修正后从 TRAE 合成文件迁入 IDE，接收后调用 Go 一次，使用 417 个 token，保留最近一轮。IDE 同端复制时在迁前调用 Go 一次，使用 393 个 token，只保留摘要。截图和两份会话在 `.mindcore/ui-ide-6mi4qi9_`。3.33.23 随包迁移器把它们导入 `.mindcore/isolated-host-ZurLUZ`。原厂检查器分别读到 1 轮、3 条模型消息和 0 轮、1 条模型消息。两边项目、摘要、角色、正文逐项一致。摘要没有被计为用户提问。
+
+**再次交接。** 对上述保留一轮的会话，用独立副本分别从 IDE 和原厂导入后的 Agents Window 迁往 Aider。Aider 使用 Go `kimi-k3`，两次均答对仅存在于摘要的项目口令。回原 ID 和新分支都保留一份开头摘要、原问答及新增一轮，重复回迁未增加副本。恢复快照时核对了 IDE 原生快照与关联记录、Agent Host 数据库和元数据的原字节。运行中的共享内存文件和空日志不随恢复复制。记录在 `.mindcore/ide-resume-cywaovim`。上述测试未使用登录后的 Grok 窗口推理。
+
+**本机原生渠道。** 空白配置中的 DSH 缺少凭证，Grok Build CLI 在 `session/load` 返回需要认证（JSON-RPC `-32000`）。改用已配置的原生入口，测试材料仍为隔离生成的历史。
+
+- DSH 通过 `--source-file` 读取一份合成会话，在 `--compact before --keep-recent 0` 下生成一条摘要。IDE 独立库读回了指定口令。历史估值 412，DSH 没有报告本次实际 token 数。记录在 `.mindcore/native-to-ide-lffyxzyy`。
+- 从中控台保留最近一轮的 IDE 样本迁到本机 Grok Build CLI 新测试会话。原生 ACP 按 ID 载入，仅凭摘要答对口令。回到 IDE 原 ID、另建分支及重复执行都保留开头摘要和两轮问答。记录在 `.mindcore/ide-registered-cli-mdnhsy96`。
 
 **中控台。** Chrome 在 1400 像素宽度下，先模拟配置占用并核对没有迁入记录，再解除占用，用键盘提交 IDE 同端复制。新 ID 和原 ID 不同，公开问答一致，原生来源未变化，回执可回迁。切换到 390 像素宽度，键盘交换来源和目标，选 DSH → IDE，选择接收后压缩时禁止提交。能力矩阵会标出完整问答限制。截图在 `.mindcore/ui-gbi-gxeslpbo/desktop.png` 和 `mobile.png`。
 

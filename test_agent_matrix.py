@@ -99,10 +99,11 @@ def test_matrix_counts_and_directed_relationships():
     assert ide['return_condition'] == 'explicit-offline-source-home+intact-state+complete-text-turns'
     inbound = matrix('agy-desktop', 'grok-ide')[0]
     assert inbound['relation'] == 'cross-storage'
-    assert inbound['target_condition'] == 'explicit-offline-target-home+registered-project+complete-text-turns'
+    assert inbound['target_condition'] == 'explicit-offline-target-home+registered-project+optional-leading-summary+complete-text-turns'
     assert not inbound['new'] and not inbound['resume'] and not inbound['live']
-    assert not inbound['compact_before'] and not inbound['compact_after']
-    assert '仅问答' in render([inbound])
+    assert inbound['compact_before'] == inbound['compact_after'] == ['opencode-go']
+    assert matrix('dsh', 'grok-ide')[0]['compact_before'] == ['native', 'opencode-go']
+    assert '可带首条摘要' in render([inbound])
     assert matrix('agy','agy-desktop')[0]['relation'] == 'separate-homes'
     assert matrix('agy','aider')[0]['resume_condition'] == 'history-file-only'
     aider = matrix('agy', 'aider')[0]

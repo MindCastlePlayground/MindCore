@@ -617,15 +617,13 @@ class PortableMigration:
             raise ValueError('--manual-chat-file 仅用于 --to trae-ide')
         if args.target in TEXT_PAIR_TARGETS:
             label = 'Grok Build IDE' if args.target == 'grok-ide' else 'Agents Window'
-            if args.target == 'grok-ide' and getattr(args, 'compact', 'none') != 'none':
-                raise ValueError(f'{label} 暂不能接收压缩记录，未调用摘要模型')
             if args.model:
                 raise ValueError(f'{label} 迁入不能指定模型')
             if args.target == 'grok-agents' and getattr(args, 'compact', 'none') != 'none':
                 from grok_agents_return import prepare_import
                 prepare_import(getattr(args, 'target_home', None))
-                if args.compact == 'after' and getattr(args, 'compact_provider', 'native') != 'opencode-go':
-                    raise ValueError('Agents Window 暂无原生摘要接口，请显式选择 --compact-provider opencode-go 和 --compact-model')
+            if getattr(args, 'compact', 'none') == 'after' and getattr(args, 'compact_provider', 'native') != 'opencode-go':
+                raise ValueError(f'{label} 暂无原生摘要接口，请显式选择 --compact-provider opencode-go 和 --compact-model')
         if args.target == 'zcode':
             cls.session_home('zcode', args.target_home)
             ZCodeHistory.selection(args.model)
@@ -660,6 +658,9 @@ class PortableMigration:
         if data['invalid_lines']:
             raise ValueError('源文件有无法解析的记录，原文件已保存在本次操作目录')
         project, mapping = cls.project_mapping(args, source_project, data, run)
+        if args.target == 'grok-ide' and getattr(args, 'compact', 'none') != 'none':
+            from cursor_return import prepare_import
+            prepare_import(args.target_home, project)
         title = args.title or source_title or f"{data['provider']} · {data['native_session_id']}"
         identity_provider = 'kimi-code' if data['provider'] == 'kimi-desktop' else data['provider']
         rows = data['records']
@@ -714,9 +715,11 @@ class PortableMigration:
             from cursor_return import import_rows
             session, path = import_rows(args.target_home, project, rows, identity, title)
             home = args.target_home.resolve()
+            summarized = rows[0]['kind'] == 'compact'
             result = {'sessionId': session, 'path': str(path), 'targetHome': str(home), 'textAndCompactRows': len(rows),
-                      'grokIdeProjection': 'complete-text-turns-only'}
-            print(f'Grok Build IDE 独立库会话 {session}，{len(rows) // 2} 轮公开问答，窗口显示待验证')
+                      'grokIdeProjection': 'summary-and-complete-text-turns' if summarized else 'complete-text-turns-only'}
+            prefix = '1 条上下文摘要，' if summarized else ''
+            print(f'Grok Build IDE 独立库会话 {session}，{prefix}{len(rows) // 2} 轮公开问答，窗口显示待验证')
         elif args.target in ('codex', 'codex-desktop'):
             home = (args.target_home or args.codex_home).resolve()
             if (args.model or '').startswith(Runner.GO_PREFIX):
@@ -1345,7 +1348,7 @@ class Cli:
         console.add_argument('--zcode-home', type=Path, help='启用 ZCode 写入，指定关闭窗口后的独立 .zcode 目录')
         console.add_argument('--workbuddy-home', type=Path, help='启用 WorkBuddy 写入，指定关闭窗口后的独立 .workbuddy 目录')
         console.add_argument('--grok-app-home', type=Path, help='启用 Grok App 写入，指定已关闭的 independent 配置目录')
-        console.add_argument('--grok-ide-home', type=Path, help='指定已关闭的 Grok Build IDE 独立配置以迁入或回迁完整问答')
+        console.add_argument('--grok-ide-home', type=Path, help='指定已登记项目并关闭的 Grok Build IDE 独立配置，可迁入开头摘要并回迁完整问答')
         console.add_argument('--grok-agents-home', type=Path, help='指定已关闭的 Agents Window 独立配置，可迁入开头摘要并回迁完整问答')
         console.add_argument('--gemini-takeout', type=Path, help='启用 Gemini App 只读迁出，绑定本地 MyActivity.json')
         capabilities.add_argument('--json', action='store_true')

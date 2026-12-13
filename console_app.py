@@ -13,7 +13,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from agent_matrix import matrix
+from agent_matrix import TEXT_PAIR_TARGETS, matrix
 from compaction import summary_usage
 from mindcore_mcp import DEFAULT_STATE, Jobs
 
@@ -227,16 +227,17 @@ class Console:
                 if data['compact'] != 'none' or data.get('delivery') != 'manual-chat-file':
                     raise ValueError('TRAE IDE 需要选择手动生成文件，且只接收完整问答')
                 args.append('--manual-chat-file')
-            if (target == 'grok-agents' and data['compact'] == 'after'
-                    and data.get('compact-provider') != 'opencode-go'):
-                raise ValueError('Agents Window 暂无原生摘要接口，接收后压缩请选择 OpenCode Go')
-            if target == 'grok-agents' and data.get('model'):
-                raise ValueError('Grok Build Agents Window 不支持选择模型')
+            if target in TEXT_PAIR_TARGETS:
+                label = 'Grok Build IDE' if target == 'grok-ide' else 'Grok Build Agents Window'
+                if data['compact'] == 'after' and data.get('compact-provider') != 'opencode-go':
+                    raise ValueError(f'{label} 暂无原生摘要接口，接收后压缩请选择 OpenCode Go')
+                if data.get('model'):
+                    raise ValueError(f'{label} 不支持选择模型')
             if target == 'zcode':
                 from zcode_history import ZCodeHistory
                 ZCodeHistory.selection(data.get('model'))
             options = ('model', 'context-window', 'reserve-tokens')
-            if target == 'grok-agents':
+            if target in TEXT_PAIR_TARGETS:
                 options = ('context-window', 'reserve-tokens')
             if data['compact'] in ('before', 'after'):
                 options += ('compact-provider', 'compact-model', 'compact-window', 'compact-reserve-tokens',
@@ -294,12 +295,14 @@ class Console:
                         raise ValueError(outcome)
                     if '历史超过目标预算，未写入目标' in err:
                         outcome = ('历史超过目标预算，未写入接收方。请核对窗口大小或选择可接收摘要的应用。'
-                                   if target == 'grok-ide' else '历史超过目标预算，未写入目标。请选择压缩或核对接收方窗口。')
+                                   if target == 'trae-ide' else '历史超过目标预算，未写入目标。请选择压缩或核对接收方窗口。')
                         raise ValueError(outcome)
                     if {'grok-ide', 'grok-agents'} & {source, target}:
                         for reason in ('Grok Build IDE 配置仍在使用或有未合并的日志，请关闭后重试',
                                        'Grok Build IDE 需要唯一匹配当前项目的本地工作区，请先在独立配置中打开项目再退出',
-                                       'Grok Build IDE 只接收完整交替的公开问答，不能写入半轮对话或压缩记录',
+                                       'Grok Build IDE 数据库结构不受支持',
+                                       'Grok Build IDE 需要非空的纯文本摘要',
+                                       'Grok Build IDE 仅允许开头一条摘要，其余内容须为完整公开问答',
                                        '原 IDE 会话或关联记录已改变，停止追加',
                                        'Agents Window 正在运行或有未合并的日志，请先退出',
                                        'Agents Window 仅允许开头一条摘要，其余内容须为完整公开问答',
@@ -343,28 +346,9 @@ class Console:
                         outcome += '。可将新增的完整问答回迁至原 ID'
                     elif can_return:
                         outcome += '。Grok Build IDE 原生状态已核对，可回迁至指定独立配置'
-                        outcome += '。回迁仅接受完整公开问答。新会话仅保留公开问答，不含 IDE 私有状态或附件'
+                        outcome += '。回迁仅接受完整公开问答。新会话可保留开头摘要和完整公开问答，不含 IDE 私有状态或附件'
                     else:
                         outcome += '。本次未建立自动回迁点，或回执与指定的 Grok Build IDE 配置不符'
-                if op == 'transfer' and target == 'grok-ide' and receipt:
-                    migration = json.loads((self.backups / receipt / 'target.json').read_bytes())
-                    point = migration.get('returnPoint') or {}
-                    target_home = migration.get('targetHome') or point.get('targetHome')
-                    row_count = migration.get('textAndCompactRows')
-                    try:
-                        path_matches = bool(self.grok_ide_home and target_home
-                                            and Path(target_home).expanduser().resolve() == self.grok_ide_home)
-                    except (OSError, TypeError, ValueError):
-                        path_matches = False
-                    if (migration.get('provider') == 'grok-ide'
-                            and migration.get('grokIdeProjection') == 'complete-text-turns-only'
-                            and path_matches and type(row_count) is int and row_count > 0 and row_count % 2 == 0
-                            and not migration.get('compaction')):
-                        turns = row_count // 2
-                        outcome += (f'。Grok Build IDE 已写入启动时指定的独立配置，共 {turns} 轮完整公开问答。'
-                                    '窗口显示待验证。原生私有状态和附件未迁入')
-                    else:
-                        outcome += '。Grok Build IDE 迁入回执未能确认目标独立目录与完整问答投影，窗口显示待验证'
                 if op == 'transfer' and source == 'grok-agents' and receipt:
                     migration = json.loads((self.backups / receipt / 'target.json').read_bytes())
                     state = migration.get('grokAgentsState')
@@ -377,25 +361,28 @@ class Console:
                         outcome += '。Agents Window 原生状态已核对。新会话可保留开头摘要和完整公开问答'
                     else:
                         outcome += '。本次未建立自动回迁点，或回执与指定配置不符'
-                if op == 'transfer' and target == 'grok-agents' and receipt:
+                if op == 'transfer' and target in TEXT_PAIR_TARGETS and receipt:
                     migration = json.loads((self.backups / receipt / 'target.json').read_bytes())
+                    ide = target == 'grok-ide'
+                    label = 'Grok Build IDE' if ide else 'Grok Build Agents Window'
+                    profile = self.grok_ide_home if ide else self.grok_agents_home
+                    target_home = migration.get('targetHome') or (migration.get('returnPoint') or {}).get('targetHome')
+                    projection = migration.get('grokIdeProjection' if ide else 'grokAgentsProjection')
                     row_count = migration.get('textAndCompactRows')
                     try:
-                        path_matches = bool(self.grok_agents_home and migration.get('targetHome')
-                                            and Path(migration['targetHome']).expanduser().resolve() == self.grok_agents_home)
+                        path_matches = bool(profile and target_home and Path(target_home).expanduser().resolve() == profile)
                     except (OSError, TypeError, ValueError):
                         path_matches = False
-                    if (migration.get('provider') == 'grok-agents'
-                            and migration.get('grokAgentsProjection') == 'summary-and-complete-text-turns'
-                            and path_matches and type(row_count) is int and row_count > 0 and row_count % 2 == 1):
-                        outcome += f'。Agents Window 独立配置已写入 1 条上下文摘要和 {row_count // 2} 轮完整问答。窗口显示待验证'
-                    elif (migration.get('provider') == 'grok-agents'
-                            and migration.get('grokAgentsProjection') == 'complete-text-turns-only'
-                            and path_matches and type(row_count) is int and row_count > 0 and row_count % 2 == 0
-                            and not migration.get('compaction')):
-                        outcome += f'。Grok Build Agents Window 已写入启动时指定的独立配置，共 {row_count // 2} 轮完整公开问答'
+                    confirmed = (migration.get('provider') == target and path_matches
+                                 and type(row_count) is int and row_count > 0)
+                    if confirmed and projection == 'summary-and-complete-text-turns' and row_count % 2 == 1:
+                        outcome += f'。{label} 独立配置已写入 1 条上下文摘要和 {row_count // 2} 轮完整问答。窗口显示待验证'
+                    elif (confirmed and projection == 'complete-text-turns-only' and row_count % 2 == 0
+                          and not migration.get('compaction')):
+                        outcome += (f'。{label} 已写入启动时指定的独立配置，共 {row_count // 2} 轮完整公开问答。'
+                                    '窗口显示待验证。原生私有状态和附件未迁入')
                     else:
-                        outcome += '。Grok Build Agents Window 迁入回执未能确认目标独立目录与完整问答投影'
+                        outcome += f'。{label} 迁入回执未能确认目标独立目录与完整问答投影，窗口显示待验证'
                 if op == 'return' and receipt and data['destination'] == 'new':
                     branch = json.loads((self.backups / receipt / 'target.json').read_bytes())
                     outcome = '已回迁至新会话 ' + (branch.get('threadId') or branch['sessionId'])

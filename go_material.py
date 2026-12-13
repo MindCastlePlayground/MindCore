@@ -292,8 +292,8 @@ def _one_target(root, target, compact="none"):
 def run_material_checks(targets=TARGETS, compact="none"):
     if not targets or any(target not in SUPPORTED for target in targets):
         raise ValueError("unsupported material target")
-    if compact != "none" and (tuple(targets) != ("grok-agents",) or compact not in ("before", "after")):
-        raise ValueError("compact material check requires a single grok-agents target")
+    if compact != "none" and (len(targets) != 1 or targets[0] not in TEXT_PAIR_TARGETS or compact not in ("before", "after")):
+        raise ValueError("compact material check requires a single Grok Build target")
     base = ROOT / ".mindcore" / "live" / "go-material"
     base.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="run-", dir=base) as temporary:
@@ -309,7 +309,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true", help="perform explicit live Go material checks")
     parser.add_argument("--compact", choices=("none", "before", "after"), default="none",
-                        help="add a billed Go summary of an oversized history for --target grok-agents")
+                        help="add a billed Go summary of an oversized history for --target grok-ide or grok-agents")
     parser.add_argument("--target", choices=SUPPORTED, action="append",
                         help="run one isolated target; repeat to select several (default: Claude CLI/Desktop and Antigravity Desktop)")
     args = parser.parse_args(argv)

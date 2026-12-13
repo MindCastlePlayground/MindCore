@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import sqlite3
@@ -11,10 +12,11 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
-from cursor_archive import ASSET, restore, state_report
+from cursor_archive import ASSET, _COLUMNS, restore, state_report
 from cursor_history import CursorHistory
+from grok_agents_history import GrokAgentsHistory
 from cursor_state import decode_head, payload
-from cursor_turns import append_turns, text_field
+from cursor_turns import _bytes_field, append_turns, text_field
 
 
 DB = Path("User/globalStorage/state.vscdb")
@@ -101,7 +103,7 @@ def _append(db, session, rows):
     state = "~" + base64.b64encode(head).decode() if previous.startswith("~") else head.hex()
     # The native table uses ON CONFLICT REPLACE. Never use that default to
     # overwrite a shared blob or a bubble belonging to an existing conversation.
-    insert = "INSERT OR ABORT INTO cursorDiskKV VALUES (?,?)"
+    insert = "INSERT OR ABORT INTO cursorDiskKV (key,value) VALUES (?,?)"
     for digest, value in blobs.items():
         key = "agentKv:blob:" + digest
         existing = db.execute("SELECT value FROM cursorDiskKV WHERE key=?", (key,)).fetchone()
@@ -170,17 +172,35 @@ def _workspace(home, project):
 
 
 def import_rows(home, project, rows, identity, title, *, origin=None):
-    """Write only public Q/A pairs into a separate, project-bound composer."""
+    """Write one leading public summary and/or Q/A pairs to a separate composer."""
     if not independent(home):
         raise ValueError("请用 --target-home 指定已关闭且已登记项目的 Grok Build IDE 独立配置")
     home = Path(home).resolve()
     ensure_closed(home)
+    project = Path(project).resolve(strict=True)
+    summary, pairs = None, rows
+    if rows and isinstance(rows[0], dict) and rows[0].get("kind") == "compact":
+        summary, pairs = rows[0].get("text"), rows[1:]
+        if (set(rows[0]) != {"id", "kind", "role", "text"} or rows[0]["role"] is not None
+                or not isinstance(summary, str) or not summary.strip()):
+            raise ValueError("Grok Build IDE 需要非空的纯文本摘要")
     session = str(uuid.uuid5(uuid.NAMESPACE_URL, "mindcore:grok-ide:" + identity))
     initial = text_field(9, project.as_uri())
+    summary_blob = summary_digest = None
+    if summary is not None:
+        summary_blob = json.dumps(GrokAgentsHistory.summary_message(summary), ensure_ascii=False,
+                                  separators=(",", ":")).encode()
+        summary_digest = hashlib.sha256(summary_blob).digest()
+        initial += _bytes_field(1, summary_digest)
     try:
-        expected, bubbles, _ = append_turns(initial, session, rows)
+        if pairs:
+            expected, bubbles, _ = append_turns(initial, session, pairs)
+        elif summary is not None:
+            expected, bubbles = initial, []
+        else:
+            raise ValueError("Grok Build IDE 需要摘要或完整问答")
     except ValueError as exc:
-        raise ValueError("Grok Build IDE 只接收完整交替的公开问答，不能写入半轮对话或压缩记录") from exc
+        raise ValueError("Grok Build IDE 仅允许开头一条摘要，其余内容须为完整公开问答") from exc
     with closing(sqlite3.connect((home / DB).as_uri() + "?mode=rw", uri=True)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         binding = None
@@ -205,17 +225,52 @@ def import_rows(home, project, rows, identity, title, *, origin=None):
                        "VALUES (?,?,?,?,0,0,?,0,?)", (session, workspace, now, now, now, json.dumps(header)))
             composer = {**header, "status": "completed", "fullConversationHeadersOnly": [],
                         "conversationMap": {}, "conversationState": initial.hex()}
-            db.execute("INSERT OR ABORT INTO cursorDiskKV VALUES (?,?)",
+            db.execute("INSERT OR ABORT INTO cursorDiskKV (key,value) VALUES (?,?)",
                        ("composerData:" + session, json.dumps(composer)))
-            _append(db, session, rows)
+            if summary_blob is not None:
+                key = "agentKv:blob:" + summary_digest.hex()
+                existing_blob = db.execute("SELECT value FROM cursorDiskKV WHERE key=?", (key,)).fetchone()
+                if existing_blob is None:
+                    db.execute("INSERT OR ABORT INTO cursorDiskKV (key,value) VALUES (?,?)", (key, summary_blob))
+                elif payload(existing_blob[0]) != summary_blob:
+                    raise ValueError("IDE 已有同名摘要记录的内容不符，未写入")
+            if pairs:
+                _append(db, session, pairs)
         raw, _, branch_project = _snapshot(home, session, db)
         _, records, opaque, invalid = CursorHistory.parse(raw, session)
+        summary_count = 1 if summary is not None else 0
         if (not branch_project or branch_project.resolve() != project or invalid or opaque
                 or decode_head(_composer(db, session)["conversationState"]) != expected
-                or [r["id"] for r in records] != [b["bubbleId"] for b in bubbles]
+                or [r["id"] for r in records[summary_count:]] != [b["bubbleId"] for b in bubbles]
                 or [(r["role"], r["text"]) for r in records] != [(r["role"], r["text"]) for r in rows]):
             raise ValueError("IDE 的项目、会话状态或正文不符，未覆盖已有记录")
     return session, home / DB
+
+
+def prepare_import(home, project):
+    """Read-only preflight for an isolated, idle profile bound to this project."""
+    if not independent(home):
+        raise ValueError("请用 --target-home 指定独立的 Grok Build IDE 配置")
+    home = Path(home).expanduser().resolve()
+    project = Path(project).expanduser().resolve(strict=True)
+    if not project.is_dir():
+        raise ValueError("Grok Build IDE 项目目录不存在")
+    ensure_closed(home)
+    database = home / DB
+    if database.is_symlink() or not database.is_file() or database.stat().st_nlink != 1:
+        raise ValueError("Grok Build IDE 配置缺少独立的本地数据库")
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+        db.execute("BEGIN")
+        required = {
+            "composerHeaders": {"composerId", "workspaceId", "value", *_COLUMNS},
+            "cursorDiskKV": {"key", "value"},
+        }
+        for name, columns in required.items():
+            present = {column[1] for column in db.execute(f"PRAGMA table_info({name})")}
+            if not columns.issubset(present):
+                raise ValueError("Grok Build IDE 数据库结构不受支持")
+        _workspace(home, project)
+        db.rollback()
 
 
 def branch(home, source, rows, project, identity):

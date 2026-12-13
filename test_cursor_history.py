@@ -8,6 +8,7 @@ from zipfile import ZipFile
 from io import BytesIO
 
 from cursor_history import CursorHistory
+from grok_agents_history import GrokAgentsHistory
 
 
 class CursorHistoryTests(unittest.TestCase):
@@ -45,6 +46,46 @@ class CursorHistoryTests(unittest.TestCase):
         workspace_dir.mkdir(parents=True)
         (workspace_dir / 'workspace.json').write_text(json.dumps({'folder': 'file:///C%3A/Code/Test%20Project'}), encoding='utf-8')
         return home, database, cid, header_raw, composer_raw, user_raw, assistant_raw
+
+    def add_summary(self, database, cid, text, *, alter=None):
+        message = GrokAgentsHistory.summary_message(text)
+        if alter:
+            alter(message)
+        raw = json.dumps(message, ensure_ascii=False, separators=(',', ':')).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+
+        def varint(value):
+            encoded = bytearray()
+            while value > 127:
+                encoded.append((value & 127) | 128)
+                value >>= 7
+            encoded.append(value)
+            return bytes(encoded)
+
+        state = (varint(10) + varint(32) + bytes.fromhex(digest)).hex()
+        connection = sqlite3.connect(database)
+        row = connection.execute('SELECT value FROM cursorDiskKV WHERE key = ?',
+                                 ('composerData:' + cid,)).fetchone()
+        composer = json.loads(row[0])
+        composer['conversationState'] = state
+        connection.execute('UPDATE cursorDiskKV SET value = ? WHERE key = ?',
+                           (json.dumps(composer), 'composerData:' + cid))
+        connection.execute('INSERT INTO cursorDiskKV VALUES (?, ?)',
+                           ('agentKv:blob:' + digest, raw.hex()))
+        connection.commit()
+        connection.close()
+        return message, raw, digest
+
+    def clear_bubble_refs(self, database, cid):
+        connection = sqlite3.connect(database)
+        row = connection.execute('SELECT value FROM cursorDiskKV WHERE key = ?',
+                                 ('composerData:' + cid,)).fetchone()
+        composer = json.loads(row[0])
+        composer['fullConversationHeadersOnly'] = []
+        connection.execute('UPDATE cursorDiskKV SET value = ? WHERE key = ?',
+                           (json.dumps(composer), 'composerData:' + cid))
+        connection.commit()
+        connection.close()
 
     def test_source_snapshots_exact_associated_bubbles_and_parses_roles(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -174,6 +215,69 @@ class CursorHistoryTests(unittest.TestCase):
             self.assertEqual(CursorHistory.parse(raw, cid)[0], cid)
             from cursor_archive import state_report
             self.assertEqual(state_report(assets)['issues'].get('no-head'), 1)
+
+    def test_mindcore_summary_is_a_leading_compact_record_with_a_full_turn(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home, database, cid, *_ = self.fixture(Path(temp))
+            message, summary_raw, digest = self.add_summary(database, cid, 'Synthetic compact summary')
+            raw, _, _ = CursorHistory.source(home, cid)
+            with ZipFile(BytesIO(raw)) as archive:
+                manifest = json.loads(archive.read(CursorHistory._MANIFEST))
+                self.assertEqual(manifest['mindcore_summary'], {
+                    'reference': digest, 'entry': CursorHistory._SUMMARY,
+                })
+                self.assertEqual(archive.read(CursorHistory._SUMMARY), summary_raw)
+            self.assertEqual(CursorHistory.parse(raw, cid), (cid, [
+                {'id': message['id'], 'kind': 'compact', 'role': None,
+                 'text': 'Synthetic compact summary'},
+                {'id': 'bubble-user', 'kind': 'message', 'role': 'user', 'text': 'synthetic prompt'},
+                {'id': 'bubble-assistant', 'kind': 'message', 'role': 'assistant', 'text': 'synthetic answer'},
+            ], 1, []))
+
+    def test_mindcore_summary_only_is_a_valid_cursor_snapshot(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home, database, cid, *_ = self.fixture(Path(temp))
+            self.clear_bubble_refs(database, cid)
+            message, _, _ = self.add_summary(database, cid, 'Summary only')
+            raw, _, _ = CursorHistory.source(home, cid)
+            self.assertEqual(CursorHistory.parse(raw, cid), (cid, [
+                {'id': message['id'], 'kind': 'compact', 'role': None, 'text': 'Summary only'},
+            ], 0, []))
+
+    def test_non_mindcore_summary_marker_and_no_records_are_not_accepted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home, database, cid, *_ = self.fixture(Path(temp))
+            self.clear_bubble_refs(database, cid)
+            self.add_summary(database, cid, 'Synthetic but altered',
+                             alter=lambda message: message.update(private=True))
+            raw, _, _ = CursorHistory.source(home, cid)
+            with ZipFile(BytesIO(raw)) as archive:
+                self.assertNotIn(CursorHistory._SUMMARY, archive.namelist())
+            with self.assertRaisesRegex(ValueError, 'no portable messages'):
+                CursorHistory.parse(raw, cid)
+
+    def test_mindcore_summary_member_tampering_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home, database, cid, *_ = self.fixture(Path(temp))
+            self.add_summary(database, cid, 'Summary')
+            raw, _, _ = CursorHistory.source(home, cid)
+            stream = BytesIO()
+            with ZipFile(BytesIO(raw)) as source, ZipFile(stream, 'w') as target:
+                for member in source.namelist():
+                    data = source.read(member)
+                    if member == CursorHistory._SUMMARY:
+                        data = data.replace(b'Summary', b'Changed')
+                    target.writestr(member, data)
+            with self.assertRaisesRegex(ValueError, 'summary hash'):
+                CursorHistory.parse(stream.getvalue(), cid)
+
+    def test_composer_without_summary_or_bubbles_still_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home, database, cid, *_ = self.fixture(Path(temp))
+            self.clear_bubble_refs(database, cid)
+            raw, _, _ = CursorHistory.source(home, cid)
+            with self.assertRaisesRegex(ValueError, 'no portable messages'):
+                CursorHistory.parse(raw, cid)
 
 
 if __name__ == '__main__':

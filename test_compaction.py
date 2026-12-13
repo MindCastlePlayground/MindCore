@@ -140,14 +140,15 @@ def test_empty_after_response_still_reports_spent_go_tokens(tmp_path):
 
 
 @pytest.mark.parametrize('mode', ['before', 'after'])
-def test_grok_agents_keeps_only_recent_complete_qa_pairs(tmp_path, mode):
+@pytest.mark.parametrize('target', ['grok-ide', 'grok-agents'])
+def test_grok_build_keeps_only_recent_complete_qa_pairs(tmp_path, mode, target):
     rows = [SessionFlow.row('s', None, 'opening summary', 'compact')]
     for index in range(3):
         rows.extend((SessionFlow.row(f'u{index}', 'user', f'question-{index}'),
                      SessionFlow.row(f'a{index}', 'assistant', f'answer-{index}')))
     original = json.loads(json.dumps(rows))
     args = options(tmp_path, '--compact', mode, '--keep-recent', '3')
-    args.provider = args.target = 'grok-agents'
+    args.provider = args.target = target
     with patch.object(TextTurn, 'run', return_value={'text': 'combined summary'}) as model:
         projected, _ = Compaction.project(args, {'records': rows, 'raw_sha256': 'synthetic'}, tmp_path)
 
@@ -160,14 +161,15 @@ def test_grok_agents_keeps_only_recent_complete_qa_pairs(tmp_path, mode):
 
 
 @pytest.mark.parametrize('mode', ['before', 'after'])
-def test_grok_agents_incomplete_or_mismatched_tail_is_summarized(tmp_path, mode):
+@pytest.mark.parametrize('target', ['grok-ide', 'grok-agents'])
+def test_grok_build_incomplete_or_mismatched_tail_is_summarized(tmp_path, mode, target):
     rows = [SessionFlow.row('s', None, 'opening summary', 'compact'),
             SessionFlow.row('u0', 'user', 'complete question'),
             SessionFlow.row('a0', 'assistant', 'complete answer'),
             SessionFlow.row('u1', 'user', 'orphan at end')]
     original = json.loads(json.dumps(rows))
     args = options(tmp_path, '--compact', mode, '--keep-recent', '4')
-    args.provider = args.target = 'grok-agents'
+    args.provider = args.target = target
     with patch.object(TextTurn, 'run', return_value={'text': 'combined summary'}) as model:
         projected, _ = Compaction.project(args, {'records': rows, 'raw_sha256': 'synthetic'}, tmp_path)
 
@@ -179,7 +181,8 @@ def test_grok_agents_incomplete_or_mismatched_tail_is_summarized(tmp_path, mode)
 
 
 @pytest.mark.parametrize('mode', ['before', 'after'])
-def test_grok_agents_mismatch_stops_tail_scan_at_complete_pair(tmp_path, mode):
+@pytest.mark.parametrize('target', ['grok-ide', 'grok-agents'])
+def test_grok_build_mismatch_stops_tail_scan_at_complete_pair(tmp_path, mode, target):
     rows = [SessionFlow.row('s', None, 'opening summary', 'compact'),
             SessionFlow.row('u0', 'user', 'earlier question'),
             SessionFlow.row('a0', 'assistant', 'earlier answer'),
@@ -187,7 +190,7 @@ def test_grok_agents_mismatch_stops_tail_scan_at_complete_pair(tmp_path, mode):
             SessionFlow.row('u2', 'user', 'latest question'),
             SessionFlow.row('a2', 'assistant', 'latest answer')]
     args = options(tmp_path, '--compact', mode, '--keep-recent', '4')
-    args.provider = args.target = 'grok-agents'
+    args.provider = args.target = target
     with patch.object(TextTurn, 'run', return_value={'text': 'combined summary'}) as model:
         projected, _ = Compaction.project(args, {'records': rows, 'raw_sha256': 'synthetic'}, tmp_path)
 
@@ -199,13 +202,14 @@ def test_grok_agents_mismatch_stops_tail_scan_at_complete_pair(tmp_path, mode):
 
 
 @pytest.mark.parametrize('mode', ['before', 'after'])
-def test_grok_agents_budget_rejection_summarizes_whole_pair(tmp_path, mode):
+@pytest.mark.parametrize('target', ['grok-ide', 'grok-agents'])
+def test_grok_build_budget_rejection_summarizes_whole_pair(tmp_path, mode, target):
     rows = [SessionFlow.row('s', None, 'opening summary', 'compact'),
             SessionFlow.row('u0', 'user', 'question-' + 'x' * 9000),
             SessionFlow.row('a0', 'assistant', 'answer')]
     args = options(tmp_path, '--compact', mode, '--keep-recent', '4', '--context-window', '6000',
                    '--reserve-tokens', '1000')
-    args.provider = args.target = 'grok-agents'
+    args.provider = args.target = target
     with patch.object(TextTurn, 'run', return_value={'text': 'combined summary'}) as model:
         projected, _ = Compaction.project(args, {'records': rows, 'raw_sha256': 'synthetic'}, tmp_path)
 
