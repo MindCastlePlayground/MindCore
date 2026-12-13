@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | 本机 18 个读写入口 | 324/324 个正向存储用例。按 13 个独立存储回到原会话，169/169 个组合通过 | 288 个入口组合直接追加，36 个由 OpenCode 原 ID 入队。Aider 按历史文件定位。Void、ZCode、WorkBuddy 和 Grok App 要求独立配置，Grok App 回迁还要配对 CLI 历史 |
 | 4 个只读来源 | Grok Build IDE、Grok Build Agents Window、TRAE IDE 和 Gemini App 各迁往 18 个本机目标，共 72/72。检查源数据未改和重复迁入 ID 稳定 | 前两种按各自的 ID 定位。TRAE IDE 使用合成的 VS Code Chat 导出文件，未覆盖 TRAE Agent 或 SOLO。Gemini App 只验合成 Takeout。只读来源不能回原会话 |
+| TRAE SOLO、Grok Bot | 仅识别本机入口，SOLO 按 TRAE 内的模式计数 | 缺少已验证的单会话读取、恢复和投递接口。均未计入 18 个读写入口、4 个只读来源或 16 个后台委派接收端 |
 | Grok Build 3.33.23 | 安装目录仍为 Cursor。IDE 按 composer 提取，Agents Window 按 Agent Host 会话提取。核对本机 63 份会话元数据，归档顺序、摘要去重和多根目录用合成库验证 | 两种桌面存储与 Grok Build CLI 分开，实际历史未发送给模型 |
 | [Void](https://github.com/voideditor/void/blob/main/src/vs/workbench/contrib/void/browser/chatThreadService.ts) | 独立配置中的单个线程可迁入、重开、续聊并回迁。验证同库其他线程不变、重复返回不重写以及占用时拒绝写入 | 只读访问默认配置。统一存储键为 `void.chatThreadStorageII`，快照只保留选中的线程 |
 | 回新会话 | 本机独立存储 169/169，加上 Gemini CLI 格式为 196/196。核对新 ID 或文件、重复执行、完整 24 项再迁出、原件和中转会话不变 | Codex 用原生 fork，Claude 复制历史及已归档资产，其他存储要求 `--allow-projection`。这组用例不调用模型 |
@@ -56,6 +57,31 @@ WorkBuddy 以 ID 和文件作为来源合成验证，分别迁往 18 个目标�
 | 四种只读来源、未配对 Grok App 及旧结构 ZCode | 用合成历史分别迁至 Aider，Go `kimi-k3` 六次均答对口令。另测 Grok Agents 口令只在压缩前的归档中，答复正确 | 验证接手端能使用历史。本项仅调用 Aider 接手端的模型 |
 | Grok App 0.2.50 | [真实宿主本地 API](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md) 新建、按任务 ID 续接同一侧栏会话、收件和确认均通过。回环另测项目不符、排队、超时和拒用旧预览 | [独立目录仍可能使用 CLI 认证](https://github.com/RongleCat/grok-app/blob/v0.2.50/src-tauri/src/agent_proc_home.rs)，未用日常账号测试 |
 | 后台任务 | Codex 显式 Go 新建、按任务 ID 续接同一线程、收件和确认。委派按主控和上级任务归档 | 插件包生成经过验证，未在各宿主启用。其余仅识别安装的桌面见[需求矩阵](REQUIREMENTS.md#matrix) |
+
+<a id="dispatch-window"></a>
+
+### 后台委派后在桌面查看
+
+**五个接收端通过两轮委派和窗口核对。** 每个接收端都使用独立项目和配置。MindCore 先用 `new` 交给对端一段随机口令，再用 `resume_job_id` 询问口令。第二次提问不含答案。两次任务编号不同，返回的原生会话 ID 相同。每轮都核对最终回答、收件、确认和确认后收件箱为空，再打开同一条会话查看两轮内容。该检查只覆盖接收端，未验证每个发起端的插件、自动唤醒或原位投递。
+
+| 接收端 | 原生会话 ID | Go 新建 + 续接（token） | 本机 `.mindcore/` 下的窗口截图 |
+| --- | --- | ---: | --- |
+| Kimi Code Desktop 1.4.3，CLI 2.3.1 | `session_fae005f1-9395-4e52-8eaa-931db13bc4f7` | 227 + 255 | `kimi-desktop-jobs-o4u5q37k/delegated.png` |
+| DSH Desktop 0.2.3-alpha.2 | `47b12ed2-3062-4f18-9db0-f20af92f37a6` | 215 + 271 | `dsh-desktop-jobs-3wadtfvk/delegated.png` |
+| OpenCode Desktop 2.4.2 | `ses_d92f8a18cffe0Ih9497Z5LJl49` | 238 + 265 | `oc-jobs-window-qhfqondz/delegated.png` |
+| ZCode 4.2.0 | `sess_b2c00e4b-b9a8-447c-ae47-5846609cb3a1` | 194 + 296 | `zcode-replay-13z993n_/delegated.png` |
+| Grok App 0.2.50 | `644d747a-ed1d-4024-a32c-811ab0c227ac` | 168 + 217 | `gaui-cuca29c5/reopened.png` |
+
+- **Kimi 和 DSH。** 项目目录与后台配置保持一致。任务正文置于执行约束之前，侧栏据此显示任务内容。DSH 在独立配置已登记第三方提供方时，ACP 新会话仍选官方模型，两次在推理前报 `MISSING_CREDENTIAL`。显式选中 ACP 公布的 `["mindcore-fixture","kimi-k3"]` 后通过。回环只返回文本，窗口的 0 tok 不代表没有调用。
+- **OpenCode。** 随包运行时和窗口指向同一隔离库。关闭自动取名和自动摘要后，窗口搜索结果为“新建会话”，项目列显示上级仓库 MindCore。按原生 ID 导出核对工作目录为 `mc-demo`。另用下方脚本复验委派与原生导出，`opencode-desktop-jobs-2md_nxql` 中的 `ses_d92f5a9e2ffeASY2Aluf429Pdd` 使用 228 + 201 个 token。脚本不自动检查 OpenCode 窗口。
+- **Grok App。** 重启后侧栏可见任务标题，`auto_wake` 只显示每条请求的首行。将任务放在首行，默认标题取首行前 80 个字符。侧栏和配对 CLI `01a26d01-23ea-7e71-82bb-09aed38a9459` 均保留完整请求。旧委派头的兼容规则继续保留。此处验证的是第三方 Grok App，Cursor 目录内的 Grok Build IDE 和 Agents Window 仍只读。
+- **两次回迁。** 调整委派格式后重新执行 `test_grok_app_replay.py --via-aider --incremental`。`gaui-vbrlwy_f` 中的 Grok App 会话 `e7ecfa6c-ee17-4364-ab38-22e46f08fef5` 迁前把 4 项压成一条摘要，Aider 两次续聊后累计回迁 2 项、4 项，每次重试均未重复写入。重开原会话后答出了只在第二批增量中出现的口令。新建、续接、压缩和重开续聊用量依次为 193、300、723 和 277 个 token。
+
+**计费。** 本机测试网关只将指定合成内容交给 Go `kimi-k3`。除上表、OpenCode 脚本复验和两次回迁外，标题调整前的 Kimi 测试用了 204 + 335，Grok App 用了 207 + 178。把 ZCode 两轮委派归入[该版本的 4,028 个 token](#zcode-window)，本节其余测试共报告 4,702 个 token。两批合计 8,730，另有两次 Aider 直接调用未取得用量。未用这些数估算各桌面产品的订阅消耗。
+
+**中控台。** 1400 和 390 像素宽度下分别检查 DSH、Kimi Code 和 OpenCode。用方向键从 DSH 切到 Kimi，已测迁入方向从 5 个变为 1 个。再切到 OpenCode 后只显示独立的委派检查结果。五个接收端保持可见，表格均有 24 行，页面没有横向溢出。截图见 `ui-dispatch-l_8dkayy/desktop.png` 和 `mobile.png`。
+
+**自动化检查。** 本次委派、收件、矩阵、中控台、旧快照和压缩相关测试先通过 104 项。加入 OpenCode 窗口证据后，矩阵、中控台和 OpenCode 增量检查通过 24 项。另启用 `MINDCORE_TEST_OPENCODE=1`，在独立临时库验证重启后队列只保留两批待处理内容，重试没有重复入队。这几组有重叠，数量不相加。
 
 <a id="successive-returns"></a>
 
@@ -190,8 +216,12 @@ python -B live_acceptance.py opencode --consume-queue --model opencode-go/kimi-k
 python -B live_acceptance.py opencode-desktop --isolate --consume-queue --model opencode-go/kimi-k3 --timeout 150
 python -B test_claude_replay.py --run-go --go-model kimi-k3
 # 中文桌面、Playwright、Git 和 zstd。另加 --summary-only 会多调用一次 Go 生成摘要。
+# Kimi、DSH 两条命令也可分别追加 --dispatch，改验两轮委派和桌面查看。
 python -B test_native_desktop.py --target kimi-desktop --exe 'D:\Code\soft\KimiCode\Desktop\Kimi Code.exe' --go-model kimi-k3
 python -B test_native_desktop.py --target dsh-desktop --exe "$env:LOCALAPPDATA\Programs\DeepSeek Harness\DeepSeek Harness.exe" --go-model kimi-k3
+python -B test_native_desktop.py --target opencode-desktop --exe "$env:LOCALAPPDATA\Programs\ai.opencode.desktop\OpenCode.exe" --go-model kimi-k3 --dispatch
+python -B test_grok_app_replay.py --dispatch --window
+python -B test_grok_app_replay.py --via-aider --incremental
 python -B test_readonly_replay.py --run-go --go-model kimi-k3
 python -B test_zcode_replay.py --run-go --go-model kimi-k3
 python -B test_zcode_replay.py --run-go --go-model kimi-k3 --summary-only

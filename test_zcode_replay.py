@@ -111,11 +111,27 @@ def _event_values(line):
     return value.get("sessionId"), value.get("response")
 
 
-def dispatch_pair(root, project, home, gateway, marker, *, agent="zcode"):
+def dispatch_pair(root, project, home, gateway, marker, *, agent="zcode", acp_env=None):
     from mindcore_mcp import Jobs, Server
 
     config = root / "settings.json"
-    config.write_text(json.dumps({"agents": {agent: {"home": str(home)}}}), encoding="utf-8")
+    if agent == "opencode-desktop":
+        assert acp_env and acp_env.get("OPENCODE_DB") == str(home / "db" / "opencode.db")
+        settings = {"env": acp_env, "omit_env": ["ALL_PROXY"]}
+        selection = {"model": "local/" + gateway.model}
+    elif acp_env is not None:
+        assert agent in {"kimi-desktop", "dsh-desktop"}
+        settings = {"env": acp_env, "omit_env": ["ALL_PROXY", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                                                 "XDG_CACHE_HOME", "XDG_STATE_HOME"]}
+        # DSH advertises the fixture provider but still defaults to deepseek-official
+        # for new ACP sessions. The native option value is a serialized pair.
+        selection = ({"model": json.dumps(["mindcore-fixture", gateway.model], separators=(",", ":"))}
+                     if agent == "dsh-desktop" else {})
+    else:
+        assert agent in {"zcode", "workbuddy"}
+        settings = {"home": str(home)}
+        selection = {"model": ("mindcore/" if agent == "zcode" else "") + gateway.model}
+    config.write_text(json.dumps({"agents": {agent: settings}}), encoding="utf-8")
     jobs = Jobs(root / "jobs.sqlite")
     server = Server(jobs, config, [project])
     caller = agent + "-test"
@@ -142,7 +158,7 @@ def dispatch_pair(root, project, home, gateway, marker, *, agent="zcode"):
         return item
 
     prompt = PROMPT.format(marker=marker) + " Reply only OK."
-    first = send([], prompt, mode="new", model=("mindcore/" if agent == "zcode" else "") + gateway.model)
+    first = send([], prompt, mode="new", **selection)
     assert first["reply"].strip().rstrip(".").lower() == "ok"
     second = send([("user", prompt), ("assistant", first["reply"])], QUESTION,
                   mode="resume", resume_job_id=first["job_id"])

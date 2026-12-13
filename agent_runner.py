@@ -55,7 +55,9 @@ class Runner:
         'claude-code': {'transport': 'claude', 'command': 'claude'},
         'claude-desktop': {'transport': 'claude', 'command': 'claude'},
     }
-    EXECUTOR = '[EXECUTOR] Complete the assigned task within its stated scope. Do not delegate again. Report actual results and verification.\n\n'
+    DELEGATION_RULES = ('Complete the assigned task within its stated scope. Do not delegate again. '
+                        'Report actual results and verification.')
+    EXECUTOR = '[EXECUTOR] ' + DELEGATION_RULES + '\n\n'
     SYSTEM_ENV = {'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'PWD',
                   'USERPROFILE', 'USERNAME', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA',
                   'PROGRAMFILES', 'PROGRAMFILES(X86)', 'HOME', 'SHELL', 'LANG', 'LC_ALL',
@@ -70,7 +72,15 @@ class Runner:
 
     @classmethod
     def prompt(cls, job):
-        return ('' if job.get('wake_notification') or job.get('text_only') else cls.EXECUTOR) + job['prompt']
+        if job.get('wake_notification') or job.get('text_only'):
+            return job['prompt']
+        # These clients derive sidebar titles from the start of the first user message.
+        if job.get('agent') in ('zcode', 'dsh', 'dsh-desktop', 'kimi-code', 'kimi-desktop'):
+            return job['prompt'] + '\n\n' + cls.DELEGATION_RULES
+        if job.get('agent') == 'grok-app':
+            # auto_wake displays one line. Grok Build folds an extra blank line.
+            return job['prompt'] + '\n' + cls.DELEGATION_RULES
+        return cls.EXECUTOR + job['prompt']
 
     @staticmethod
     def executable(name):

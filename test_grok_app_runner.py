@@ -65,6 +65,7 @@ class GrokRunnerTests(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 if self.path == '/v1/sessions':
                     outer.prompt = body['prompt']
+                    outer.title = body.get('title')
                     outer.sid = str(uuid4())
                     outer.messages = [{'role': 'user', 'content': outer.prompt},
                                       {'role': 'assistant', 'content': 'FULL_SYNTHETIC_ANSWER_' + ('x' * 2300)}]
@@ -118,8 +119,18 @@ class GrokRunnerTests(unittest.TestCase):
 
     def test_new_session_uses_full_messages_not_preview(self):
         reply = grok_app_runner.run(self._job(), Store(), self.home)
+        self.assertIsNone(self.title)
         self.assertEqual(reply[0], 'completed')
         self.assertEqual(reply[1], 'FULL_SYNTHETIC_ANSWER_' + 'x' * 2300)
+
+    def test_delegated_title_uses_only_task_headline(self):
+        job = self._job(text_only=False, prompt='Review merge\n\nHistorical context')
+        self.assertEqual(grok_app_runner.run(job, Store(), self.home)[0], 'completed')
+        self.assertEqual(self.title, 'Review merge')
+        self.assertTrue(self.prompt.startswith(job['prompt'] + '\n'))
+        self.assertIn('Do not delegate again.', self.prompt)
+        self.assertEqual(grok_app_runner.run({**job, 'title': 'My task'}, Store(), self.home)[0], 'completed')
+        self.assertEqual(self.title, 'My task')
 
     def test_runner_dispatch_uses_cwd_and_rejects_model_and_wrong_project(self):
         from agent_runner import Runner

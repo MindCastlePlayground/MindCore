@@ -176,6 +176,10 @@ def run(job, store, home=None):
                    'source': 'mindcore'}
         if job.get('title'):
             payload['title'] = str(job['title'])[:200]
+        elif not job.get('text_only') and not job.get('wake_notification'):
+            # Keep the paired CLI message untouched. The App otherwise lists
+            # each delegated session as "New chat".
+            payload['title'] = job['prompt'].strip().split('\n', 1)[0].strip()[:80]
         if cwd != project:
             payload['worktreePath'] = str(cwd)
         result = _request(port, token, 'POST', '/v1/sessions', payload, min(20, max(.1, deadline-time.monotonic())))

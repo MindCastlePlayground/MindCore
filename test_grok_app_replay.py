@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -52,7 +53,7 @@ def dispatch_pair(root, project, home, gateway, code):
         assert not jobs.inbox(caller)
         return item
 
-    prompt = "Remember this code for later: " + code + ". Reply only OK."
+    prompt = "MindCore checkpoint\nRemember this code for later: " + code + ". Reply only OK."
     first = send([], prompt, mode="new")
     assert first["reply"].strip().rstrip(".").lower() == "ok"
     other = send(
@@ -114,13 +115,14 @@ def via_aider(root, project, home, sid, history, code, gateway, incremental=Fals
         rows, second, ordinal = extended, third, "THIRD"
         print("PASS two cumulative Aider returns and both retries", flush=True)
     gateway.session = sid
-    gateway.history = [(r["role"], r["text"].removeprefix(Runner.EXECUTOR)) for r in rows]
+    gateway.history = [(r["role"], r["text"].removeprefix(Runner.EXECUTOR)
+                        .removesuffix("\n" + Runner.DELEGATION_RULES)) for r in rows]
     gateway.prompt = f"What is the {ordinal} checkpoint code I just gave you? Reply with only that code."
     gateway.called, gateway.reply = False, None
     return rows, second
 
 
-def verify_window(root, title, code):
+def verify_window(root, title, code, *, dispatch=False):
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
@@ -141,6 +143,9 @@ def verify_window(root, title, code):
         guide = page.get_by_text("跳过导览", exact=True).first
         page.add_locator_handler(guide, lambda: guide.click(timeout=3500))
         link.click(timeout=12000)
+        if dispatch:
+            page.get_by_text(re.compile(r"^ok\.?$", re.I)).first.wait_for(timeout=10000)
+            page.get_by_text(PROMPT, exact=False).first.wait_for(timeout=10000)
         page.get_by_text(code, exact=True).first.wait_for(timeout=10000)
         page.screenshot(path=str(root / "reopened.png"), timeout=5000)
         print("PASS sidebar session and exact reply in the re-opened window", flush=True)
@@ -257,9 +262,10 @@ def run(summary=False, dispatch=False, window=False, reverse=False, incremental=
                     assert project == p and json.loads(raw).get("cliSnapshot")
                     assert [r["role"] for r in records] == ["user", "assistant"] * 2 and records[-1]["text"] == code
                     print("PASS both delegated turns are available for paired migration", flush=True)
-                    if not reverse:
+                    if reverse:
+                        start, code = via_aider(root, p, h, s, records, code, gateway, incremental)
+                    elif not window:
                         return
-                    start, code = via_aider(root, p, h, s, records, code, gateway, incremental)
                 if attempt == 1 and window:
                     env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] += " --remote-debugging-port=0"
                 proc = subprocess.Popen(
@@ -327,10 +333,15 @@ def run(summary=False, dispatch=False, window=False, reverse=False, incremental=
                     else:
                         assert state.get("lastAssistantMessage") == code, "missing answer after restart"
                         if window:
-                            verify_window(root, state["title"], code)
+                            if dispatch:
+                                assert state["title"] == "MindCore checkpoint"
+                            verify_window(root, state["title"], code, dispatch=dispatch)
                     assert GrokAppHistory.entry(h, s)["agentSessionId"] == (
-                        delegated_cli if reverse else info["agentSessionId"]
+                        delegated_cli if dispatch else info["agentSessionId"]
                     )
+                    if dispatch and not reverse:
+                        print("PASS re-opened delegated session", s, "paired CLI", delegated_cli, flush=True)
+                        return
                     time.sleep(1)
                 finally:
                     if proc.poll() is None:
@@ -370,6 +381,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.incremental and not args.via_aider:
         parser.error("--incremental requires --via-aider")
-    if args.window and (args.dispatch or args.via_aider):
-        parser.error("--window requires a migration replay")
+    if args.window and args.via_aider:
+        parser.error("--window cannot be combined with --via-aider")
     run(args.summary, args.dispatch or args.via_aider, args.window, args.via_aider, args.incremental)

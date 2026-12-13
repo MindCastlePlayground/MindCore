@@ -25,6 +25,16 @@ DESKTOP_REPLAYS = {
     ('dsh', 'zcode'): '4.2.0',
 }
 
+# Target-side evidence from MindCore dispatch. These checks open the desktop
+# after both jobs have finished, independently of the caller's own integration.
+DISPATCH_DESKTOP_REPLAYS = {
+    'kimi-desktop': '1.4.3',
+    'dsh-desktop': '0.2.3-alpha.2',
+    'opencode-desktop': '2.4.2',
+    'zcode': '4.2.0',
+    'grok-app': '0.2.50',
+}
+
 
 FILE_ONLY = {'trae-ide': 'vscode-chat-export.chat.json',
              'gemini-app': 'takeout-myactivity.json-and-chat-id'}
@@ -119,6 +129,13 @@ def matrix(source=None, target=None, *, local=False):
                                            'explicit-matching-provider-model' if dst == 'zcode' else None),
                 'source_installation': clients[src], 'target_installation': clients[dst],
                 'desktop_visible': 'tested-isolated' if tested_version else 'unverified',
+                'dispatch_desktop_replay': {
+                    'tested_version': DISPATCH_DESKTOP_REPLAYS[dst], 'date': '2026-12-13',
+                    'scope': 'target-only', 'sender': 'mindcore-dispatch',
+                    'modes': ['new', 'resume_job_id'], 'same_session': True,
+                    'visible_after_open': True, 'inbox_ack': True,
+                    'model': 'opencode-go/kimi-k3', 'channel': 'synthetic-local-gateway',
+                } if dst in DISPATCH_DESKTOP_REPLAYS else None,
                 'host_replay': {
                     'tested_version': '26.1209.2770.0', 'date': '2026-12-13',
                     'history': ['full', 'after-summary-only'], 'restart': False,
@@ -156,8 +173,8 @@ def matrix(source=None, target=None, *, local=False):
 def render(rows):
     """Render a compact static capability table with aligned Chinese columns."""
     rows = list(rows)
-    lines = ['Agent 能力矩阵（静态代码能力。桌面复验列记录已测版本或宿主操作，不代表当前窗口在线）']
-    headers = ('来源', '目标', '迁移', '回迁', '新建', '续接', '原位', '双端协作', '后台协议', '桌面复验')
+    lines = ['Agent 能力矩阵（静态代码能力。桌面复验按迁移方向记录。委派后可见仅验证目标端。版本均为历史实测）']
+    headers = ('来源', '目标', '迁移', '回迁', '新建', '续接', '原位', '双端协作', '后台协议', '桌面复验', '委派后可见')
     relation_labels = {'clone': '克隆', 'shared-storage': '同格式', 'cross-storage': '跨存储',
                        'unverified': '待核', 'separate-homes': '分库存储'}
     data = [headers]
@@ -179,7 +196,8 @@ def render(rows):
                       row['transport']),
                      '宿主续聊（未重启）' if row.get('host_replay') else
                      '回原线程及分支续聊' if row.get('host_return_replay') else
-                     (row.get('desktop_replay') or {}).get('tested_version', '—')))
+                     (row.get('desktop_replay') or {}).get('tested_version', '—'),
+                     (row.get('dispatch_desktop_replay') or {}).get('tested_version', '—')))
 
     def width(value):
         return sum(2 if unicodedata.east_asian_width(char) in 'FWA' else 1 for char in str(value))

@@ -28,12 +28,16 @@ def test_fixed_cycle():
 
 def test_desktop_evidence_follows_the_source_and_does_not_open_an_unconfigured_route(tmp_path):
     jobs = Jobs(tmp_path / 'jobs.db')
-    with patch('agent_matrix.inventory', return_value={'dsh': {}, 'kimi-code': {}, 'void': {}}):
+    with patch('agent_matrix.inventory', return_value={'dsh': {}, 'kimi-code': {}, 'void': {}, 'zcode': {}}):
         routes = Console(jobs, tmp_path, tmp_path / 'backup').state()['routes']
     to_void = {r['source']: r for r in routes if r['target'] == 'void'}
     assert to_void['dsh']['desktop_replay']['tested_version'] == '1.99.30044'
     assert to_void['dsh']['relation'] == 'unverified' and not to_void['dsh']['live']
     assert to_void['kimi-code']['desktop_replay'] is None
+    assert to_void['dsh']['dispatch_desktop_replay'] is None
+    delegated = [r for r in routes if r['dispatch_desktop_replay']]
+    assert len(delegated) == 4
+    assert all(r['target'] == 'zcode' and not r['live'] and r['relation'] == 'unverified' for r in delegated)
 
 
 def test_summary_form_and_host_scope(tmp_path):

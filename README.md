@@ -37,6 +37,8 @@ python mindcore.py console --project . --backup-dir .mindcore\backups
 
 `matrix --local` 读取本机运行时与 Windows 应用登记。每行只描述一个方向。后台列显示目标运行时的能力，发起者仍须配置技能或 MCP。命令行的“桌面复验”列和中控台能力矩阵的“桌面实测”区按发起方列出实际打开、续聊、重启和回迁通过的客户端版本。JSON 的 `desktop_replay` 记录输入模式和计费渠道。它描述独立配置下的历史结果，当前客户端是否在线、能否向已开窗口投递要另查。省略 `--local` 可查看全部内置适配器，包括本机没有安装的兼容入口。
 
+**怎样找回后台任务。** 命令行和中控台的“委派后可见”列出通过[两轮委派和窗口检查](ACCEPTANCE.md#dispatch-window)的接收端版本。JSON 的 `dispatch_desktop_replay` 只记录接收端。MindCore 新建任务、按任务号续接、收件并确认后，在对应桌面的同一项目打开同一个原生会话，可查看两轮对话。测试使用独立配置，本机网关只把合成内容转交给 OpenCode Go。发起端的插件或 MCP、向已开窗口原位投递都要单独核实。
+
 ```powershell
 python mindcore.py call --mode new --to dsh --caller review --cwd . --text '检查本次修改，列出风险'
 python mindcore.py job status $jobId --wait-seconds 15
@@ -47,7 +49,7 @@ python mindcore.py job ack $jobId --caller review
 
 保存新建任务返回的 `job_id`。续接同一任务须沿用调用方和工作目录，也可直接指定 `--session`。用 `--parent-job-id` 记录上级委派。默认并行上限为 4，可用 `MINDCORE_MAX_JOBS` 设为 1 至 64。已排队、运行中或等待授权的任务会占用名额和相应工作目录。名额已满或目录相同、上下级重叠时，普通新建请求会被拒绝。独立任务可分配在不同工作树。需要取消时用 `job cancel`，授权请求用 `job review_permission --help` 查看参数。
 
-本机 `grok-app` 是 [Grok App 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50)。使用前打开应用，在已信任的项目根目录中执行 `call --mode new --to grok-app`。续接时传侧栏的 App 会话 ID，或沿用同一调用方和任务 ID。工作目录须匹配，沿用应用模型。应用忙时可能排队，取消等待不会撤回已送达的任务。MindCore 只取本次提示之后的新答复，不会把上一轮消息或截断的预览当作结果。已通过真实宿主的[本地 API](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md)验证新建、按任务 ID 续接和结果确认。使用独立配置时，给 MindCore 设置同一个 `GROK_APP_HOME`，或在运行配置中指定 `agents.grok-app.home`。
+本机 `grok-app` 是 [Grok App 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50)。使用前打开应用，在已信任的项目根目录中执行 `call --mode new --to grok-app`。续接时传侧栏的 App 会话 ID，或沿用同一调用方和任务 ID。工作目录须匹配，沿用应用模型。应用忙时可能排队，取消等待不会撤回已送达的任务。MindCore 只取本次提示之后的新答复，不会把上一轮消息或截断的预览当作结果。已通过真实宿主的[本地 API](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md)验证新建、按任务 ID 续接和结果确认。重开后可在侧栏找到两轮委派。应用只展示每条后台请求的第一行，建议首行写清任务。新建委派未指定标题时取首行前 80 个字符，完整请求保留在原始记录中。使用独立配置时，给 MindCore 设置同一个 `GROK_APP_HOME`，或在运行配置中指定 `agents.grok-app.home`。
 
 向已打开的桌面会话投递，先确认绑定对象。单端绑定只需相应参数。双端协作在同一次 `bind` 同时传两端，使用 `bridge dialogue`。绑定和会话状态存放在 Bridge 根目录下的 `.local`，可用 `bridge --home` 和 `call --bridge-home` 指向同一位置。
 
@@ -91,7 +93,7 @@ OpenCode 的迁入同样接受 `--model opencode-go/kimi-k3`。未接入 Go 的�
 
 - **签名和加密思考随原会话保留。** Codex 和 Claude Code 回迁时保留源会话的原始加密或签名条目，并追加可迁移的正文和压缩信息。目标 Agent 无法复用其他提供方的签名，回迁时也无法从明文重建相应的加密内容。原生记录中已有的工具、图片引用等条目保存在原始归档内。独立附件、文件检查点、分支及目标新增非文本数据的完整往返未覆盖。每个方向的完整验收条件见[无损迁移与往返测试设计](LOSSLESS-ACCEPTANCE.md)。
 - **回迁原会话。** Claude Code、Claude Desktop Code、Codex、DSH v4、Kimi Code、Antigravity CLI / Desktop、Grok Build CLI、Void、ZCode、WorkBuddy 和 Grok App 的独立配置和 Gemini CLI JSONL 支持将新增正文及压缩记录写回原 ID。Aider 按原历史文件回迁。OpenCode 2.x 将回迁内容放入原会话的持久输入队列。
-- **实测范围。** Antigravity CLI 和 Grok Build CLI 已从迁入的长会话分别完成真实续聊，续聊前后的历史均可再迁入 Codex。隔离环境还验证了五种运行时的 MCP 断连后续接回传，以及 Codex 加密思考、加密压缩及 Claude 签名思考的原 ID 往返。OpenCode Desktop 2.3.0 已在界面中打开迁入会话并续聊，2.4.1 的自带运行时已用旧 ID 打开、续聊并迁出。Kimi CLI 2.3.1 经 Go 完成真实续聊。DSH 迁往 Kimi Desktop 1.4.3、OpenCode Desktop 2.4.2、Void 1.99.30044、Grok App 0.2.50，以及 Kimi CLI 迁往 DSH Desktop 0.2.3-alpha.2，均已在独立配置下用完整历史和仅摘要两种输入续聊、重启后打开窗口并回迁。OpenCode 2.4.2 的 CLI 已在真实续聊中消费回迁队列。详情见[本机验收与缺口](ACCEPTANCE.md#local-20261213)。
+- **实测范围。** Antigravity CLI 和 Grok Build CLI 已从迁入的长会话分别完成真实续聊，续聊前后的历史均可再迁入 Codex。隔离环境还验证了五种运行时的 MCP 断连后续接回传，以及 Codex 加密思考、加密压缩及 Claude 签名思考的原 ID 往返。OpenCode Desktop 2.3.0 已在界面中打开迁入会话并续聊，2.4.1 的自带运行时已用旧 ID 打开、续聊并迁出。Kimi CLI 2.3.1 经 Go 完成真实续聊。DSH 迁往 Kimi Desktop 1.4.3、OpenCode Desktop 2.4.2、Void 1.99.30044、Grok App 0.2.50、ZCode 4.2.0，以及 Kimi CLI 迁往 DSH Desktop 0.2.3-alpha.2，均已在独立配置下用完整历史和仅摘要两种输入续聊、重启后打开窗口并回迁。OpenCode 2.4.2 的 CLI 已在真实续聊中消费回迁队列。详情见[本机验收与缺口](ACCEPTANCE.md#local-20261213)。
 
 完整无损往返仍受各客户端原生格式限制。当前交付位于 MindCastlePlayground 的私有仓库。
 
@@ -148,7 +150,7 @@ python mindcore.py transfer --from opencode --source-file $exportJson --to codex
 | Aider | MindCore 管理的历史文件标识，或 `--source-file` 指定 Markdown | `aider`，默认写入 `~/.mindcore/aider` 下的独立文件 |
 | Void | `void`，以线程 ID 选中 `void.chatThreadStorageII` 中的一条，或读取单线程 JSON。指定 `--project` | 默认配置只读。关闭独立配置后可按原线程回迁，也可回到新线程 |
 | Grok Build IDE | `grok-ide`，Cursor 的 composer ID 或备份 ZIP | 只读迁出 |
-| Grok Build Agents Window | `grok-agents`，`~/.grok/agent-host-daemon/sessions` 下的会话 ID 或备份 ZIP | 按原生消息引用顺序迁出，未解码的归档停止迁移 |
+| Grok Build Agents Window | `grok-agents`，`~/.grok/agent-host-daemon/sessions` 下的会话 ID 或备份 ZIP | 只读迁出。按原生消息引用顺序读取，未解码的归档停止迁移 |
 | Grok App | `grok-app`，侧栏 ID 或单会话快照。`--source-home` 指含 `sessions_index.json` 的目录 | 默认配置只读。关闭独立配置后可迁入。侧栏与原生 CLI 历史配对时可回原 ID 或另建分支 |
 | WorkBuddy | `workbuddy`，按 UUID 读取 `~/.workbuddy/projects/` 下的单个 JSONL，或用 `--source-file` 指定文件 | 默认目录和文件来源只读。独立配置可迁入、按原 ID 回迁及另存分支。桌面列表另验 |
 | ZCode | `zcode`，按原生 ID 读取 `~/.zcode/cli/db/db.sqlite`，或指定单会话快照 | 日常配置只读。独立配置支持接收、按原 ID 追加及投影到新 ID |
@@ -363,6 +365,6 @@ args = ["C:/work/MindCore/mindcore_mcp.py", "--state", "C:/work/MindCore/.mindco
 
 `callers` 的每条唤起路由可加 `model`，指定调用方继续时使用的模型。省略时使用该 Agent 的默认模型选择。该设置独立于后台任务的模型。CLI 和 Desktop 共享本地会话存储时，唤起会通过对应运行时续接原生 ID。Claude Desktop 使用 Code 会话。
 
-`agents` 列出启动方式。DSH 使用自带的 ACP profile，在 Windows 标准安装下可以直接调用 Desktop 附带的运行时。启动和续接使用同一个 `DSH_HOME`。Gemini CLI 使用 `gemini --acp`，启动和续接使用同一个 `GEMINI_CLI_HOME` 与项目目录。
+`agents` 列出启动方式。DSH 使用自带的 ACP profile，在 Windows 标准安装下可以直接调用 Desktop 附带的运行时。启动、续接和桌面查看要使用同一个 `DSH_HOME` 和项目，Kimi 对应 `KIMI_CODE_HOME`。DSH 的 ACP 新会话可能仍使用官方默认模型。使用其他提供方时，按 ACP 模型选项原值传入 `--model '["<提供方 ID>","<模型 ID>"]'`，仅在桌面修改默认值可能导致后台任务报 `MISSING_CREDENTIAL`。Gemini CLI 使用 `gemini --acp`，启动和续接使用同一个 `GEMINI_CLI_HOME` 与项目目录。
 
 配置文件的 `agents` 可指定某个 Agent 的 `command`、`args`、`transport`、`env` 或 `inherit_env`。ACP 配置还接受 `mcp_servers`，可在新建或恢复的会话中挂载所需的 MCP 服务。状态库保存在本机，其中包含后台任务提示词和回复。

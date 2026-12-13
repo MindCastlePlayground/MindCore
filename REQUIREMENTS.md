@@ -299,6 +299,8 @@ Codex 主控会话
 
 **本机矩阵。** `python mindcore.py matrix --local` 列出 24 × 24 个有向组合。可加 `--from`、`--to` 和 `--json`。安装证据、可用的存储适配器、可运行的后台通道和桌面是否可见分别记录。“桌面复验”按迁出入口、目标桌面和实测版本登记。`desktop_replay` 记录完整历史、仅摘要、重启和回迁的结果。`host_replay` 单列宿主工具能读到迁入线程并续聊的证据，`host_live` 列出由宿主投递、MindCore 收件的条件。`host_return_replay` 记录接手之后回到桌面原会话和新分支的实际续聊，区分模型收到上下文和桌面轮次列表展示正文。反向迁移、其他共享存储的入口和原位投递须分别验证。复测数据见[本机验收](ACCEPTANCE.md#local-20261213)。
 
+**在哪里找回委派的工作。** 在接收方的桌面应用中打开对应项目，找到同一条会话，查看两轮对话。`dispatch_desktop_replay` 按接收端记录[后台委派后的窗口检查](ACCEPTANCE.md#dispatch-window)。MindCore 新建任务并按任务号续接，先核对两轮的原生会话 ID 一致，再检查窗口显示。切换发起方时这项记录不变。发起方自主调用、完成后唤醒主控和直接向已开窗口投递分别验收。
+
 | 本机入口 | 迁出和接收历史 | 委派与续接 |
 | --- | --- | --- |
 | Codex、Claude Code、DSH、Kimi Code、OpenCode 的 CLI 和对应桌面，共 10 个 | 可双向交接，OpenCode 回原会话先入队 | 后台使用对应运行时，原位投递单独检查 Codex Desktop 和 Claude Desktop Code 的绑定 |
@@ -308,18 +310,18 @@ Codex 主控会话
 | Void | 按[原生线程](https://github.com/voideditor/void/blob/main/src/vs/workbench/contrib/void/browser/chatThreadService.ts) ID 选取单个会话。默认配置只读，已关闭的独立配置可接收、回原线程、回新线程 | 普通和仅摘要两种历史均通过桌面续聊、重启及回迁。自定义模型须核实窗口和预留，否则界面显示的全文可能在模型请求中被截断。未提供无人值守委派 |
 | Grok Build IDE | 3.33.23 沿用 Cursor 目录。按 composer ID 和气泡引用只读迁出 | 不借用 Grok CLI 会话 ID |
 | Grok Build Agents Window | 按 Agent Host 会话 ID 读取专属 SQLite 和 JSON。先恢复历次归档中被压缩的消息，再读取当前消息，过滤已计入的摘要。多根项目需指定接手目录，未挂载的根写入回执。缺项或顺序不明时中止 | 与 IDE、Grok CLI 分开定位 |
-| Grok App | [RongleCat 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50) 是 Grok Build 的第三方桌面前端。按侧栏 ID 迁出。已关闭的 `independent` 配置可迁入，侧栏与 CLI 历史配对后可回原 ID 或新建分支。日常目录和未配对的记录只读 | 通过应用[本地接口](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md)新建、按 ID 续接。要求宿主在线且项目已信任。真实宿主已验证新建、按任务 ID 续接、收件和确认。已开窗口原位投递待验 |
+| Grok App | [RongleCat 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50) 是 Grok Build 的第三方桌面前端。按侧栏 ID 迁出。已关闭的 `independent` 配置可迁入，侧栏与 CLI 历史配对后可回原 ID 或新建分支。日常目录和未配对的记录只读 | 通过应用[本地接口](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md)新建、按 ID 续接。要求宿主在线且项目已信任。真实宿主已验证新建、按任务 ID 续接、收件和确认。重开后同一会话可见两条任务的首行和两轮回答，完整请求保留在原生记录中。已开窗口原位投递待验 |
 | ZCode | 按 ID 读取，独立配置可迁入、回原 ID 和投影到新分支。随包运行时 0.16.9、0.18.4 均通过完整历史和仅摘要续聊。4.2.0 桌面通过[项目登记、重启、续聊和重复回迁](ACCEPTANCE.md#zcode-window) | 日常库与旧版精简结构只读。本机安装版 3.14.5 受最低版本限制。4.2.0 要在同一配置下登记对应项目，未验其他托管 Agent |
 | TRAE IDE 3.5.28 | 本机国际版仅核实了继承的 VS Code Chat 导出结构。手动选择 `*.chat.json` 迁出，按原字节摘要识别 | 无原生会话 ID。不可推定[国内版 Markdown 导出](https://developer.volcengine.com/articles/7622875956130414634)、国际版 Agent 和 SOLO 互通 |
 | Gemini App | 从 [Takeout 的 Gemini Apps 活动](https://support.google.com/gemini/answer/16920332)中按聊天链接末段 ID 筛选，限定受支持的 JSON 格式 | 只读迁出。会话标识仅用于本地筛选，不能在 Gemini CLI 续接同一原生 ID |
 | WorkBuddy 5.4.4 | 按 UUID 或单会话 JSONL 读出。独立配置支持写入、回原 ID、另存新会话和随包运行时续聊 | 日常配置只读。独立配置冷启动未自动收录 JSONL，`workbuddy-index` 可显式沿用同项目参考会话的账号登记。已验索引写入，登录后的侧栏显示待验 |
 | TRAE SOLO、Grok Bot | 本机可识别，缺少已验证的单会话读取与恢复路径 | SOLO 以 TRAE 内的模式计入，不代表安装了另一个程序 |
 
-**本机 24 个入口共有 576 个有向组合，含同端复制。** 18 个入口在满足配置条件时可双向读写，对应 324 个方向。回原会话时，288 个方向可直接追加，36 个进入 OpenCode 原会话队列。另有 2 个按 ID 读取的来源和 2 个文件来源，只读迁出至这 18 个目标，共 72 个方向。其余 180 个组合至少缺少一端的适配器。后台支持 16 个入口，其中 15 个按原生 ID 续接，Aider 按文件续接。实际模型、桌面可见性和回调的证据分别记录。
+**本机 24 个入口共有 576 个有向组合，含同端复制。** 18 个入口在满足配置条件时可双向读写，对应 324 个方向。回原会话时，288 个方向可直接追加，36 个进入 OpenCode 原会话队列。另有 2 个按 ID 读取的来源和 2 个文件来源，只读迁出至这 18 个目标，共 72 个方向。其余 180 个组合至少缺少一端的适配器。本机有 16 个后台委派接收端，其中 15 个按原生 ID 续接，Aider 按文件续接。TRAE SOLO 和 Grok Bot 仅计入识别数量，均未计入读写入口或后台接收端。实际模型、桌面可见性和回调的证据分别记录。
 
 **剩余接口的判定依据**
 
-- Grok Build 3.33.23 的 [Agents Window](https://docs.grok.com/build/agents-window/agent/agents-window) 和 [CLI 会话](https://docs.grok.com/build/features/sessions)各自定位。随包旧聊天迁移器读取本机合成 IDE 记录时，还要求可解码的原生会话状态。只有问答正文不足以导入。保留原始记录，不自动生成或替换原生状态。
+- Grok Build 3.33.23 的 [Agents Window](https://docs.grok.com/build/agents-window/agent/agents-window) 和 [CLI 会话](https://docs.grok.com/build/features/sessions)各自定位。随包旧聊天迁移器读取本机合成 IDE 记录时，还要求可解码的原生会话状态。只有问答正文不足以导入。Grok Build IDE 和 Agents Window 目前只支持迁出。原生桌面接手、续聊和写回原记录尚未验证，保留原始记录，不自动生成或替换原生状态。
 
 - [TRAE 国内版变更记录](https://docs.trae.cn/ide_changelog)列出 SOLO 多任务面板的导出入口。要接入本机国际版，仍需能证明会话归属与顺序的本机导出样本。现有 `*.chat.json` 文件缺少 SOLO 私有字段。
 - [WorkBuddy 开放接口](https://open.workbuddy.cn/docs/openapi)需单独的 OAuth 授权，按消息标识分页。要验证指定会话完整性和投递对象，须有授权的测试会话。
@@ -375,9 +377,11 @@ Codex 主控会话
 | --- | --- | --- | --- | --- |
 | Codex | 现有 `exec`，目标 App Server | 现有 CLI 恢复，目标 `thread/resume` | Codex Desktop 向本机另一个空闲线程投递已验证。宿主发送，MindCore 收件。旧 Bridge 管道本机探测失败 | 先查线程、项目和上次轮次 ID。匹配主控线程和委派原文，只收下一轮已确认的最终答复 |
 | Claude Code | 现有非交互命令，目标 SDK | 原 ID 恢复，分支另选 | Bridge 只验过本地 Desktop Code | SDK 结果或本轮回复，查原生索引 |
-| OpenCode | 现有 ACP，目标服务 API | ACP 声明加载或服务 ID | 同服务、同会话、同窗口待验 | 等执行结束再取消息，入队单列 |
-| DSH | 现有 ACP，目标 SDK | `session/resume` 须由运行时声明 | 待验 | 汇总事件和审批结果，查桌面单目录项目 |
-| Kimi、agy、Grok CLI、Gemini CLI | 现有 ACP 新建路径 | 逐一查 `session/load` 声明 | 各桌面待验，Gemini CLI 无已确认配套桌面 | 收集更新与结束事件。Grok 桌面按第 7 节处理 |
+| OpenCode | ACP 新建，目标服务 API | Desktop 2.4.2 随包运行时已验 `session/load` | 同服务、同会话、同窗口待验 | 独立库中两轮收件、确认、原生导出和窗口查看均通过。回迁入队与模型消费单列 |
+| DSH | 现有 ACP，目标 SDK。第三方模型按 ACP 提供的选项显式选择 | 随包运行时已验 `session/resume` | 待验 | 同一项目及 `DSH_HOME` 下通过两轮收件、确认和桌面查看 |
+| Kimi Code | ACP 新建 | CLI 2.3.1 已验 `session/load` | 待验 | 同一项目及 `KIMI_CODE_HOME` 下通过两轮收件、确认和桌面查看 |
+| agy、Grok CLI、Gemini CLI | 现有 ACP 新建路径 | 逐一查 `session/load` 声明 | 各桌面待验，Gemini CLI 无已确认配套桌面 | 收集更新与结束事件。Grok 桌面按第 7 节处理 |
+| Grok App 0.2.50 | 宿主本地接口，须已信任项目 | 按原任务号或侧栏 ID | 待验 | 收件、确认、重启后查看和配对 CLI 历史核对均通过 |
 | Aider | 指定 Go 模型新建独立历史文件 | 按历史文件标识恢复 | 无 | 校验原文件前缀、原生新增提问和回答 |
 | Grok IDE / Agents Window | 本地桌面入口待验，云端 SDK 有新建接口 | SDK 可按 Agent ID 恢复自身记录，IDE 旧历史另验 | 待验 | 分别核对 SDK 运行结束、来源筛选和实际可见的桌面记录 |
 | Copilot、Cline、MiniMax Code | 优先各自 SDK | Copilot 有官方恢复路径，其余按版本核对 | 待验 | 按任务或会话取结果，单验每个桌面入口 |
@@ -452,7 +456,7 @@ Codex 主控会话
 | --- | --- | --- |
 | 历史迁移 | [本机验收记录](ACCEPTANCE.md#local-20261213)覆盖 361 个兼容读写组合、76 个只读方向及 196 个原会话回迁存储组合，包含未安装的 Gemini CLI 格式。本机 13 种存储另验[连续两次回迁和重试](ACCEPTANCE.md#successive-returns)，169/169 个组合通过。OpenCode 2.4.2 已验证同 ID 下一轮按序消费两批回迁 | 两个缺少已验证单会话接口的桌面入口、四种只读来源的写回以及各客户端的独立验证 |
 | 压缩与私有字段 | 已实现源端、接收端压缩及显式 Go 计费。已验证超窗分块、原始前缀保留和重复回迁。Grok App → Aider 迁前仅摘要，回原会话后能答出增量中的新口令。DSH → Grok App 迁后仅摘要也已验证 | 加密字段换 ID 后能否继续使用，逐客户端核验 |
-| 后台委派 | [CLI 与 MCP](mindcore_mcp.py)共用任务、父子关系、收件与授权。可生成 Codex、Claude 插件包和 DSH 技能 | 宿主安装、反向发起、即时桌面回调须分别验证 |
+| 后台委派 | [CLI 与 MCP](mindcore_mcp.py)共用任务、父子关系、收件与授权。可生成 Codex、Claude 插件包和 DSH 技能。[接收端实测](ACCEPTANCE.md#dispatch-window)单列两轮委派在桌面的可见性 | 宿主安装、反向发起、即时桌面回调须分别验证 |
 | 直接对话 | 已合入 [Bridge](bridge/cli.py)，可绑定单端或双端。本机 Codex Desktop 已验证[宿主投递、收件、确认及回迁](ACCEPTANCE.md#codex-host) | 原 Bridge 的 Codex 管道探测失败。旧版验收记录只说明当时版本的表现 |
 | 桌面显示 | DSH → Kimi Desktop、OpenCode Desktop、Void、Grok App、ZCode 4.2.0，以及 Kimi Code CLI → DSH Desktop。在独立配置下用完整历史和仅摘要两种输入通过[续聊、重启后窗口显示和回迁](ACCEPTANCE.md#desktop-replay) | 原生窗口列表、重启后继续、跨项目定位按具体产品验收 |
 | 额度 | 中控台支持手动登记共享额度和周期预测。Go 的直接注入、回环测试与会话材料测试分别记录 | 目前没有各厂商统一的自动采集，不能把 Go 消耗当作原订阅用量 |

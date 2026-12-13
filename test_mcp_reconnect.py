@@ -15,6 +15,20 @@ from mindcore_mcp import Jobs, Server
 ROOT = Path(__file__).resolve().parent
 
 
+@pytest.mark.parametrize('agent', ['zcode', 'dsh', 'dsh-desktop', 'kimi-code', 'kimi-desktop', 'grok-app', 'codex'])
+def test_assignment_titles_retain_delegation_rules(agent):
+    prompt = 'Review branch A\n\nCheck the API.'
+    job = {'agent': agent, 'prompt': prompt}
+    if agent == 'codex':
+        assert Runner.prompt(job) == Runner.EXECUTOR + prompt
+    else:
+        separator = '\n' if agent == 'grok-app' else '\n\n'
+        assert Runner.prompt(job) == prompt + separator + Runner.DELEGATION_RULES
+    assert 'Do not delegate again.' in Runner.prompt(job)
+    for mode in ('text_only', 'wake_notification'):
+        assert Runner.prompt({**job, mode: True}) == prompt
+
+
 def run_rpc(state, root, calls, config=None):
     requests = [
         {'jsonrpc': '2.0', 'id': index, 'method': 'tools/call',

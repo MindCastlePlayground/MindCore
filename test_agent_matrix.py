@@ -128,6 +128,22 @@ def test_desktop_replay_is_for_a_specific_direction_and_does_not_enable_live_dis
     assert matrix('kimi-desktop', 'dsh')[0]['desktop_replay'] is None
 
 
+def test_delegated_session_visibility_is_target_only_and_separate_from_live_and_import():
+    routes = matrix(source='claude-code')
+    shown = {r['target']: r for r in routes if r['dispatch_desktop_replay']}
+    assert set(shown) == {'dsh-desktop', 'kimi-desktop', 'opencode-desktop', 'zcode', 'grok-app'}
+    for row in shown.values():
+        evidence = row['dispatch_desktop_replay']
+        assert evidence['scope'] == 'target-only' and evidence['same_session']
+        assert evidence['inbox_ack'] and evidence['visible_after_open']
+        assert row['new'] and row['resume'] and not row['live']
+        assert not row['desktop_replay'] and row['desktop_visible'] == 'unverified'
+        assert evidence['tested_version'] in render([row])
+    assert '委派后可见' in render(routes)
+    assert not matrix('dsh', 'void')[0]['dispatch_desktop_replay']
+    assert not matrix('dsh', 'workbuddy')[0]['dispatch_desktop_replay']
+
+
 def test_codex_host_delivery_is_separate_from_migration_and_gui_restart():
     replay = matrix('dsh', 'codex-desktop')[0]
     assert replay['host_replay']['return_original'] and not replay['host_replay']['restart']
