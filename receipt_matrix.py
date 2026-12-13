@@ -13,8 +13,11 @@ import sys
 import tempfile
 import time
 import traceback
+from unittest.mock import patch
 
-from agent_matrix import RECEIPT_DB, continuation_model, matrix
+import go_provider
+
+from agent_matrix import READ_ONLY, RECEIPT_DB, continuation_model, matrix
 from mindcore import PortableMigration
 from session_flow import SessionFlow
 from test_compact_matrix import invoke
@@ -45,7 +48,7 @@ def run_case(root, pool, marker, source, target):
     app = target == 'grok-app'
     agent = 'agy' if target == 'agy-desktop' else target
     model = None if target in NATIVE or app else continuation_model(target)
-    writable = source not in ('gemini-app', 'trae-ide')
+    writable = source not in READ_ONLY
     with ExitStack() as stack:
         if not app:
             server, model, config, env = stack.enter_context(isolated_target(root, home, target, marker, model))
@@ -93,10 +96,25 @@ def run_pair(pair):
 def worker(root, pool, marker, pair):
     start = time.monotonic()
     error = ''
+    limited = None
+    complete = go_provider.complete
+
+    def gateway_complete(*args, **kwargs):
+        nonlocal limited
+        if limited is not None:
+            raise limited
+        try:
+            return complete(*args, **kwargs)
+        except go_provider.RateLimited as exc:
+            limited = exc
+            raise
+
     with redirect_stdout(StringIO()) as output:
         case = tempfile.TemporaryDirectory(dir=root, prefix='case-')
         try:
-            run_case(Path(case.name), pool, marker, *pair)
+            # Loopback gateways run in threads of this isolated worker.
+            with patch.object(go_provider, 'complete', gateway_complete):
+                run_case(Path(case.name), pool, marker, *pair)
         except Exception as exc:
             frame = traceback.extract_tb(exc.__traceback__)[-1]
             error = f'{type(exc).__name__}@{Path(frame.filename).name}:{frame.lineno}'
@@ -116,6 +134,10 @@ def worker(root, pool, marker, pair):
                 print(f'{pair[0]}->{pair[1]} cleanup deferred until shutdown',
                       file=sys.stderr, flush=True)
         completed = output.getvalue().count('"step": "recall"')
+        if limited is not None:
+            error = 'Go HTTP 429'
+            if limited.retry_after is not None:
+                error += f' retry-after={limited.retry_after}s'
         if not error and completed != 2:
             error = 'missing verified turns'
     return error, round(time.monotonic() - start, 2), completed
@@ -155,6 +177,7 @@ def schedule(db, pending, executor, submit, workers, *, retry=False):
     # Hold only live work in the executor. A slow client cannot stall the next free slot.
     todo, active = deque(pending), {}
     streak, blocked = Counter(), set()
+    go_limited = False
     done = failures = 0
     busy_seconds = 0
     total = len(todo)
@@ -167,7 +190,7 @@ def schedule(db, pending, executor, submit, workers, *, retry=False):
             pair = todo.popleft()
             src, dst = pair
             lane = 'agy' if dst in NATIVE else dst
-            if lane in blocked:
+            if lane in blocked or (go_limited and dst not in NATIVE):
                 continue
             # ZCode isolates the runtime and SQLite store in each case's own
             # profile. Do not apply that concurrency to a shared desktop host.
@@ -191,6 +214,9 @@ def schedule(db, pending, executor, submit, workers, *, retry=False):
         for job in ready:
             src, dst = active.pop(job)
             error, seconds, completed = job.result()
+            if error.startswith('Go HTTP 429') and not go_limited:
+                go_limited = True
+                print('OpenCode Go limited: holding unstarted Go routes, continuing native routes', flush=True)
             busy_seconds += seconds
             status = 'failed' if error else 'passed'
             with db:

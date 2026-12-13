@@ -23,6 +23,17 @@ class _Response:
 class GoProviderTests(unittest.TestCase):
     @patch.dict(os.environ, {"OPENCODE_GO_API_KEY": "unit-test-secret"})
     @patch("go_provider.urllib.request.build_opener")
+    def test_rate_limit_exposes_only_retry_seconds(self, build):
+        for header, expected in [('9806', 9806), ('sensitive', None), (None, None)]:
+            build.return_value.open.side_effect = go_provider.urllib.error.HTTPError(
+                'https://example.invalid', 429, 'private error', {'Retry-After': header}, None)
+            with self.assertRaises(go_provider.RateLimited) as caught:
+                go_provider.complete("sample", model="fixture", session_id="test", max_tokens=32)
+            self.assertEqual(caught.exception.retry_after, expected)
+            self.assertEqual(str(caught.exception), "OpenCode Go returned HTTP 429")
+
+    @patch.dict(os.environ, {"OPENCODE_GO_API_KEY": "unit-test-secret"})
+    @patch("go_provider.urllib.request.build_opener")
     def test_request_and_result_shape(self, build_opener):
         opener = build_opener.return_value
         opener.open.return_value = _Response({

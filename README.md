@@ -208,7 +208,8 @@ python mindcore.py transfer --from opencode --source-file $exportJson --to codex
 | TRAE IDE | `trae-ide`，用 `--source-file` 指定 VS Code Chat 导出 JSON | [生成手动交接文件](#trae-file)。导入后另存导出文件，方可把新增问答带回受支持的来源。没有原生 ID 写入或 TRAE Agent / SOLO 投递能力 |
 | Grok Build CLI | 会话 UUID、`updates.jsonl`、`events.jsonl` 或 MindCore 备份的 `native.zip` | `grok`，用 `grok --resume <ID>` 打开 |
 | Gemini App | `gemini-app`，指定 Takeout 的 `MyActivity.json` 和聊天 ID | [按活动筛选](#gemini-takeout)，只读迁出。接收时可[手动附上材料，再从 Takeout 带回新增问答](#manual-context)。与 Gemini CLI 分开 |
-| Grok Bot / TRAE SOLO | `grok-bot` / `trae-solo`，暂缺可核验的单聊天来源 | 可[生成手动交接材料](#manual-context)。尚未验证原生历史导入、按 ID 续聊或回迁 |
+| Grok Bot | `grok-bot`，[只读迁出单人聊天的缓存文字](#grok-bot-cache) | 接收时仅生成[手动交接材料](#manual-context)，不写回缓存 |
+| TRAE SOLO | `trae-solo`，暂缺可核验的单聊天来源 | 可[生成手动交接材料](#manual-context)。尚未验证原生历史导入、按 ID 续聊或回迁 |
 | Gemini CLI | 会话 UUID、旧版 JSON 或新版 JSONL | `gemini-cli`，使用支持 JSONL 的版本，在项目目录用 `gemini --resume <ID>` 打开 |
 
 ```powershell
@@ -299,6 +300,19 @@ python mindcore.py console --project . --backup-dir .mindcore\history --gemini-t
 ```
 
 中控台只接受启动时绑定的文件。选择 `gemini-app` 后填写聊天 ID。MindCore 分块读取文件，按 `titleUrl` 选中 `/app/<ID>` 或 `/app/c/<ID>`，仅将匹配活动的原始对象归档。正文按含时区的时间排序，支持 [Request 和 Response 字段](https://portable-ai-memory.org/providers/google/)或[英文 Prompted 标题和 safeHtmlItem 回复](https://github.com/Coryrichter94/gemini-to-obsidian/blob/main/gemini-to-obsidian.py)。识别不了内容、缺回复或时间并列时停止。导出前就遗漏或截短的内容无法还原。附件和工具记录不进入模型。要在迁出前压缩，须显式选择 Go。Gemini App 暂不支持写回。
+
+<a id="grok-bot-cache"></a>
+
+### 从 Grok Bot 迁出缓存文字
+
+关闭 Grok Bot 后，指定本地缓存目录和侧栏中单人聊天的 ID。中控台启动时用 `--grok-bot-cache` 绑定相同目录。该 ID 取自侧栏索引的 `rows[].id`，不能用作后台续聊或原位投递地址。
+
+```powershell
+$cache = Join-Path $env:APPDATA 'Grok Bot\sand-client-persistence'
+python mindcore.py transfer --from grok-bot --source-home $cache --session $sidebarId --to dsh --project . --backup-dir .mindcore\backups
+```
+
+只将本机缓存中的用户和助手文字交给目标。早期消息可能缺失，附件、组件及事件的原始记录仅保留在本次快照中。快照不包含其他聊天或完整侧栏索引。群聊、找不到唯一末条记录、缓存读取期间变化或没有完整问答时停止。要求完整问答的目标还会检查投影后的问答顺序。详见[本机验证](ACCEPTANCE.md#bot-cache)。
 
 <a id="manual-context"></a>
 

@@ -18,6 +18,7 @@ from cursor_history import CursorHistory
 from cursor_return import import_rows as import_ide_rows
 from gemini_takeout import GeminiTakeout
 from grok_agents_history import GrokAgentsHistory
+from grok_bot_history import GrokBotHistory
 from grok_agents_return import import_rows as import_agents_rows
 from session_flow import SessionFlow
 from trae_history import TraeHistory
@@ -106,6 +107,37 @@ def _readonly_sources(root: Path, project: Path, rows: list[dict]) -> dict:
     return origins
 
 
+def bot_fixture(root, project, rows):
+    bot_home = root / "sources" / "grok-bot"
+    bot_home.mkdir(parents=True)
+    bot_session = "compact-matrix-grok-bot"
+    bot_index = {"schemaVersion": 4, "value": {"rows": [
+        {"id": bot_session, "newestEntryId": "bot-end", "lastActivityAt": 4000, "isGroup": False},
+    ]}}
+    bot_messages = {"schemaVersion": 1, "value": {"entries": [
+        {"kind": "message", "role": "user", "content": rows[0]["text"],
+         "isStreaming": False, "id": "bot-u1", "seq": 1},
+        {"kind": "send-message", "message": {"type": "text", "content": rows[1]["text"]},
+         "id": "bot-a1", "seq": 2},
+        {"kind": "message", "role": "user", "content": rows[2]["text"],
+         "isStreaming": False, "id": "bot-u2", "seq": 3},
+        {"kind": "send-message", "message": {"type": "text", "content": rows[3]["text"]},
+         "id": "bot-end", "seq": 4, "timestampMs": 4000},
+    ]}}
+    (bot_home / "sessions.blob").write_bytes(json.dumps(bot_index, separators=(",", ":")).encode("utf-8"))
+    (bot_home / "messages.blob").write_bytes(json.dumps(bot_messages, separators=(",", ":")).encode("utf-8"))
+    bot_file_bytes = {p.name: p.read_bytes() for p in bot_home.glob("*.blob")}
+    bot_raw = GrokBotHistory.select(bot_home, bot_session)
+    _, bot_rows, bot_opaque, bot_invalid = GrokBotHistory.parse(bot_raw, bot_session)
+    if bot_opaque or bot_invalid or _canonical(SessionFlow.portable_rows("grok-bot", bot_rows)) != _canonical(rows):
+        raise RuntimeError("synthetic Grok Bot source did not project to canonical rows")
+    return {
+        "home": bot_home, "session": bot_session, "project": project,
+        "address": ["--session", bot_session, "--source-home", str(bot_home)],
+        "raw": bot_raw, "file_bytes": bot_file_bytes, "rows": rows,
+    }
+
+
 def seed(root: Path, project: Path, rows: list, cli: Path, *, short=False, sources=None) -> dict:
     """Prepare source fixtures for inbound tests, including dependencies used by isolate()."""
     root = Path(root).resolve()
@@ -121,7 +153,7 @@ def seed(root: Path, project: Path, rows: list, cli: Path, *, short=False, sourc
 
     seed_root = root / "source-seed"
     seed_root.mkdir()
-    available = set(COMMON) | {"grok-ide", "grok-agents", *READONLY}
+    available = set(COMMON) | {"grok-ide", "grok-agents", "grok-bot", *READONLY}
     wanted = available.copy() if sources is None else set(sources)
     if not wanted or not wanted <= available:
         raise ValueError("unknown or empty source selection")
@@ -179,6 +211,8 @@ def seed(root: Path, project: Path, rows: list, cli: Path, *, short=False, sourc
         "address": ["--session", agents_session, "--source-home", str(agents_home)],
         "raw": agents_raw, "rows": rows,
     }
+    if "grok-bot" in wanted:
+        origins["grok-bot"] = bot_fixture(root, project, rows)
     origins.update(_readonly_sources(root / "readonly", project, rows))
 
     origins = {alias: origin for alias, origin in origins.items() if alias in wanted}

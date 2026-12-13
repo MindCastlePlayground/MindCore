@@ -525,6 +525,10 @@ class PortableMigration:
                 raise ValueError('Gemini App 仅用 --takeout-chat 指定聊天 ID')
         elif getattr(args, 'takeout_chat', None) is not None:
             raise ValueError('--takeout-chat 仅用于 Gemini App')
+        if provider == 'grok-bot-cache':
+            if not args.source_home or not args.session or args.native_session or args.source_file:
+                raise ValueError('Grok Bot 需要 --source-home 指定 sand-client-persistence 目录和 --session 指定侧栏 ID')
+            return args.source_home, None, None
         if provider == 'trae-export' and (not args.source_file or args.source_file.suffix.lower() != '.json'):
             raise ValueError('TRAE IDE 需要 --source-file 指定的 VS Code Chat 导出文件（如 chat.json）')
         if args.source_file:
@@ -663,6 +667,9 @@ class PortableMigration:
                     path, _, _ = cls.codex_source(args.source_home or args.codex_home, sid, args.timeout)
                     return SessionFlow.read(path, args.provider)[0]
             hint = args.takeout_chat if args.provider == 'gemini-app' else args.native_session
+            if args.provider == 'grok-bot':
+                hint = args.session
+                print('Grok Bot 只迁出本机缓存的文字，可能缺少早期消息。附件、组件及事件只随源记录归档。', file=sys.stderr)
             data = SessionFlow.capture(source.resolve(strict=True), args.provider, run / 'source',
                                        hint, codex_parent=parent)
         else:
@@ -1579,6 +1586,7 @@ class Cli:
         console.add_argument('--grok-ide-home', type=Path, help='指定已登记项目并关闭的 Grok Build IDE 独立配置，可迁入开头摘要并回迁完整问答')
         console.add_argument('--grok-agents-home', type=Path, help='指定已关闭的 Agents Window 独立配置，可迁入开头摘要并回迁完整问答')
         console.add_argument('--gemini-takeout', type=Path, help='启用 Gemini App 只读迁出，绑定本地 MyActivity.json')
+        console.add_argument('--grok-bot-cache', type=Path, help='从 Grok Bot 的 sand-client-persistence 目录只读迁出缓存文字')
         capabilities.add_argument('--json', action='store_true')
         bridge = BridgeCLI(commands.add_parser('bridge', help='绑定桌面会话、诊断、问答和双端协作'))
         TaskCLI.register(commands)

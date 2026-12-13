@@ -316,6 +316,22 @@ def test_manual_context_and_bound_takeout_return(tmp_path):
             pending.command('return', data)
 
 
+def test_bot_requires_bound_cache_and_only_accepts_sidebar_id(tmp_path):
+    jobs = Jobs(tmp_path / 'jobs.db')
+    directory = tmp_path / 'sand-client-persistence'
+    directory.mkdir()
+    data = dict(source='grok-bot', target='dsh', compact='none', session='bot-id')
+    with patch('agent_matrix.inventory', return_value={'grok-bot': {}, 'dsh': {}}):
+        unbound = Console(jobs, tmp_path, tmp_path / 'backup')
+        with pytest.raises(ValueError):
+            unbound.command('transfer', data)
+        view = Console(jobs, tmp_path, tmp_path / 'backup', grok_bot_cache=directory)
+        cmd = view.command('transfer', dict(data, **{'source-home': 'other'}))[0]
+        assert cmd[cmd.index('--source-home') + 1] == str(directory.resolve())
+        assert '--session=bot-id' in cmd and 'other' not in cmd
+        assert str(directory) not in str(view.state())
+
+
 def test_takeout_requires_bound_file_and_only_accepts_chat_id(tmp_path):
     jobs = Jobs(tmp_path / 'jobs.db')
     project = tmp_path / 'project'

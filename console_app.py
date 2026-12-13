@@ -57,7 +57,7 @@ def forecast(row, now):
 class Console:
     def __init__(self, store, project, backups, void_home=None, zcode_home=None, gemini_takeout=None,
                  workbuddy_home=None, grok_app_home=None, grok_ide_home=None, grok_agents_home=None,
-                 claude_desktop_home=None):
+                 claude_desktop_home=None, grok_bot_cache=None):
         self.store = store
         self.claude_desktop_home = claude_desktop_home.resolve() if claude_desktop_home else None
         if self.claude_desktop_home and not (self.claude_desktop_home / 'claude-code-sessions').is_dir():
@@ -86,6 +86,9 @@ class Console:
                         'grok-app': self.grok_app_home, 'grok-ide': self.grok_ide_home,
                         'grok-agents': self.grok_agents_home}
         self.gemini_takeout = gemini_takeout.resolve(strict=True) if gemini_takeout else None
+        self.grok_bot_cache = grok_bot_cache.resolve(strict=True) if grok_bot_cache else None
+        if self.grok_bot_cache and not self.grok_bot_cache.is_dir():
+            raise ValueError('--grok-bot-cache 需要指定 sand-client-persistence 目录')
         if self.gemini_takeout and (not self.gemini_takeout.is_file() or self.gemini_takeout.suffix.lower() != '.json'):
             raise ValueError('请用 --gemini-takeout 指定解压后的 MyActivity.json 文件')
         self.project = project.resolve(strict=True)
@@ -95,7 +98,8 @@ class Console:
             raise ValueError('项目路径须为目录')
         self.routes = matrix(local=True)
         for route in self.routes:
-            if route['source'] == 'gemini-app' and not self.gemini_takeout:
+            if ((route['source'] == 'gemini-app' and not self.gemini_takeout)
+                    or (route['source'] == 'grok-bot' and not self.grok_bot_cache)):
                 route.update(relation='unverified', manual_context=None)
             if self.offline.get(route['source'], True) is None:
                 route.update(return_mode=None, new_branch=None)
@@ -268,6 +272,7 @@ class Console:
                 'grokIdeProfile': bool(self.grok_ide_home),
                 'grokAgentsProfile': bool(self.grok_agents_home),
                 'geminiTakeout': bool(self.gemini_takeout),
+                'grokBotCache': bool(self.grok_bot_cache),
                 'records': self.transfers(), 'routes': [
                     {k: r.get(k) for k in ('source','target','relation','return_mode','new','resume','live',
                                         'new_branch','transport','native_resume_by_id','resume_model_condition','manual_context',
@@ -334,6 +339,10 @@ class Console:
                 args.append('--session=' + data['session'])
             if self.offline.get(source):
                 args.extend(['--source-home', str(self.offline[source])])
+            elif source == 'grok-bot':
+                if not self.grok_bot_cache:
+                    raise ValueError('请先用 --grok-bot-cache 绑定缓存目录')
+                args.extend(['--source-home', str(self.grok_bot_cache)])
             elif source == 'claude-desktop' and data['session'].startswith('local_') and self.claude_desktop_home:
                 args.extend(['--source-home', str(self.claude_desktop_home)])
             if not context and self.offline.get(target):
@@ -421,6 +430,9 @@ class Console:
                 receipt = Path(match[1].strip()).name if match else ''
                 if result.returncode:
                     err = result.stderr.decode('utf-8', 'replace')
+                    if source == 'grok-bot' and op == 'transfer' and 'Grok Bot session index' in err:
+                        outcome = '找不到唯一聊天。请核对 Grok Bot 侧栏 ID，并确认绑定的缓存目录中只有一份对应索引。'
+                        raise ValueError(outcome)
                     if source == 'claude-desktop' and op == 'transfer' and '多个 Claude 桌面索引' in err:
                         outcome = '同一个桌面 ID 对应多份记录。请用 --claude-desktop-home 指定包含 claude-code-sessions 的目录并重启中控台。'
                         raise ValueError(outcome)
@@ -610,7 +622,7 @@ def handler(console):
 def serve(args):
     view = Console(Jobs(args.state or DEFAULT_STATE), args.project, args.backup_dir,
                    args.void_home, args.zcode_home, args.gemini_takeout, args.workbuddy_home, args.grok_app_home,
-                   args.grok_ide_home, args.grok_agents_home, args.claude_desktop_home)
+                   args.grok_ide_home, args.grok_agents_home, args.claude_desktop_home, args.grok_bot_cache)
     with ThreadingHTTPServer(('127.0.0.1', args.port), handler(view)) as server:
         print(f'http://127.0.0.1:{server.server_port}/', flush=True)
         try:

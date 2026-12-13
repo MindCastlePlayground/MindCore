@@ -129,7 +129,7 @@
 | 迁移前压缩 | 本端先生成摘要，消耗本端账号额度，再交给对端 | 摘要及预算内的最近原文 |
 | 迁移后压缩 | 对端接收材料后先暂存，由对端模型生成摘要，消耗对端账号额度 | 同上。正式会话在预算检查通过后才创建 |
 
-只对可以交接的正文和可读压缩段生成摘要。原生记录、签名和密文留在原端快照。选择 OpenCode Go 时单独指定摘要模型，使用 Go 额度。摘要模型与续聊模型分别记录，任何失败都不得静默切换。`matrix --local --json` 的 `compact_before` 和 `compact_after` 列出各端可用的计费渠道。`compact_before_conditions` 和 `compact_after_conditions` 标出各渠道必填的摘要参数。WorkBuddy 和 ZCode 的原生摘要需要对应端的独立配置目录及已启用的模型，ZCode 使用 `provider/model` 格式。Antigravity Desktop 可明确选择 `agy-acp`，使用本机 agy 登录账号在隔离库中生成摘要，或选择 OpenCode Go。回执分别标明压缩端、执行程序和实际渠道。Aider、Void、Grok App、Grok Build IDE、Agents Window 和两个只读来源没有独立的原生摘要通道。在这些来源压缩须显式选择 Go。目标还须支持接收摘要。Grok Build IDE 和 Agents Window 允许用一条开头摘要接手，其后只保留完整问答。接收后压缩须显式选择 Go。计费前要检查独立配置已关闭，IDE 还须唯一匹配已登记的项目。TRAE 手动文件支持开头摘要和完整问答。迁前按来源选择压缩渠道，迁后须显式选择 Go。生成文件前须预留摘要标记和输出空间，回迁时核对标记与摘要，避免将摘要写回来源。回迁按实际导入的前缀核对，只追加接手后的新增内容。
+只对可以交接的正文和可读压缩段生成摘要。原生记录、签名和密文留在原端快照。选择 OpenCode Go 时单独指定摘要模型，使用 Go 额度。摘要模型与续聊模型分别记录，任何失败都不得静默切换。`matrix --local --json` 的 `compact_before` 和 `compact_after` 列出各端可用的计费渠道。`compact_before_conditions` 和 `compact_after_conditions` 标出各渠道必填的摘要参数。WorkBuddy 和 ZCode 的原生摘要需要对应端的独立配置目录及已启用的模型，ZCode 使用 `provider/model` 格式。Antigravity Desktop 可明确选择 `agy-acp`，使用本机 agy 登录账号在隔离库中生成摘要，或选择 OpenCode Go。回执分别标明压缩端、执行程序和实际渠道。Aider、Void、Grok App、Grok Build IDE、Agents Window 和三个只读来源没有独立的原生摘要通道。在这些来源压缩须显式选择 Go。目标还须支持接收摘要。Grok Build IDE 和 Agents Window 允许用一条开头摘要接手，其后只保留完整问答。接收后压缩须显式选择 Go。计费前要检查独立配置已关闭，IDE 还须唯一匹配已登记的项目。TRAE 手动文件支持开头摘要和完整问答。迁前按来源选择压缩渠道，迁后须显式选择 Go。生成文件前须预留摘要标记和输出空间，回迁时核对标记与摘要，避免将摘要写回来源。回迁按实际导入的前缀核对，只追加接手后的新增内容。
 
 **避免对端无法自救。** 一次塞入全部原文可能使模型连“请压缩”这条指令也无法受理。接收区只接收数据，每一块交给独立的短请求处理。计算时分别考虑目标窗口与摘要模型窗口，为系统指令、工具、摘要输出和下一轮续聊留空。单条消息过长也须分块，保留字符边界。多份摘要仍过长就继续分批合并。摘要无效、合并没有缩短、服务拒绝或预算不够时，保留原件和已完成的分块，停止创建目标会话。
 
@@ -321,11 +321,12 @@ Codex 主控会话
 | TRAE IDE 3.5.28 | 本机国际版按 VS Code Chat 导出 JSON 的原字节摘要识别来源。目标可[生成手动交接文件](README.md#trae-file)，启用对应命令后由人导入。续聊后另存，核对请求 ID、前缀及完成状态，再回原会话或新分支 | 未登录的独立窗口未显示聊天导入或导出命令。[已验证文件与随包聊天模型的读写](ACCEPTANCE.md#trae-file)。生成文件不计为桌面收到任务。导出文件无原生会话 ID。不可推定[国内版 Markdown 导出](https://developer.volcengine.com/articles/7622875956130414634)、国际版 Agent 和 SOLO 互通 |
 | Gemini App | 从 [Takeout 的 Gemini Apps 活动](https://support.google.com/gemini/answer/16920332)中按聊天链接末段 ID 筛选，限定受支持的 JSON 格式 | 来源只读。接收时支持[生成背景材料](README.md#manual-context)，在 Gemini 新聊天附上文件后，从 Takeout 按 ID 核验首轮交接码并取回新增问答。无法凭此 ID 在 Gemini CLI 续接 |
 | WorkBuddy 5.4.4 | 按 UUID 或单会话 JSONL 读出。独立配置支持写入、回原 ID、另存新会话和随包运行时续聊 | 日常配置只读。独立配置冷启动未自动收录 JSONL，`workbuddy-index` 可显式沿用同项目参考会话的账号登记。已验索引写入，登录后的侧栏显示待验 |
-| TRAE SOLO、Grok Bot | 可生成手动附加的明文材料，缺少已验证的单会话读取与恢复路径 | SOLO 以 TRAE 内的模式计入，不代表安装了另一个程序 |
+| Grok Bot | [按侧栏 ID 只读迁出单人聊天缓存](README.md#grok-bot-cache)，校验末条记录与时间 | 可能缺少早期消息。只交接文字，无法写回缓存或通过此 ID 续聊 |
+| TRAE SOLO | 可生成手动附加的明文材料，缺少已验证的单会话读取与恢复路径 | SOLO 以 TRAE 内的模式计入，不代表安装了另一个程序 |
 
-**本机 24 个入口共有 576 个有向组合，含同端复制。** 18 个入口支持正文和压缩记录，对应 324 个方向。加入 Grok Build IDE 和 Agents Window 后，另有 76 个方向已用完整公开问答验证，合计 400 个可往返方向。满足回迁条件时，360 个方向直接追加，40 个进入 OpenCode 原会话队列。TRAE IDE 和 Gemini App 通过导出文件迁往 20 个目标，另计 40 个单向组合。这 440 个方向均已用合成历史验证迁前和接收后压缩，[880 个存储组合全部通过](ACCEPTANCE.md#compact-matrix)。按处理端分为 42 组，共发送 84 次 Go 请求，组内只复用完全相同的请求。
+**本机 24 个入口共有 576 个有向组合，含同端复制。** 18 个入口支持正文和压缩记录，对应 324 个方向。加入 Grok Build IDE 和 Agents Window 后，另有 76 个方向已用完整公开问答验证，合计 400 个可往返方向。满足回迁条件时，360 个方向直接追加，40 个进入 OpenCode 原会话队列。TRAE IDE、Gemini App 的导出文件和 Grok Bot 的本地缓存各可迁往 20 个目标，另计 60 个单向组合。460 个方向均已用合成历史验证迁前和接收后压缩，[920 个存储组合全部通过](ACCEPTANCE.md#compact-matrix)。前 440 个方向按处理端分为 42 组，共发送 84 次 Go 请求，组内只复用完全相同的请求。
 
-另有 22 个方向支持生成 TRAE 手动交接文件，其中 20 个可用另存的续聊文件回迁。22 个来源的两种压缩时机均已验证文件生成。后台续聊另计，22 个来源与 17 个目标共 374 个方向，已用真实模型逐项验证的方向见[回执续聊记录](ACCEPTANCE.md#receipt-resume)。余下 114 个组合的限制见 `transfer_blockers`。其中 48 个组合来自 TRAE SOLO 和 Grok Bot，尚无经验证的读取路径。另有 22 个来源各对应 Gemini App、Grok Bot、TRAE SOLO 三个目标，共 66 个组合。它们支持[手动交接材料](ACCEPTANCE.md#manual-context)，仍缺少原生写入证据。`manual_context` 单列压缩渠道和回迁条件，默认不代替原生迁移。生成文件、模型读到交接码、接收方在桌面上可见和原生续聊分别验收。
+另有 23 个方向支持生成 TRAE 手动交接文件，其中 20 个可用另存的续聊文件回迁。23 个来源的两种压缩时机均已验证文件生成。后台续聊另计，23 个来源与 17 个目标共 391 个方向，已用真实模型逐项验证的方向见[回执续聊记录](ACCEPTANCE.md#receipt-resume)。余下 93 个组合的限制见 `transfer_blockers`。其中 24 个组合来自 TRAE SOLO，尚无经验证的读取路径。另有 23 个来源各对应 Gemini App、Grok Bot、TRAE SOLO 三个目标，共 69 个组合。它们支持[手动交接材料](ACCEPTANCE.md#manual-context)，仍缺少原生写入证据。`manual_context` 单列压缩渠道和回迁条件，默认不代替原生迁移。生成文件、模型读到交接码、接收方在桌面上可见和原生续聊分别验收。
 
 本机有 16 个后台委派接收端，其中 15 个按原生 ID 续接，Aider 按文件续接。TRAE SOLO 和 Grok Bot 的手动材料不计入读写入口或后台接收端。实际模型、桌面可见性和回调的证据分别记录。
 
@@ -466,7 +467,7 @@ Codex 主控会话
 
 | 事项 | 现有依据 | 还缺什么 |
 | --- | --- | --- |
-| 历史迁移 | [本机验收记录](ACCEPTANCE.md#local-20261213)区分本机与兼容格式。原有带压缩点的兼容样本含未安装的 Gemini CLI，覆盖 361 个读写组合、76 个保留来源不变的迁出组合和 196 个原会话回迁存储组合。本机 Grok Build IDE 与 Agents Window 各已验迁往 18 个常规入口，接收 22 个来源，其中 20 个可写来源另验回原 ID 或原队列及新分支。本机 13 种存储另验[连续两次回迁和重试](ACCEPTANCE.md#successive-returns)，169/169 个组合通过。OpenCode 2.4.2 已验证同 ID 下一轮按序消费两批回迁 | 两个缺少已验证单会话接口的桌面入口、两种只读来源的写回、Grok Build 登录后显示与原生续聊、TRAE 手动导入及各客户端的独立验证 |
+| 历史迁移 | [本机验收记录](ACCEPTANCE.md#local-20261213)区分本机与兼容格式。原有带压缩点的兼容样本含未安装的 Gemini CLI，覆盖 361 个读写组合、76 个保留来源不变的迁出组合和 196 个原会话回迁存储组合。本机 Grok Build IDE 与 Agents Window 各已验迁往 18 个常规入口，接收 22 个来源，其中 20 个可写来源另验回原 ID 或原队列及新分支。本机 13 种存储另验[连续两次回迁和重试](ACCEPTANCE.md#successive-returns)，169/169 个组合通过。OpenCode 2.4.2 已验证同 ID 下一轮按序消费两批回迁 | TRAE SOLO 的单会话读取、三种只读来源的写回、Grok Build 登录后显示与原生续聊、TRAE 手动导入及各客户端的独立验证 |
 | 压缩与私有字段 | 已实现源端、接收端压缩及显式 Go 计费，已验[两种压缩时机的 880 个组合](ACCEPTANCE.md#compact-matrix)。Claude Code 超长历史经 Go 分块合并后，[原厂 agy ACP](ACCEPTANCE.md#agy-acp) 在独立桌面库仅凭摘要接手。按会话 ID 和任务 ID 先后续聊，三次增量回迁均保留原始前缀。Grok Build IDE → Aider 两种时机都用 Go 压缩，仅凭摘要连续两轮答对口令。Grok App → Aider 迁前仅摘要，回原会话后能答出增量中的新口令。DSH → Grok App 迁后仅摘要也已验证。DSH → Grok Build IDE 和 Agents Window 均用 Go 验证了超窗分块、两种压缩时机、仅凭摘要答对口令和回迁。另验 DSH 原生迁前压缩写入 IDE，Grok Build CLI 从 IDE 接手续聊并回迁。IDE 经原厂迁移器导入 Agents Window 前后，Aider 都能读到开头摘要并续聊 | 加密字段换 ID 后能否继续使用，逐客户端核验 |
 | 后台委派 | [CLI 与 MCP](mindcore_mcp.py)共用任务、父子关系、收件与授权。可生成 Codex、Claude 插件包和 DSH 技能。[接收端实测](ACCEPTANCE.md#dispatch-window)单列两轮委派在桌面的可见性 | 宿主安装、反向发起、即时桌面回调须分别验证 |
 | 直接对话 | 已合入 [Bridge](bridge/cli.py)，可绑定单端或双端。本机 Codex Desktop 已验证[宿主投递、收件、确认及回迁](ACCEPTANCE.md#codex-host) | 原 Bridge 的 Codex 管道探测失败。旧版验收记录只说明当时版本的表现 |

@@ -67,7 +67,7 @@ class SessionFlow:
                'kimi-code': 'kimi', 'kimi-desktop': 'kimi', 'agy': 'agy', 'grok': 'grok', 'gemini-cli': 'gemini',
                'agy-desktop': 'agy', 'grok-ide': 'cursor', 'void': 'void', 'aider': 'aider',
                'zcode': 'zcode', 'grok-app': 'grok-app', 'trae-ide': 'trae-export', 'workbuddy': 'workbuddy',
-               'grok-agents': 'grok-agents', 'gemini-app': 'gemini-takeout'}
+               'grok-agents': 'grok-agents', 'gemini-app': 'gemini-takeout', 'grok-bot': 'grok-bot-cache'}
     FORMAT = 'mindcore-session-v1'
     HANDOFF = 'mindcore-handoff-v1'
     OPENCODE_RETURN = 'mindcore.return.v1'
@@ -309,6 +309,9 @@ class SessionFlow:
         if source_format == 'grok-agents':
             from grok_agents_history import GrokAgentsHistory
             return GrokAgentsHistory.parse(raw, native_hint)
+        if source_format == 'grok-bot-cache':
+            from grok_bot_history import GrokBotHistory
+            return GrokBotHistory.parse(raw, native_hint)
         if source_format == 'trae-export':
             from trae_history import TraeHistory
             return TraeHistory.parse(raw, native_hint, legacy=legacy)
@@ -435,6 +438,9 @@ class SessionFlow:
 
     @classmethod
     def capture(cls, source, provider, output, native_hint=None, claude_home=None, *, codex_parent=None):
+        if provider == 'grok-bot':
+            from grok_bot_history import GrokBotHistory
+            return cls.capture_raw(GrokBotHistory.select(source, native_hint), provider, output, native_hint)
         if provider == 'claude-desktop' and source.suffix.lower() == '.json':
             source, _, _ = ClaudeSession.desktop_source(source, claude_home)
         if cls.FORMATS[provider] == 'gemini-takeout':
@@ -509,7 +515,7 @@ class SessionFlow:
                 raise ValueError('Gemini Takeout 需要指定单条聊天 ID')
             raw = GeminiTakeout.select(raw, native_hint)
             native_hint = 'gemini-takeout:' + native_hint
-        elif source_format not in {'dsh', 'kimi', 'grok'} and native_hint is not None:
+        elif source_format not in {'dsh', 'kimi', 'grok', 'grok-bot-cache'} and native_hint is not None:
             raise ValueError('--native-session 仅用于 Claude Chat、Gemini Takeout、DSH、Kimi 和 Grok')
         effective, prefixes = raw, []
         if source_format == 'codex':
@@ -529,7 +535,8 @@ class SessionFlow:
             manifest['lineage'] = codex_lineage.archive(output, prefixes)
         filename = {'agy': 'native.sqlite3', 'opencode': 'native.json', 'claude-chat': 'native.json',
                     'aider': 'native.md', 'void': 'native.json', 'zcode': 'native.json', 'gemini-takeout': 'native.json',
-                    'grok-app': 'native.json', 'trae-export': 'native.json', 'grok-agents': 'native.zip'}
+                    'grok-app': 'native.json', 'trae-export': 'native.json', 'grok-agents': 'native.zip',
+                    'grok-bot-cache': 'native.json'}
         raw_path = output / filename.get(source_format, 'native.jsonl')
         if source_format == 'dsh' and raw.startswith(cls.ZSTD):
             raw_path = raw_path.with_suffix('.jsonl.zstd')
@@ -569,7 +576,7 @@ class SessionFlow:
             data = asset_path.read_bytes()
             if len(data) != asset['bytes'] or hashlib.sha256(data).hexdigest() != asset['sha256']:
                 raise ValueError(f"会话关联资产校验失败：{asset['path']}")
-        hint = snapshot['native_session_id'] if source_format in {'dsh', 'kimi', 'grok'} else None
+        hint = snapshot['native_session_id'] if source_format in {'dsh', 'kimi', 'grok', 'grok-bot-cache'} else None
         if 'lineage' in snapshot:
             if source_format != 'codex':
                 raise ValueError('只有 Codex 分支可带父线程快照')

@@ -324,8 +324,7 @@ def test_agy_acp_replay_is_separate_from_desktop_visibility_and_dispatch():
 
 
 def test_local_unverified_routes_have_no_transfer_compaction_or_return():
-    # Model the fixed alias catalog plus the two locally detected products that
-    # have no registered session format; omit the unavailable Gemini CLI.
+    # Include SOLO, which has no registered source format, and omit Gemini CLI.
     catalog = set(PortableMigration.SOURCES) | set(PortableMigration.TARGETS)
     mock_inventory = {name: {'kind': 'static'} for name in catalog - {'gemini-cli'}}
     mock_inventory.update({'trae-solo': {'kind': 'static'}, 'grok-bot': {'kind': 'static'}})
@@ -347,11 +346,9 @@ def test_local_unverified_routes_have_no_transfer_compaction_or_return():
 
     assert actual == expected
     assert not any(r["transfer_blockers"] for r in rows if r["relation"] != "unverified")
-    # This fixture's construction yields 2*24 unsupported-source edges plus
-    # 22*3 supported-source edges (Gemini App and the two unregistered targets).
     assert len(actual) == len(unsupported) * len(mock_inventory) + len(supported) * len(unverified_targets)
     materials = [row for row in rows if row['manual_context']]
-    assert len(materials) == 66
+    assert len(materials) == 69
     assert sum(bool(row['manual_context']['return_mode']) for row in materials) == 20
     assert not any(r['new'] or r['resume'] or r['migration_resume_via'] for r in materials)
     assert all(row['manual_context']['compact_after'] == ['opencode-go'] for row in materials)
@@ -359,7 +356,10 @@ def test_local_unverified_routes_have_no_transfer_compaction_or_return():
     assert matrix('grok-app', 'gemini-app')[0]['manual_context']['requires_linked_cli']
     assert 'intact-state' in matrix('grok-ide', 'gemini-app')[0]['manual_context']['return_condition']
     assert '--compact-model' in render(matrix('dsh', 'gemini-app'))
-    assert not matrix('grok-bot', 'gemini-app')[0]['manual_context']
+    bot = matrix('grok-bot', 'dsh')[0]
+    assert bot['source_read_only'] and bot['source_by_id'] and not bot['source_by_file']
+    assert not bot['return_mode'] and not bot['new_branch'] and '只读缓存文字' in render([bot])
+    assert matrix('grok-bot', 'gemini-app')[0]['manual_context']['return_mode'] is None
     assert '--manual-context' in render(matrix('dsh', 'trae-solo'))
     for row in actual_rows:
         assert row['return_mode'] is None and row['new_branch'] is None
@@ -380,7 +380,7 @@ def test_local_unverified_routes_have_no_transfer_compaction_or_return():
                                    if row['source'] == 'codex' and row['target'] == 'trae-solo')
     assert codex_to_unknown_target['relation'] == 'unverified'
     assert codex_to_unknown_target['transfer_blockers'] == ['target-write-unverified']
-    combined = next(r for r in rows if (r['source'], r['target']) == ('grok-bot', 'gemini-app'))
+    combined = next(r for r in rows if (r['source'], r['target']) == ('trae-solo', 'gemini-app'))
     assert combined['transfer_blockers'] == ['source-read-unverified', 'target-read-only']
     assert '来源读取待验、目标只读' in render([combined])
     assert not codex_to_unknown_target['new'] and not codex_to_unknown_target['resume']

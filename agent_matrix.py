@@ -43,12 +43,13 @@ DISPATCH_DESKTOP_REPLAYS = {
 
 FILE_ONLY = {'trae-ide': 'vscode-chat-export.chat.json',
              'gemini-app': 'takeout-myactivity.json-and-chat-id'}
-READ_ONLY = dict.fromkeys(FILE_ONLY)
+READ_ONLY = dict.fromkeys((*FILE_ONLY, 'grok-bot'))
 MANUAL_TARGETS = ('trae-ide',)
 TEXT_PAIR_TARGETS = ('grok-ide', 'grok-agents')
 OFFLINE_TARGETS = ('void', 'zcode', 'workbuddy', 'grok-app', *TEXT_PAIR_TARGETS)
 PROFILE_TARGETS = ('agy-desktop', *OFFLINE_TARGETS)
 ID_CONDITIONS = {**READ_ONLY, 'grok-app': 'grok-app-sidebar-id',
+                 'grok-bot': 'explicit-cache-directory+unique-sidebar-id+cached-text-only',
                  'grok-agents': 'agent-host-session-id',
                  'grok-ide': 'cursor-composer-id-in-state.vscdb',
                  'void': 'void-thread-id-in-state.vscdb', 'workbuddy': 'project-jsonl-uuid',
@@ -288,7 +289,7 @@ def matrix(source=None, target=None, *, local=False):
                 'transport': transport,
                 'inbox': runnable or dst in LIVE_TARGETS,
                 'source_by_id': bool(source_storage) and src not in FILE_ONLY,
-                'source_by_file': bool(source_storage),
+                'source_by_file': bool(source_storage) and src != 'grok-bot',
                 'source_file_condition': FILE_ONLY.get(src),
                 'source_id_condition': ID_CONDITIONS.get(src),
                 'requires_linked_cli': src == 'grok-app' and returning,
@@ -422,6 +423,8 @@ def render(rows):
                     or relation_labels[row['relation']])
         if row.get('source_file_condition') and row['relation'] not in ('unverified', 'manual-file'):
             relation = '导出文件及聊天 ID' if row['source'] == 'gemini-app' else '仅导出文件'
+        if row['source'] == 'grok-bot' and row['relation'] != 'unverified':
+            relation += '·只读缓存文字'
         if row['target'] in TEXT_PAIR_TARGETS and row['relation'] != 'unverified':
             relation += '·可带首条摘要'
         context = row.get('manual_context')

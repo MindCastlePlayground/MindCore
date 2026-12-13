@@ -10,6 +10,18 @@ from agent_matrix import continuation_model, matrix, render
 from receipt_matrix import checkpoint, initialize_worker, routes, run_pair, schedule, worker
 
 
+def test_timeout_keeps_worker_database_until_cancel_is_acknowledged():
+    from test_receipt_replay import cancel_and_wait
+    from unittest.mock import Mock
+    jobs = Mock()
+    jobs.cancel.return_value = {'status': 'running'}
+    jobs.snapshot.side_effect = [{'status': 'running'}, {'status': 'cancelled'}]
+    with patch('test_receipt_replay.time.sleep'):
+        cancel_and_wait(jobs, 'test')
+    jobs.cancel.assert_called_once_with('test')
+    assert jobs.snapshot.call_count == 2
+
+
 def _offline_process(root, pool, marker):
     import receipt_matrix
 
@@ -137,3 +149,25 @@ def test_failure_is_local_and_retries_are_explicit():
         assert schedule(db, work[:3], executor, fixed, 2, retry=True) == 0
         assert checkpoint(db) == dict.fromkeys(work, 'passed')
         assert calls == work[:3]
+
+
+def test_shared_go_limit_leaves_unstarted_routes_pending_and_native_running(tmp_path):
+    import go_provider
+    work = [('a', 'dsh'), ('b', 'codex'), ('c', 'agy'), ('d', 'zcode')]
+
+    def gateway(*args):
+        try:
+            go_provider.complete('synthetic')
+        except go_provider.RateLimited:
+            raise RuntimeError('worker') from None
+
+    with (patch('receipt_matrix.run_case', side_effect=gateway),
+          patch.object(go_provider, 'complete', side_effect=go_provider.RateLimited('123'))):
+        result = worker(tmp_path, {}, 'marker', work[0])
+    assert result[0] == 'Go HTTP 429 retry-after=123s'
+    with closing(sqlite3.connect(':memory:')) as db, ThreadPoolExecutor(1) as executor:
+        checkpoint(db)
+        def run(pair):
+            return result if pair == work[0] else ('', .1, 2)
+        assert schedule(db, work, executor, run, 1) == 1
+        assert checkpoint(db) == {work[0]: 'failed', work[2]: 'passed'}

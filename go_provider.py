@@ -11,6 +11,13 @@ BASE_URL = "https://opencode.ai/inference/go/v1"
 _USER_AGENT = "MindCore/1.0 (OpenCode Go client)"
 
 
+class RateLimited(RuntimeError):
+    def __init__(self, retry_after):
+        super().__init__("OpenCode Go returned HTTP 429")
+        self.retry_after = (int(retry_after) if isinstance(retry_after, str)
+                            and re.fullmatch(r"[0-9]{1,9}", retry_after) else None)
+
+
 def api_key():
     key = os.environ.get("OPENCODE_GO_API_KEY")
     if not key and os.name == "nt":
@@ -65,6 +72,8 @@ def complete(prompt: str, *, model: str, session_id: str, max_tokens: int,
         with opener.open(request, timeout=timeout) as response:
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            raise RateLimited((exc.headers or {}).get("Retry-After")) from None
         raise RuntimeError(f"OpenCode Go returned HTTP {exc.code}") from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         # Avoid exception strings, which can contain URLs or request metadata.

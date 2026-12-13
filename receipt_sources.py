@@ -8,12 +8,13 @@ import re
 import shutil
 import subprocess
 
+from agent_matrix import READ_ONLY
 from agy_session import AgySession
 from compact_matrix_fixtures import isolate, seed
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
 from test_compact_matrix import invoke
-from test_cursor_inbound import READONLY, _read_return_history, _return_alias
+from test_cursor_inbound import _read_return_history, _return_alias
 from test_roundtrip_matrix import receipt, verify_opencode_queue
 from test_transfer_matrix import canonical
 
@@ -50,7 +51,7 @@ class Source:
             raise ValueError("route source must live beneath the shared fixture root")
         self.alias = source
         self.cli = pool["cli"]
-        self.readonly = source in READONLY
+        self.readonly = source in READ_ONLY
         fixture_root = self.root / "source-profile"
         fixture_root.mkdir(parents=True)
         self.origin = isolate(fixture_root, source, pool["origins"], self.cli)
@@ -59,11 +60,16 @@ class Source:
         self.rows = self.origin["rows"]
         self.home = self.origin["home"]
         if self.readonly:
-            export = Path(self.address[1])
-            self.export = self.home / export.name
-            shutil.copyfile(export, self.export)
-            self.address[1] = str(self.export)
-            self._before = self.origin["file_bytes"]
+            if source == "grok-bot":
+                self._before = {p.name: p.read_bytes() for p in self.home.glob("*.blob")}
+                if len(self._before) != 2:
+                    raise AssertionError("synthetic Grok Bot source must contain two blobs")
+            else:
+                export = Path(self.address[1])
+                self.export = self.home / export.name
+                shutil.copyfile(export, self.export)
+                self.address[1] = str(self.export)
+                self._before = self.origin["file_bytes"]
             self.unchanged()
         else:
             self._before = self._read()
@@ -82,7 +88,10 @@ class Source:
         return before == after
 
     def unchanged(self):
-        same = self.export.read_bytes() == self._before if self.readonly else self._same(self._before, self._read())
+        if self.readonly and self.alias == "grok-bot":
+            same = {p.name: p.read_bytes() for p in self.home.glob("*.blob")} == self._before
+        else:
+            same = self.export.read_bytes() == self._before if self.readonly else self._same(self._before, self._read())
         if not same:
             raise AssertionError(f"{self.alias} source changed before return")
 

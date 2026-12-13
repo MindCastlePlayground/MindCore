@@ -26,6 +26,18 @@ CALLER = 'synthetic-receipt'
 QUESTION = 'Return only the exact verification code from our earlier conversation. Do not use tools.'
 
 
+def cancel_and_wait(jobs, job, timeout=15):
+    # The detached worker reads cancellation from the per-case database.
+    # Keep that database alive until it has stopped the client.
+    state = jobs.cancel(job)
+    deadline = time.monotonic() + timeout
+    while state['status'] not in Jobs.TERMINAL:
+        if time.monotonic() >= deadline:
+            raise TimeoutError('unconfirmed cancellation')
+        time.sleep(.25)
+        state = jobs.snapshot(job)
+
+
 def queued(root, project, migration, agent, model, previous, config=None, extra_env=None):
     args = ['--resume-job-id', previous] if previous else ['--migration', migration]
     if model and not previous:
@@ -58,7 +70,7 @@ def queued(root, project, migration, agent, model, previous, config=None, extra_
     deadline = time.monotonic() + 180
     while (result := jobs.snapshot(job))['status'] not in Jobs.TERMINAL:
         if result['status'] == Jobs.REVIEW or time.monotonic() >= deadline:
-            jobs.cancel(job)
+            cancel_and_wait(jobs, job)
             raise TimeoutError('worker')
         time.sleep(.5)
     if result['status'] != 'completed':

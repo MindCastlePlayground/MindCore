@@ -25,11 +25,11 @@ from test_cursor_inbound import COMMON, _check_branch, _command, _prepare_origin
 from test_transfer_matrix import ROOT, canonical
 from test_roundtrip_matrix import verify_opencode_queue
 from compaction import cost
-from compact_matrix_fixtures import isolate, seed
+from compact_matrix_fixtures import bot_fixture, isolate, seed
 from test_compact_matrix import MODEL, Responses, fixture as compact_fixture, invoke as compact_invoke
 from test_transfer_matrix import safe_env
 
-EXPECTED_SOURCES = 22
+EXPECTED_SOURCES = 23
 TARGETS = ("gemini-app", "grok-bot", "trae-solo")
 RETURNABLE_SOURCES = frozenset((*COMMON, "grok-ide", "grok-agents"))
 
@@ -248,13 +248,14 @@ def _run_offline_compact(args):
     project.mkdir()
     token = "DOCKET-" + secrets.token_hex(2).upper()
     cli = Path(OpenCodeSession.executable(None, desktop=True)).resolve(strict=True)
-    origins = seed(root, project, compact_fixture(token), cli)
-    if len(origins) != EXPECTED_SOURCES:
-        raise RuntimeError(f"expected {EXPECTED_SOURCES} compact source fixtures, found {len(origins)}")
+    origins = seed(root, project, compact_fixture(token), cli, sources={args.source} if args.source else None)
+    expected = 1 if args.source else EXPECTED_SOURCES
+    if len(origins) != expected:
+        raise RuntimeError(f"expected {expected} compact source fixtures, found {len(origins)}")
     from concurrent.futures import ProcessPoolExecutor
     jobs = [(target, mode, origins, cli, root, token)
             for target in TARGETS for mode in ("before", "after")]
-    print(f"offline_compact_cases={EXPECTED_SOURCES * len(jobs)} groups={len(jobs)} workers={args.workers} live=false",
+    print(f"offline_compact_cases={expected * len(jobs)} groups={len(jobs)} workers={args.workers} live=false",
           flush=True)
     results = []
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
@@ -265,19 +266,19 @@ def _run_offline_compact(args):
             print(json.dumps(result, ensure_ascii=False), flush=True)
     passed = sum(result["passed"] for result in results)
     failed = sum(len(result["failed"]) for result in results)
-    print(f"offline_compact_passed={passed}/{EXPECTED_SOURCES * len(jobs)} failed={failed} live=false run={root}",
+    print(f"offline_compact_passed={passed}/{expected * len(jobs)} failed={failed} live=false run={root}",
           flush=True)
-    return int(failed != 0 or passed != EXPECTED_SOURCES * len(jobs))
+    return int(failed != 0 or passed != expected * len(jobs))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     run_modes = parser.add_mutually_exclusive_group(required=True)
-    run_modes.add_argument("--run", action="store_true", help="run the basic 22-source handoff matrix")
+    run_modes.add_argument("--run", action="store_true", help="run the basic 23-source handoff matrix")
     run_modes.add_argument("--offline-compact", action="store_true",
-                           help="run 22 sources × 3 targets × before/after offline compaction")
+                           help="run 23 sources × 3 targets × before/after offline compaction")
     parser.add_argument("--workers", type=int, default=6)
-    parser.add_argument("--source", choices=(*COMMON, "grok-ide", "grok-agents", "trae-ide", "gemini-app"))
+    parser.add_argument("--source", choices=(*COMMON, "grok-ide", "grok-agents", "trae-ide", "gemini-app", "grok-bot"))
     parser.add_argument("--target", choices=TARGETS, default="gemini-app")
     args = parser.parse_args()
     if not 1 <= args.workers <= 6:
@@ -292,9 +293,10 @@ def main():
         cli = Path(OpenCodeSession.executable(None, desktop=True)).resolve(strict=True)
         fixture_root = root / "fixtures"
         fixture_root.mkdir()
-        origins = _prepare_origins(fixture_root, project, cli)
+        origins = {} if args.source == "grok-bot" else _prepare_origins(fixture_root, project, cli)
+        origins["grok-bot"] = bot_fixture(fixture_root, project, compact_fixture("DOCKET-1234"))
         selected = {name: origin for name, origin in origins.items() if args.source is None or args.source == name}
-        if len(origins) != EXPECTED_SOURCES:
+        if not args.source and len(origins) != EXPECTED_SOURCES:
             raise RuntimeError(f"expected {EXPECTED_SOURCES} source fixtures, got {len(origins)}")
         failures = []
         completed = 0

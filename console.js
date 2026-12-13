@@ -73,7 +73,13 @@ function preview() {
   $('ability').className='route-info'+(allowed?'':' notice')
   $('ability').textContent=!allowed?'此方向尚未接入。可在能力矩阵中查看已有接口。':
     relation[route.relation]+' · '+(!route.return_mode?'只读迁出，无法自动写回原会话':route.return_mode==='append'?'可回原会话，保留原件并追加增量':'回迁增量进入原会话输入队列')
-  if(takeout&&!state.geminiTakeout)
+  if(a==='grok-bot'){
+    $('sessionLabel').textContent='Grok Bot 侧栏 ID'
+    tf.session.placeholder='填写单人聊天的侧栏 ID'
+  }
+  if(a==='grok-bot'&&!state.grokBotCache)
+    $('ability').textContent='启动中控台时用 --grok-bot-cache 指定 sand-client-persistence 目录。'
+  else if(takeout&&!state.geminiTakeout)
     $('ability').textContent='启动中控台时用 --gemini-takeout 指定本机的 MyActivity.json 文件。'
   else if(b==='void'&&!state.voidProfile)
     $('ability').textContent='写入 Void 需要独立配置。启动中控台时用 --void-home 指定该目录。'
@@ -92,6 +98,7 @@ function preview() {
       (context.return_mode?'可用 Gemini Takeout 回迁新增问答。':'只交接背景，无法自动回迁。')
     if(manual)$('ability').textContent='生成 chat.json，可在完整问答前保留一条摘要。请在已启用 VS Code Chat 的工作台手动导入。'+
       (route.return_mode?'回迁时请将续聊另存为项目内的 JSON。':'本次无法写回来源。')
+    if(a==='grok-bot')$('ability').textContent+=' 仅迁出缓存中的文字，早期消息可能缺失。'
     const offline=[state.voidProfile&&[a,b].includes('void')&&'Void',
       state.grokAppProfile&&[a,b].includes('grok-app')&&'Grok App',
       state.grokIdeProfile&&[a,b].includes('grok-ide')&&'Grok Build IDE',

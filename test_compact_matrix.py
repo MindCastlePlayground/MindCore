@@ -22,7 +22,7 @@ import time
 from unittest.mock import patch
 
 import go_provider
-from agent_matrix import matrix, receipt_runners
+from agent_matrix import READ_ONLY, matrix, receipt_runners
 from compaction import Compaction, chat_summary_overhead, cost, digest, summary_usage
 from compact_matrix_fixtures import isolate, seed
 from go_material import MODEL, build_prompt, check_response
@@ -31,7 +31,7 @@ from mindcore_mcp import Server
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
 from test_cursor_archive import native_fixture
-from test_cursor_inbound import READONLY, _read_return_history, _return_alias
+from test_cursor_inbound import _read_return_history, _return_alias
 from test_roundtrip_matrix import append_target, receipt, verify_opencode_queue
 from test_transfer_matrix import OPEN_CODE_MODEL, canonical, safe_env, target_raw, init_zcode_home
 
@@ -52,6 +52,25 @@ def fixture(token):
         SessionFlow.row("u2", "user", "Preserve the test files."),
         SessionFlow.row("a2", "assistant", "The test files will be kept."),
     ]
+
+
+def test_grok_bot_fixture_projects_read_only_native_blobs(tmp_path):
+    from grok_bot_history import GrokBotHistory
+
+    project = tmp_path / "project"
+    project.mkdir()
+    cli = Path(OpenCodeSession.executable(None, desktop=True)).resolve(strict=True)
+    token = "DOCKET-ABCD"
+    origin = seed(tmp_path, project, fixture(token), cli, sources={"grok-bot"})["grok-bot"]
+    session, rows, opaque, invalid = GrokBotHistory.parse(origin["raw"], origin["session"])
+    assert session == origin["session"] and not opaque and not invalid
+    assert canonical(SessionFlow.portable_rows("grok-bot", rows)) == canonical(origin["rows"])
+    isolated_root = tmp_path / "isolated"
+    isolated_root.mkdir()
+    isolated = isolate(isolated_root, "grok-bot", {"grok-bot": origin}, cli)
+    assert isolated["address"] == ["--session", origin["session"], "--source-home",
+                                   str(tmp_path / "isolated" / "home")]
+    assert {p.name: p.read_bytes() for p in Path(isolated["address"][3]).glob("*.blob")} == origin["file_bytes"]
 
 
 class Responses:
@@ -250,7 +269,7 @@ def run_case(case, source, target, mode, origins, cli, responses):
     check(data["provider"] == target and source_data["provider"] == source
           and source_data["native_session_id"] == origin["session"]
           and canonical(source_data["records"]) == canonical(responses.rows), "wrong source backup")
-    check(bool(point) == (source not in READONLY), "unexpected return eligibility")
+    check(bool(point) == (source not in READ_ONLY), "unexpected return eligibility")
     plan = data["compaction"]
     check(plan["provider"] == "opencode-go" and plan["mode"] == mode and plan["model"] == MODEL
           and plan["agent"] == (source if mode == "before" else target)
@@ -285,8 +304,12 @@ def run_case(case, source, target, mode, origins, cli, responses):
         continued = PortableMigration.target_history(data, locator, TIMEOUT, opencode_cli=cli)
     check(canonical(continued) == canonical(projected + delta), "continued history differs")
     if not point:
-        original = Path(origin["address"][1])
-        check(original.read_bytes() == origin["file_bytes"], "read-only export was modified")
+        if source == "grok-bot":
+            current = {p.name: p.read_bytes() for p in Path(origin["address"][3]).glob("*.blob")}
+            check(current == origin["file_bytes"], "read-only Grok Bot blobs were modified")
+        else:
+            original = Path(origin["address"][1])
+            check(original.read_bytes() == origin["file_bytes"], "read-only export was modified")
         return "read-only"
     return check_original(case, source, origin, cli, path.parent, continued, delta, *return_args)
 
