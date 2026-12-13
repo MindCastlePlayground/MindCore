@@ -27,7 +27,7 @@ def gateway(root: Path, home: Path, target: str):
         raise ValueError(f"unsupported gateway target: {target}")
     if home.exists():
         raise FileExistsError(home)
-    if not (root / "project").is_dir():
+    if not (root / "project").is_dir() and not (root.parent / "project").is_dir():
         raise FileNotFoundError(root / "project")
     profile = root / "profile"
     for path in (profile / "AppData/Local", profile / "AppData/Roaming", root / "temp", home):

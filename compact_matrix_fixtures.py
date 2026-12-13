@@ -28,7 +28,7 @@ def _canonical(rows):
     return [(row.get("kind"), row.get("role"), row.get("text")) for row in rows]
 
 
-def _validate_rows(rows):
+def _validate_rows(rows, *, short=False):
     if not isinstance(rows, (list, tuple)) or len(rows) != 4:
         raise ValueError("rows must contain exactly two complete synthetic turns")
     expected_roles = ("user", "assistant", "user", "assistant")
@@ -37,6 +37,10 @@ def _validate_rows(rows):
                 or not isinstance(row.get("text"), str) or not row["text"].strip()
                 or not row["text"].isascii()):
             raise ValueError("rows must be two non-empty user/assistant pairs")
+    if short:
+        if not re.fullmatch(r"Remember the verification code MC[A-F0-9]{12} for later\.", rows[0]["text"]):
+            raise ValueError("the first synthetic question must contain a verification code")
+        return [dict(row) for row in rows]
     if not re.search(r"\bDOCKET-[A-Z0-9]{4}\b", rows[0]["text"]):
         raise ValueError("the first synthetic question must contain a DOCKET-XXXX marker")
     if sum(len(row["text"]) for row in rows) not in range(2700, 3301):
@@ -102,14 +106,14 @@ def _readonly_sources(root: Path, project: Path, rows: list[dict]) -> dict:
     return origins
 
 
-def seed(root: Path, project: Path, rows: list, cli: Path) -> dict:
+def seed(root: Path, project: Path, rows: list, cli: Path, *, short=False) -> dict:
     """Create and verify the 22 isolated source shapes consumed by inbound tests."""
     root = Path(root).resolve()
     project = Path(project).resolve(strict=True)
     cli = Path(cli).resolve(strict=True)
     if not project.is_dir() or not project.is_relative_to(root):
         raise ValueError("project must be an existing directory beneath the temporary root")
-    rows = _validate_rows(rows)
+    rows = _validate_rows(rows, short=short)
     root.mkdir(parents=True, exist_ok=True)
 
     from test_cursor_inbound import COMMON, READONLY

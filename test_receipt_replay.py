@@ -187,36 +187,8 @@ def exercise(root, source, target, mode, provider, model, project, home, marker,
         emit(step='source', unchangedExceptSQLiteHeader=True, byteIdentical=before == latest)
     else:
         assert latest == before
-    previous = None
-    expected = [(r['role'] or 'assistant', r['text']) for r in initial]
-    for index in (1, 2):
-        if agent in GATEWAYS:
-            server.expected = expected + [('user', QUESTION)]
-            server.reply = None
-            server.called = server.failed = server.rejected = False
-        elif agent in CLAUDE:
-            server.allowed_context = expected
-            server.go_called = server.strict_context_validated = False
-        result = queued(root, project, migration, agent, model, previous, config, env)
-        if agent in GATEWAYS:
-            # Grok also submits a one-message auxiliary request. The gateway
-            # rejects it and forwards only a matching full conversation to Go.
-            if server.rejected:
-                emit(step='rejected-extra-request', agent=agent, answered=server.reply == marker)
-                assert agent == 'grok'
-            assert server.called and not server.failed and server.reply == marker
-        elif agent in CLAUDE:
-            assert server.strict_context_validated and server.go_call_count == index and not server.error
-            emit(step='go', tokens=server.go_usage.get('total_tokens'))
-        assert result['session_id'] == (receipt.get('sessionId') or receipt['threadId'])
-        assert result['reply'].strip() == marker
-        previous = result['job_id']
-        current = PortableMigration.target_history(receipt, point, 60)
-        assert len(current) == len(initial) + 2 * index
-        assert current[-2]['role'] == 'user' and current[-2]['text'] == QUESTION
-        assert current[-1]['role'] == 'assistant' and current[-1]['text'].strip() == marker
-        expected.extend([('user', QUESTION), ('assistant', marker)])
-        emit(step='recall', turn=index, sameSession=True, acknowledged=True, stored=True)
+    for index, current in turns(root, project, migration, receipt, point, initial, marker,
+                                agent, model, server, config, env):
         if not writable:
             assert path.read_bytes() == before and 'returnPoint' not in receipt
             continue
@@ -236,6 +208,51 @@ def exercise(root, source, target, mode, provider, model, project, home, marker,
         branch, = {json.loads(p.read_bytes())['sessionId'] for p in branches.glob('return-*/target.json')}
         assert sid != branch and inspect(branch)[1] == history and inspect(sid) == (returned, history)
         emit(step='branch', exactHistory=True, distinctId=True, idempotent=True)
+
+
+def turns(root, project, migration, receipt, point, initial, marker, agent, model, server, config, env):
+    previous = None
+    expected = [(r['role'] or ('user' if agent == 'grok-app' else 'assistant'), r['text']) for r in initial]
+    for index in (1, 2):
+        if agent in GATEWAYS:
+            server.expected = expected + [('user', QUESTION)]
+            server.reply = None
+            server.called = server.failed = server.rejected = False
+        elif agent in CLAUDE:
+            server.allowed_context = expected
+            server.go_called = server.strict_context_validated = False
+        elif agent == 'grok-app':
+            server.history = expected.copy()
+            server.called, server.reply, server.prompt = False, None, QUESTION
+        result = queued(root, project, migration, agent, model, previous, config, env)
+        if agent in GATEWAYS:
+            # Grok also submits a one-message auxiliary request. The gateway
+            # rejects it and forwards only a matching full conversation to Go.
+            if server.rejected:
+                emit(step='rejected-extra-request', agent=agent, answered=server.reply == marker)
+                assert agent == 'grok'
+            assert server.called and not server.failed and server.reply == marker
+        elif agent in CLAUDE:
+            assert server.strict_context_validated and server.go_call_count == index and not server.error
+            emit(step='go', tokens=server.go_usage.get('total_tokens'))
+        elif agent == 'grok-app':
+            assert server.called and server.reply == marker
+        assert result['session_id'] == (receipt.get('sessionId') or receipt['threadId'])
+        assert result['reply'].strip() == marker
+        previous = result['job_id']
+        if agent == 'grok-app':
+            from grok_app import GrokAppHistory
+            sid = receipt['sessionId']
+            raw = GrokAppHistory.source(Path(point['targetHome']), sid, active=True)[0]
+            current = GrokAppHistory.parse(raw, sid)[1]
+        else:
+            current = PortableMigration.target_history(receipt, point, 60)
+        assert len(current) == len(initial) + 2 * index
+        assert current[-2]['role'] == 'user' and current[-2]['text'] == QUESTION
+        assert current[-1]['role'] == 'assistant' and current[-1]['text'].strip() == marker
+        expected.extend([('user', QUESTION), ('assistant', marker)])
+        emit(step='recall', turn=index, sameSession=True, acknowledged=True, stored=True)
+        yield index, current
 
 
 if __name__ == '__main__':
