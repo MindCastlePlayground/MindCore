@@ -3,6 +3,7 @@
 import unicodedata
 
 from bridge import LIVE_TARGETS
+from context_handoff import TARGETS as CONTEXT_TARGETS, overhead
 from agent_runner import Runner
 from session_flow import SessionFlow
 from local_agents import inventory
@@ -98,7 +99,7 @@ def receipt_runners(target):
 
 def matrix(source=None, target=None, *, local=False):
     """Return directed source-to-target capabilities for registered clients."""
-    clients = inventory() if local else dict.fromkeys((*CLIENTS, *PROFILE_TARGETS, *READ_ONLY))
+    clients = inventory() if local else dict.fromkeys((*CLIENTS, *PROFILE_TARGETS, *READ_ONLY, *CONTEXT_TARGETS))
     runtimes = {name for name in clients if name in Runner.DEFAULTS
                 and DESKTOP_RUNTIME.get(name, name) in clients}
 
@@ -154,6 +155,9 @@ def matrix(source=None, target=None, *, local=False):
             tested_version = DESKTOP_REPLAYS.get((src, dst))
             runnable = dst in runtimes
             returning = relation != 'unverified' and src not in READ_ONLY
+            condition = ('explicit-offline-source-home+intact-state+complete-text-turns'
+                         if src in TEXT_PAIR_TARGETS else
+                         'explicit-offline-source-home' if src in OFFLINE_TARGETS else None)
             can_import = relation not in ('unverified', 'manual-file')
             aider_target = dst == 'aider'
             if aider_target:
@@ -162,11 +166,28 @@ def matrix(source=None, target=None, *, local=False):
                 transport = Runner.DEFAULTS.get(dst, {}).get('transport', '—')
             compact_before = compact_options(src) if can_import else []
             compact_after = compact_options(dst) if can_import else []
+            context = None
+            if source_storage and dst in CONTEXT_TARGETS:
+                # This fallback is explicit and never removes a native read/write blocker.
+                recover = dst == 'gemini-app' and src not in READ_ONLY
+                context = {
+                    'delivery': 'manual-context', 'flag': '--manual-context', 'file': 'context.txt',
+                    'overhead': overhead(dst),
+                    'compact_before': compact_options(src), 'compact_after': ['opencode-go'],
+                    'compact_before_conditions': compact_conditions(src, compact_options(src), 'before'),
+                    'compact_after_conditions': compact_conditions(dst, ['opencode-go'], 'after'),
+                    'return_input': 'takeout-myactivity.json-and-chat-id' if recover else None,
+                    'return_condition': condition if recover else None,
+                    'requires_linked_cli': recover and src == 'grok-app',
+                    'return_mode': ('opencode:queue' if source_storage == 'opencode' else 'append') if recover else None,
+                    'new_branch': ('native' if source_storage in ('codex', 'claude') else 'projection') if recover else None,
+                }
             rows.append({
                 'source': src,
                 'target': dst,
                 'relation': relation,
                 'transfer_blockers': blockers,
+                'manual_context': context,
                 'migration_resume_via': [name for name in receipt_runners(dst)
                                          if name in runtimes] if can_import else [],
                 'migration_resume_replay': receipt_replay(src, dst),
@@ -192,9 +213,7 @@ def matrix(source=None, target=None, *, local=False):
                 'source_id_condition': ID_CONDITIONS.get(src),
                 'requires_linked_cli': src == 'grok-app' and returning,
                 'return_input': 'chat-export-with-request-ids' if relation == 'manual-file' and returning else None,
-                'return_condition': ('explicit-offline-source-home+intact-state+complete-text-turns'
-                                     if src in TEXT_PAIR_TARGETS and returning else
-                                     'explicit-offline-source-home' if src in OFFLINE_TARGETS and returning else None),
+                'return_condition': condition if returning else None,
                 'target_condition': ('manual-chat-file+enabled-vscode-chat+complete-text-turns'
                                      if dst == 'trae-ide' else
                                      'explicit-offline-target-home+registered-project+optional-leading-summary+complete-text-turns'
@@ -277,10 +296,13 @@ def render(rows):
     if any(r.get('acp_store_replay') for r in rows):
         tested = '、'.join(r['source'] for r in rows if r.get('acp_store_replay'))
         lines.append(f'{tested} → agy-desktop 已用 agy acp 在独立桌面库续聊和回迁。桌面窗口显示待验。')
+    if any(r.get('manual_context') for r in rows):
+        lines.append('“手动材料”用 --manual-context 生成 context.txt，须在新聊天中引用。未创建原生会话。')
+        lines.append('材料迁后压缩仅支持显式选择 OpenCode Go。回迁需用 Gemini Takeout 的聊天 ID 和交接码核对。')
     if any(r.get('migration_resume_via') for r in rows):
         lines.append('“回执续聊”显示 call --mode resume --migration 可选的 --to。后台续聊不向已打开的窗口投递。')
     headers = ('来源', '目标', '迁移', '回迁', '新建', '续接', '原位', '双端协作', '后台协议',
-               '迁前压缩', '迁后压缩', '桌面复验', '委派后可见', '回执续聊')
+               '迁前压缩', '迁后压缩', '桌面复验', '委派后可见', '回执续聊', '手动材料')
     relation_labels = {'clone': '克隆', 'shared-storage': '同格式', 'cross-storage': '跨存储',
                        'unverified': '待核', 'separate-homes': '分库存储', 'manual-file': '手动文件'}
     blocker_labels = {'source-read-unverified': '来源读取待验', 'target-write-unverified': '目标写入待验',
@@ -292,7 +314,7 @@ def render(rows):
     notes = {}
     for row in rows:
         for phase, endpoint in (('before', 'source'), ('after', 'target')):
-            for provider, flags in row['compact_' + phase + '_conditions'].items():
+            for provider, flags in (row.get('manual_context') or row)['compact_' + phase + '_conditions'].items():
                 if flags:
                     title = ('OpenCode Go 压缩' if provider == 'opencode-go' else
                              row[endpoint] + (' 迁前原生压缩' if phase == 'before' else ' 迁后原生压缩'))
@@ -306,6 +328,11 @@ def render(rows):
             relation = '导出文件及聊天 ID' if row['source'] == 'gemini-app' else '仅导出文件'
         if row['target'] in TEXT_PAIR_TARGETS and row['relation'] != 'unverified':
             relation += '·可带首条摘要'
+        context = row.get('manual_context')
+        context_label = '—'
+        if context:
+            back = '可用 Takeout 回迁' if context['return_mode'] else '仅迁出'
+            context_label = f"{back}·迁前{compact_label(context['compact_before'])}·迁后Go"
         data.append((row['source'], row['target'], relation,
                      '独立库问答' if row['source'] in TEXT_PAIR_TARGETS and row['return_mode'] else
                      {'opencode:queue': '排队', 'append': '追加', None: '—'}[row['return_mode']],
@@ -325,7 +352,7 @@ def render(rows):
                      '回原线程及分支续聊' if row.get('host_return_replay') else
                      (row.get('desktop_replay') or {}).get('tested_version', '—'),
                      (row.get('dispatch_desktop_replay') or {}).get('tested_version', '—'),
-                     '/'.join(row.get('migration_resume_via', ())) or '—'))
+                     '/'.join(row.get('migration_resume_via', ())) or '—', context_label))
 
     def width(value):
         return sum(2 if unicodedata.east_asian_width(char) in 'FWA' else 1 for char in str(value))

@@ -19,6 +19,7 @@ from agy_session import AgySession
 from aider_session import AiderSession
 from claude_session import ClaudeSession
 from compaction import Compaction
+import context_handoff
 from dsh_session import DshSession
 from grok_session import GrokSession
 from gemini_session import GeminiSession
@@ -608,6 +609,16 @@ class PortableMigration:
 
     @classmethod
     def send(cls, args):
+        context = args.target in context_handoff.TARGETS
+        if context != bool(getattr(args, 'manual_context', False)):
+            raise ValueError('Gemini App、Grok Bot 和 TRAE SOLO 只准备本地交接材料，请明确指定 --manual-context。其他目标请省略该选项')
+        if context:
+            if args.target_home or args.model:
+                raise ValueError('手动交接材料不指定目标目录或续聊模型')
+            if args.compact == 'after' and args.compact_provider != 'opencode-go':
+                raise ValueError('手动交接目标暂无原生压缩接口，请明确选择 --compact-provider opencode-go 和 --compact-model')
+            if args.context_window is None:
+                args.context_window = 32768
         if args.target == 'trae-ide':
             if not getattr(args, 'manual_chat_file', False):
                 raise ValueError('TRAE IDE 仅能准备手动导入的 VS Code Chat 文件，请明确指定 --manual-chat-file')
@@ -690,7 +701,13 @@ class PortableMigration:
         if compaction:
             identity_parts.extend([compaction['mode'], cls.history_digest(rows)])
         identity = json.dumps(identity_parts, ensure_ascii=False)
-        if args.target == 'trae-ide':
+        if context:
+            home = None
+            result = context_handoff.prepare(run, args.target, rows, args.context_window - args.reserve_tokens)
+            print(f"已生成 {result['path']}。共 {len(rows)} 条明文记录，{result['contextBytes']} 字节。未上传或创建远端会话。")
+            print("请核对问答和摘要中有无敏感内容，仅将检查过的 context.txt 作为新聊天的参考材料。")
+            print(f"首问请发送「{result['openingPrompt']}」")
+        elif args.target == 'trae-ide':
             from trae_history import TraeHistory
             home = None
             raw = TraeHistory.encode(rows, identity + ':' + run.name)
@@ -824,6 +841,8 @@ class PortableMigration:
     def target_history(cls, receipt, locator, timeout, initial=False, opencode_cli=None, *, resume_profile=None):
         resume = resume_profile is not None
         provider = receipt['provider']
+        if receipt.get('delivery') == 'manual-context':
+            return context_handoff.read_context(Path(receipt['path']).parent, receipt)[0]
         kind = SessionFlow.FORMATS[provider]
         session = receipt.get('sessionId') or receipt['threadId']
         home = Path(locator['targetHome']) if locator.get('targetHome') else None
@@ -912,13 +931,15 @@ class PortableMigration:
     @classmethod
     def save_return_point(cls, args, receipt, data, source, home, project, projected=None):
         kind = SessionFlow.FORMATS[data['provider']]
+        if receipt.get('delivery') == 'manual-context' and receipt['provider'] != 'gemini-app':
+            return
         returning = cls.can_return(args, receipt, data, source)
         if not returning and receipt['provider'] not in (*Runner.DEFAULTS, 'agy-desktop'):
             return
         projected = data['records'] if projected is None else projected
         locator = {'project': str(project), 'rowCount': len(projected),
                    'originalSha256': data['raw_sha256']}
-        if SessionFlow.FORMATS[receipt['provider']] == 'claude':
+        if SessionFlow.FORMATS.get(receipt['provider']) == 'claude':
             locator['claudeProjection'] = SessionFlow.CLAUDE_PROJECTION
         if 'compaction' in receipt:
             locator['originalRowCount'] = len(data['records'])
@@ -1018,13 +1039,20 @@ class PortableMigration:
         if (locator['originalSha256'] != source['raw_sha256']
                 or locator.get('originalRowCount', locator['rowCount']) != len(source['records'])):
             raise ValueError('迁移记录与原会话快照不一致')
-        if receipt['provider'] == 'trae-ide':
+        if getattr(args, 'takeout_chat', None) and receipt['provider'] != 'gemini-app':
+            raise ValueError('--takeout-chat 只能用于从 Gemini App 回迁')
+        if receipt['provider'] == 'gemini-app':
+            records, args.chat_export_bytes = context_handoff.takeout_history(
+                args.migration, receipt, args.chat_export, args.takeout_chat)
+        elif receipt['provider'] == 'trae-ide':
             records, args.chat_export_bytes = cls.chat_delta_source(args, receipt)
         else:
             if getattr(args, 'chat_export', None):
-                raise ValueError('--chat-export 仅用于 TRAE IDE 手动交接后的回迁')
+                raise ValueError('--chat-export 仅用于 TRAE IDE 或 Gemini App 手动交接后的回迁')
             records = cls.target_history(receipt, locator, args.timeout, opencode_cli=args.opencode_cli)
         length = cls.verify_prefix(records, locator)
+        if receipt['provider'] == 'gemini-app' and len(records) > length:
+            context_handoff.bind_chat(args.migration, args.takeout_chat)
         original_file = locator.get('originalFile') or locator.get('originalClaudeFile')
         if not args.original_file and locator.get('originalGeminiHome'):
             original_file, _, _ = GeminiSession.source(Path(locator['originalGeminiHome']), source['native_session_id'])
@@ -1068,7 +1096,8 @@ class PortableMigration:
         raw = getattr(args, 'chat_export_bytes', None)
         if raw is not None:
             # Archive exactly the bytes checked against the receipt, including opaque parts.
-            SessionFlow.capture_raw(raw, 'trae-ide', run / 'continuation')
+            chat = getattr(args, 'takeout_chat', None)
+            SessionFlow.capture_raw(raw, 'gemini-app' if chat else 'trae-ide', run / 'continuation', chat)
         return run
 
     @classmethod
@@ -1407,11 +1436,12 @@ class Cli:
         migrate.add_argument('--session', type=lambda value: str(UUID(value)), help='仅导入指定源会话')
         repair = commands.add_parser('repair', help='转换指定 Codex 线程的旧历史并核对分页')
         repair.add_argument('--thread', type=lambda value: str(UUID(value)), required=True)
-        transfer = commands.add_parser('transfer', help='迁入目标会话或显式生成 TRAE 手动交接文件')
+        transfer = commands.add_parser('transfer', help='迁入目标会话或显式生成手动交接文件')
         Compaction.arguments(transfer)
         transfer.add_argument('--from', dest='provider', type=Cli.provider_alias,
                               metavar='{' + ','.join(PortableMigration.SOURCES) + '}', required=True)
-        transfer.add_argument('--to', dest='target', choices=PortableMigration.TARGETS, required=True)
+        transfer.add_argument('--to', dest='target', choices=(*PortableMigration.TARGETS, *context_handoff.TARGETS), required=True)
+        transfer.add_argument('--manual-context', action='store_true', help='只生成新聊天可引用的 context.txt，不创建目标会话')
         transfer.add_argument('--manual-chat-file', action='store_true', help='只生成供 TRAE IDE 手动导入的 VS Code Chat 文件')
         source = transfer.add_mutually_exclusive_group(required=True)
         source.add_argument('--source-file', type=Path, help='来源 Agent 的本地会话文件或原生导出')
@@ -1437,7 +1467,8 @@ class Cli:
         return_source.add_argument('--migration', type=Path, help='transfer 输出的本次操作记录目录')
         return_source.add_argument('--original', type=Path, help='手动回迁时的 source/session.json')
         merge.add_argument('--original-file', type=Path, help='指定原会话的本地日志')
-        merge.add_argument('--chat-export', type=Path, help='TRAE IDE 手动交接后另存的 VS Code Chat 导出 JSON')
+        merge.add_argument('--chat-export', type=Path, help='TRAE IDE 续聊后的导出 JSON 或 Gemini 的 MyActivity.json')
+        merge.add_argument('--takeout-chat', help='Gemini 接手后新聊天的链接末段 ID，需同时提供 --chat-export')
         merge.add_argument('--foreign-start', type=Path, help='手动回迁时目标会话续聊前的 session.json')
         merge.add_argument('--returned', type=Path, help='手动回迁时目标会话续聊后的 session.json')
         merge.add_argument('--opencode-cli', type=Path, help='覆盖迁出时保存的 OpenCode 可执行文件路径')
@@ -1495,8 +1526,8 @@ class Cli:
         if args.action in ('call', 'job'):
             return TaskCLI.execute(args)
         if args.action == 'return':
-            if args.chat_export and not args.migration:
-                merge.error('--chat-export 须与 --migration 一同使用')
+            if (args.chat_export or args.takeout_chat) and not args.migration:
+                merge.error('交接后的聊天导出须与 --migration 一同使用')
             if args.destination != 'new' and (args.branch_home or args.project or args.branch_model or args.allow_projection):
                 merge.error('分支参数须配合 --destination new 使用')
             if args.migration and (args.foreign_start or args.returned):

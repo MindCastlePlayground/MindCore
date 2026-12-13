@@ -147,6 +147,41 @@ def test_chat_export_is_scoped_to_project(tmp_path):
                 view.command('transfer', dict(data, session=invalid))
 
 
+def test_manual_context_and_bound_takeout_return(tmp_path):
+    from test_context_handoff import _migration
+    project, _, backup, session, _, _, migration, _ = _migration(tmp_path)
+    path = tmp_path / 'MyActivity.json'
+    path.write_text('[]')
+    jobs = Jobs(tmp_path / 'jobs.db')
+    clients = {key: {} for key in ('dsh', 'gemini-app', 'grok-bot', 'trae-solo')}
+    with patch('agent_matrix.inventory', return_value=clients):
+        pending = Console(jobs, project, backup)
+        item, = pending.transfers()
+        assert item['needsTakeout'] and not item['canReturn']
+        view = Console(jobs, project, backup, gemini_takeout=path)
+        item, = view.transfers()
+        assert item['canReturn'] and not item['id'] and item['openingPrompt']
+        assert item['contextFile'] == str(migration / 'context.txt')
+        for target in ('gemini-app', 'grok-bot', 'trae-solo'):
+            data = dict(source='dsh', target=target, compact='none', session=session)
+            with pytest.raises(ValueError):
+                view.command('transfer', data)
+            data.update(delivery='manual-context')
+            cmd = view.command('transfer', data)[0]
+            assert '--manual-context' in cmd and '--target-home' not in cmd
+            with pytest.raises(ValueError):
+                view.command('transfer', dict(data, compact='after'))
+        data = {'destination': 'original', 'name': item['name'], 'takeout-chat': 'chat-123',
+                'chat-export': 'ignored.json'}
+        cmd = view.command('return', data)[0]
+        assert cmd[cmd.index('--chat-export') + 1] == str(path.resolve())
+        assert '--takeout-chat=chat-123' in cmd and 'ignored.json' not in cmd
+        with pytest.raises(ValueError):
+            view.command('return', {**data, 'takeout-chat': '../another.json'})
+        with pytest.raises(ValueError):
+            pending.command('return', data)
+
+
 def test_takeout_requires_bound_file_and_only_accepts_chat_id(tmp_path):
     jobs = Jobs(tmp_path / 'jobs.db')
     project = tmp_path / 'project'

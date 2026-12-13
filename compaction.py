@@ -178,6 +178,10 @@ class Compaction:
         if self.model_reserve < 0:
             raise ValueError('摘要请求预留量不能为负数')
         self.capacity = window - args.reserve_tokens
+        if getattr(args, 'manual_context', False):
+            # The attachment header, footer and first question must fit the same history budget.
+            from context_handoff import overhead
+            self.capacity -= overhead(args.target)
         self.output = args.compact_output
         self.input = model_window - self.model_reserve - self.output
         self.summary = min(self.output, self.capacity - 128, (self.input - 480) // 3)
@@ -195,7 +199,7 @@ class Compaction:
                 or (source_file is not None and source_file.suffix.lower() == '.json'))
             if desktop_index or self.home is None:
                 self.home = getattr(args, 'claude_home', None)
-        if self.home is None and SessionFlow.FORMATS[self.agent] == 'codex':
+        if self.home is None and SessionFlow.FORMATS.get(self.agent) == 'codex':
             self.home = args.codex_home
         if self.agent == 'agy' and self.provider == 'native' and self.home is None and os.getenv('AGY_HOME'):
             self.home = Path(os.environ['AGY_HOME']).expanduser().resolve()

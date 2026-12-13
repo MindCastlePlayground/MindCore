@@ -69,6 +69,8 @@ textarea:focus-visible{outline:3px solid #ed982d;outline-offset:3px}
 <dialog id="back"><form class="stack" id="return"><h2>回迁增量</h2><p class="note mono" id="backInfo"></p>
 <input name="name" type="hidden"><label>回迁位置<select name="destination"><option value="original">原会话</option><option value="new">新会话</option></select></label>
 <label hidden>续聊后另存的项目内文件<input name="chat-export" placeholder="例如 exports/continued.json" required disabled autocomplete="off"></label>
+<label hidden>接收材料的 Gemini 聊天 ID<input name="takeout-chat" placeholder="聊天链接的最后一段" required disabled pattern="[A-Za-z0-9_\-]{1,256}" autocomplete="off">
+<small>从启动时指定的 MyActivity.json 读取。首次回迁后，这份材料只接受同一聊天的增量。</small></label>
 <div class="stack" id="branch" hidden>
 <p class="note" id="nativeBranch">保留原会话，另建原生分支并加入续聊内容。</p>
 <label class="check"><input type="checkbox" name="projection">允许只带正文和压缩段的新分支</label>

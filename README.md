@@ -169,7 +169,7 @@ python mindcore.py transfer --from codex --session $threadId --to claude-code --
 python mindcore.py transfer --from opencode --source-file $exportJson --to codex --project $project --backup-dir .mindcore\backups
 ```
 
-`--source-file` 接受下表中的本地数据。终端和本次操作目录的 `target.json` 会列出目标会话 ID。TRAE 手动交接显示文件位置和内容指纹。
+`--source-file` 接受下表中的本地数据。终端和本次操作目录的 `target.json` 会列出目标会话 ID。TRAE IDE 手动交接显示文件位置和内容指纹。选择[手动交接材料](#manual-context)时只生成 `context.txt` 和本地回执。
 
 | Agent | 可读取的来源 | 写入目标 |
 | --- | --- | --- |
@@ -190,7 +190,8 @@ python mindcore.py transfer --from opencode --source-file $exportJson --to codex
 | ZCode | `zcode`，按原生 ID 读取 `~/.zcode/cli/db/db.sqlite`，或指定单会话快照 | 日常配置只读。独立配置支持接收、按原 ID 追加及投影到新 ID |
 | TRAE IDE | `trae-ide`，用 `--source-file` 指定 VS Code Chat 导出 JSON | [生成手动交接文件](#trae-file)。导入后另存导出文件，方可把新增问答带回受支持的来源。没有原生 ID 写入或 TRAE Agent / SOLO 投递能力 |
 | Grok Build CLI | 会话 UUID、`updates.jsonl`、`events.jsonl` 或 MindCore 备份的 `native.zip` | `grok`，用 `grok --resume <ID>` 打开 |
-| Gemini App | `gemini-app`，指定 Takeout 的 `MyActivity.json` 和聊天 ID | [按活动筛选](#gemini-takeout)，只读迁出。与 Gemini CLI 的会话和账号无关 |
+| Gemini App | `gemini-app`，指定 Takeout 的 `MyActivity.json` 和聊天 ID | [按活动筛选](#gemini-takeout)，只读迁出。接收时可[手动附上材料，再从 Takeout 带回新增问答](#manual-context)。与 Gemini CLI 分开 |
+| Grok Bot / TRAE SOLO | `grok-bot` / `trae-solo`，暂缺可核验的单聊天来源 | 可[生成手动交接材料](#manual-context)。尚未验证原生历史导入、按 ID 续聊或回迁 |
 | Gemini CLI | 会话 UUID、旧版 JSON 或新版 JSONL | `gemini-cli`，使用支持 JSONL 的版本，在项目目录用 `gemini --resume <ID>` 打开 |
 
 ```powershell
@@ -280,7 +281,29 @@ python mindcore.py transfer --from gemini-app --source-file "D:\Exports\MyActivi
 python mindcore.py console --project . --backup-dir .mindcore\history --gemini-takeout "D:\Exports\MyActivity.json"
 ```
 
-中控台只接受启动时绑定的文件。选择 `gemini-app` 后填写聊天 ID。MindCore 按 `titleUrl` 选中 `/app/<ID>` 或 `/app/c/<ID>`，仅将匹配活动的原始对象归档。正文按含时区的时间排序，支持 [Request 和 Response 字段](https://portable-ai-memory.org/providers/google/)或[英文 Prompted 标题和 safeHtmlItem 回复](https://github.com/Coryrichter94/gemini-to-obsidian/blob/main/gemini-to-obsidian.py)。识别不了内容、缺回复或时间并列时停止。导出前就遗漏或截短的内容无法还原。附件和工具记录不进入模型。要在迁出前压缩，须显式选择 Go。Gemini App 暂不支持写回。
+中控台只接受启动时绑定的文件。选择 `gemini-app` 后填写聊天 ID。MindCore 分块读取文件，按 `titleUrl` 选中 `/app/<ID>` 或 `/app/c/<ID>`，仅将匹配活动的原始对象归档。正文按含时区的时间排序，支持 [Request 和 Response 字段](https://portable-ai-memory.org/providers/google/)或[英文 Prompted 标题和 safeHtmlItem 回复](https://github.com/Coryrichter94/gemini-to-obsidian/blob/main/gemini-to-obsidian.py)。识别不了内容、缺回复或时间并列时停止。导出前就遗漏或截短的内容无法还原。附件和工具记录不进入模型。要在迁出前压缩，须显式选择 Go。Gemini App 暂不支持写回。
+
+<a id="manual-context"></a>
+
+**给新聊天带上背景材料。**
+
+目标是 `gemini-app`、`grok-bot` 或 `trae-solo` 时，中控台提供“生成交接材料”。命令行须显式加 `--manual-context`。它会在操作目录中生成 `context.txt`，不自动上传、创建原生会话或向已打开的窗口发消息。`matrix --local --json` 把这条路径列在 `manual_context`，与原生能力分开。
+
+```powershell
+python mindcore.py transfer --from dsh --session $sid --to gemini-app --manual-context --project . --backup-dir .mindcore\history
+```
+
+1. 用终端或中控台显示的路径打开 **`context.txt`**。文件按顺序保留问答和可读摘要。正文是明文，可能含有你输入的密钥或私人信息。检查后只附加这一份文件，保留本机原件，勿上传整个操作目录。
+2. 在支持附件的新聊天中附上文件，照抄记录里的首问“请把交接材料中的历史仅作为背景，等待我的下一条消息。现在只回复文件末尾的交接码。”核对回复与文件末尾的交接码一致，再继续交谈。接收方能引用背景，原来的每轮问答不会自动成为侧栏历史。
+3. **从 Gemini 带回增量**时，按[上面的说明](#gemini-takeout)重新导出并解压。把 `$migration` 设为生成材料时的 `transfer-…` 目录，把 `abc123` 换成接收方新聊天链接的末段。中控台用 `--gemini-takeout` 绑定这份文件，再从流转记录点“回迁”。
+
+```powershell
+python mindcore.py return --migration $migration --chat-export "D:\Exports\MyActivity.json" --takeout-chat abc123 --backup-dir .mindcore\history
+```
+
+只处理交接码之后的完整问答。首次校验通过且有新增内容时，回执目录会写入 `gemini-chat.txt`，此后仅接受该聊天 ID。换到新分支用 `--destination new`，需要投影的来源另加 `--allow-projection`。来源本身只读时只能带出材料。Grok Bot 和 TRAE SOLO 尚无对应的回迁入口。
+
+**超长历史。** 默认按 32,768 的上下文窗口规划，预算含续聊预留、材料格式和首问。`--compact before` 可用来源支持的原生账号，也可显式选择 Go。手动材料的 `--compact after` 在本机暂存后、生成附件前分块摘要，须指定 `--compact-provider opencode-go --compact-model kimi-k3`，使用 Go 额度。两种模式都会保留原快照。超出预算就停止，避免给接收方一份连首问都无法处理的材料。附件解析和模型实际分词因产品而异，详见[验证边界](ACCEPTANCE.md#manual-context)。
 
 **WorkBuddy 5.4.4** 的随包运行时按项目路径和会话 UUID 查找日志。迁入前关闭使用该配置的窗口。中控台用 `console --workbuddy-home <目录>`，命令行示例如下。
 

@@ -4,7 +4,7 @@
 
 ## 2026-12-13 本机验收 · MindCore 0.2.0
 
-**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合含同端复制。324 个方向支持正文和压缩段，再有 76 个涉及 Grok Build IDE 或 Agents Window 的往返方向按完整问答验证。满足回迁条件时，360 个直接追加，40 个进入 OpenCode 原会话队列。另有 40 个方向可单向迁出。合计 440 个方向已用合成历史验证存储读写。另有 22 个方向只生成手动交接文件，剩余 114 个方向缺少已验证的来源读取或目标写入能力。两种压缩时机共 [880/880 个存储组合通过](#compact-matrix)。按处理端分组实测 84 次 Go 请求。用 `python mindcore.py matrix --local --json` 查具体方向和条件。以下分别记录存储、模型答复、桌面显示和委派。
+**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合含同端复制。324 个方向支持正文和压缩段，再有 76 个涉及 Grok Build IDE 或 Agents Window 的往返方向按完整问答验证。满足回迁条件时，360 个直接追加，40 个进入 OpenCode 原会话队列。另有 40 个方向可单向迁出。合计 440 个方向已用合成历史验证存储读写。另有 22 个方向可生成 TRAE IDE 手动导入文件。余下 114 个方向中，[66 个可生成新聊天的背景材料](#manual-context)，48 个缺少来源读取路径。两种手动方式均不计入原生读写。两种压缩时机共 [880/880 个存储组合通过](#compact-matrix)。按处理端分组实测 84 次 Go 请求。用 `python mindcore.py matrix --local --json` 查具体方向和条件。以下分别记录存储、模型答复、桌面显示和委派。
 
 | 范围 | 已通过 | 边界 |
 | --- | --- | --- |
@@ -13,7 +13,8 @@
 | [Grok Build Agents Window](#grok-agents) | 迁往常规目标 18/18，迁入 22/22，另验回到 IDE 及双方互迁。20 个可写来源均已验回原 ID 或原队列及新分支 | 关闭的独立配置可接收一条开头摘要、完整问答或两者。原 ID 回迁要求原生状态完整且可核对。应用随包检查器读取和 Aider 真实续聊分开验收 |
 | [TRAE 手动交接](#trae-file) | 22/22 个来源生成 `chat.json`。其中 18 个验证直接追加，2 个验证 OpenCode 原队列，这 20 个均另验新分支 | 离线运行随包的聊天导入导出代码。模拟另存续聊文件，未计入桌面收件或原生写入 |
 | 2 个只读来源 | TRAE IDE 和 Gemini App 各迁往 18 个常规目标及两个 Grok Build 桌面入口，共 40/40。检查源数据未改和重复迁入 ID 稳定 | TRAE IDE 使用合成的 VS Code Chat 导出文件，未覆盖 TRAE Agent 或 SOLO。Gemini App 只验合成 Takeout。两者均不能回原会话 |
-| TRAE SOLO、Grok Bot | 仅识别本机入口，SOLO 按 TRAE 内的模式计数 | 缺少已验证的单会话读取、恢复和投递接口。均未计入 20 个可读写入口、2 个只读来源或 16 个后台委派接收端 |
+| [手动背景材料](#manual-context) | 22 个来源 × 3 个目标，共 66/66。Gemini 模拟导出回迁覆盖 20 个可写来源 | 本地只生成 `context.txt`，不登记原生会话。模型读取材料与桌面收到附件分别验证 |
+| TRAE SOLO、Grok Bot | 作为目标可生成材料。SOLO 按 TRAE 内的模式计数 | 缺少已验证的单会话读取、恢复和投递接口。均未计入 20 个可读写入口、2 个只读来源或 16 个后台委派接收端 |
 | Grok Build 3.33.23 | 安装目录仍为 Cursor。IDE 按 composer 提取，Agents Window 按 Agent Host 会话提取。核对本机 63 份会话元数据，归档顺序、摘要去重和多根目录用合成库验证 | 两种桌面存储与 Grok Build CLI 分开，实际历史未发送给模型 |
 | [Void](https://github.com/voideditor/void/blob/main/src/vs/workbench/contrib/void/browser/chatThreadService.ts) | 独立配置中的单个线程可迁入、重开、续聊并回迁。验证同库其他线程不变、重复返回不重写以及占用时拒绝写入 | 只读访问默认配置。统一存储键为 `void.chatThreadStorageII`，快照只保留选中的线程 |
 | 回新会话 | 本机独立存储 169/169，加上 Gemini CLI 格式为 196/196。核对新 ID 或文件、重复执行、完整 24 项再迁出、原件和中转会话不变 | Codex 用原生 fork，Claude 复制历史及已归档资产，其他存储要求 `--allow-projection`。这组用例不调用模型 |
@@ -78,7 +79,7 @@ python -B -u test_receipt_replay.py --run-billable --source grok-agents --target
 
 每组由 OpenCode Go `kimi-k3` 实际生成一次摘要、回答一次。测试程序只在组内复用完全相同的请求，逐次核对提示词、模型、输出上限和请求会话标识。迁前复用 418 对，接收后复用 420 对。每个组合独立导入、重读、按目标格式写入续答并再次读回。800 个允许回迁的组合各执行两次回迁，第二次核对原记录或队列项未变。80 个只读组合核对完整导出文件未变。此项验证存储、压缩及模型材料，原生订阅、真实窗口、应用是否已消费队列另行验收。
 
-复测命令为 `python -B -u test_compact_matrix.py --run-go --workers 8`，只验存储时改用 `--offline`，按需加 `--source`、`--target` 或 `--mode before`。本机统计保存在 `.mindcore/compact-live-20261213.log`。TRAE 手动文件和 114 个缺少读取或写入路径的方向不参与计费。OpenCode 两个入口现在会在调用摘要模型前检查续聊模型的 `provider/model` 格式，避免已经生成摘要才发现不能导入。
+复测命令为 `python -B -u test_compact_matrix.py --run-go --workers 8`，只验存储时改用 `--offline`，按需加 `--source`、`--target` 或 `--mode before`。本机统计保存在 `.mindcore/compact-live-20261213.log`。这组 84 次请求不包括 TRAE 手动文件和 114 个缺少读取或写入路径的方向。[手动背景材料的计费](#manual-context)单列。OpenCode 两个入口现在会在调用摘要模型前检查续聊模型的 `provider/model` 格式，避免已经生成摘要才发现不能导入。
 
 <a id="grok-ide"></a>
 
@@ -160,6 +161,45 @@ python -B -u test_receipt_replay.py --run-billable --source grok-agents --target
 **恢复原件。** 对上述两次 Go 测试的迁出快照分别运行 `restore-grok-agents`，恢复到各自的 `restored` 目录。两个 ID 及快照字节均与迁出前相同，私有记录保留，均只有原先的一问一答。接收后压缩用例的恢复库经随包检查器复核为 1 轮、2 条模型消息。
 
 **写回保护。** Windows 下，SQLite 加独占锁后读取共享内存文件会报 `PermissionError`。现先备份，再在锁内核对备份、迁出快照、已追加的问答及私有记录。存在未合并日志、其他改动、损坏的消息或历史引用时停止写入。日常配置、独立 ZIP 和旧格式只迁出。定向测试覆盖两次增量与重试、锁和日志、旧版读取、受损引用、错误项目、跨配置回执、计费前拒绝、原件恢复与模型消息，分批去重后 84 项及 9 个子用例通过。
+
+<a id="manual-context"></a>
+
+### 新聊天的背景材料与 Gemini 增量回迁
+
+**2026-12-13** · [操作说明](README.md#manual-context)。22 个可读来源分别生成发给 `gemini-app`、`grok-bot`、`trae-solo` 的材料。66/66 的问答顺序、正文和摘要与来源投影一致。回执有文件指纹和首问，未生成原生会话 ID。这一组不计入 440 个存储方向。
+
+| 范围 | 验证结果 |
+| --- | --- |
+| Gemini App | 20 个可写来源使用合成 Takeout。18 个直接追加，2 个 OpenCode 入口进入原会话队列。全部另验新分支和重复回迁。TRAE IDE 与 Gemini App 两个只读来源没有回迁起点 |
+| 两种压缩时机 | 66 个方向各验迁出前、接收后，离线合成响应 132/132。核对处理端、预算、摘要、最近一轮完整问答和必留工单号。接收后压缩另核对 `incoming.json` 中的完整历史。未增加在线调用 |
+| 内容与身份 | 导出中混入的其他聊天不进入归档。首问或交接码不符、问答不完整、材料被修改、绑定后改用其他聊天 ID 时拒绝写回。分批导出只追加新增问答，首轮交接不进入原会话 |
+| 大文件 | 用分块读取替代整份 Takeout 载入。核对 UTF-8 BOM、跨块长文本、转义、对象原字节和损坏尾部。另用 67,155,016 字节的合成文件筛出一条 72 字节的记录，筛选期间 `tracemalloc` 记录的 Python 分配峰值为 628,234 字节。此读数不含进程全部内存，实际占用仍受最大单条活动和选中聊天大小影响 |
+| 原生边界 | [Gemini 附件](https://support.google.com/gemini/answer/14903178)和 [Grok Bot 文件](https://docs.grok.com/grok-bot/files-and-results)可作上下文。[Grok Bot 链接](https://docs.grok.com/grok-bot/deep-links)不能证明可按聊天 ID 续接。[TRAE 独立 SOLO](https://www.trae.ai/blog/new_solo_beta_0331)的文件能力不能直接推定适用于本机 IDE 内的 SOLO。未向这些客户端上传材料，未用个人账号导出或验证侧栏显示 |
+
+**Codex 原生迁前压缩。** 以临时只读方式处理合成 Codex 历史，生成发给 Gemini App 的材料，未上传。来源估算 4,458，扣除预留和材料开销后可用 2,756，压缩后为 318。摘要保留指定工单号。原文件与归档逐字节一致，模拟加密推理字段没有进入材料。Codex 返回 1 次请求、26,310 个 token，含运行时开销，与历史估算分开统计。
+
+**OpenCode Go 替代验证。** 仅把合成 DSH 问答发给 OpenCode Go 的 `kimi-k3`。每个目标先让模型从实际 `context.txt` 读出交接码，再把材料与首轮回复一起传入第二次独立请求，要求同时答出历史编号和新的随机校验串。两次长历史各分块摘要并合并，迁后路径先写本地暂存。下表预算按 UTF-8 字节与记录开销估计，最后三列为服务返回的实际 token 用量。
+
+| 接收方 | 压缩 | 历史预算变化 | 摘要 token | 首问 token | 续问 token |
+| --- | --- | --- | ---: | ---: | ---: |
+| Gemini App | 接收后 | 14,319 → 1,042，可用 3,780 | 5,234 | 553 | 922 |
+| Grok Bot | 迁出前 | 14,319 → 863，可用 3,782 | 4,938 | 437 | 723 |
+| TRAE SOLO | 不压缩 | 两条原始问答记录 | 0 | 308 | 599 |
+
+共 12 次请求、13,714 个 token。Gemini 方向用两次真实回复构造本地 Takeout 样本，带回一问一答，核对原件备份及重复执行。Grok Bot 和 TRAE SOLO 只验材料读取。**这些请求使用 Go 额度，不能证明三款产品的原生账号或桌面已接通。**
+
+```powershell
+# 离线验收。其他目标换为 grok-bot 或 trae-solo
+python -B test_context_inbound.py --run --workers 6 --target gemini-app
+# 三个目标共 132 项离线压缩检查
+python -B test_context_inbound.py --offline-compact --workers 6
+# 下列三条命令消耗 OpenCode Go 额度
+python -B go_material.py --run --target gemini-app --compact after
+python -B go_material.py --run --target grok-bot --compact before
+python -B go_material.py --run --target trae-solo
+```
+
+**中控台。** Chrome 以 1380 × 940 和 390 × 844 两种尺寸打开本机隔离实例。通过键盘生成材料，核对压缩渠道限制、回迁位置、错误 ID 拒绝、正确 ID 写回和能力矩阵。DSH 原始前缀字节不变，只追加了一问一答。截图在本机 `.mindcore/handoff-36iohs80/`，包含 `desktop.png`、`mobile.png`、`return-desktop.png`、`return-mobile.png`、`wrong-chat.png`、`returned.png` 和 `matrix.png`。沿用[已选的主操作与记录分区](https://www.pinterest.com/pin/866239309606773349/)，让首问与材料路径在同一条记录里，窄屏排到操作表单之后。本次[收藏板](https://www.pinterest.com/MooziYuC/ui/)显示登录提示，未刷新私人收藏。
 
 <a id="trae-file"></a>
 

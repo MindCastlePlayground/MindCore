@@ -31,9 +31,9 @@ function tab(id) {
   })
   notify('')
 }
-function estimate() {
+function estimate(overhead=0) {
   const w=+tf['context-window'].value, reserve=+tf['reserve-tokens'].value
-  const room=w-reserve, compress=tf.compact.value!=='none'
+  const room=w-reserve-overhead, compress=tf.compact.value!=='none'
   const windowField=tf['compact-window'], reservedField=tf['compact-reserve-tokens']
   windowField.placeholder=String(w)
   reservedField.placeholder=String(reserve)
@@ -45,11 +45,11 @@ function estimate() {
     return Math.max(0,n).toLocaleString()
   }
   $('capacity').parentElement.hidden=w<=0
-  $('budget').textContent='历史可用 '+capacity('capacity',room,w)+' token。按 UTF-8 字节和记录开销保守估算。'
+  $('budget').textContent='历史可用 '+capacity('capacity',room,w)+' token。按 UTF-8 字节和记录开销保守估算。'+(overhead?'已预留材料格式与首问。':'')
   $('summaryBudget').textContent='每次摘要输入可用 '+capacity('summaryCapacity',input,modelWindow)+' token，含提示词。超长历史分块处理。'
   let error=''
   if($('budgetPanel').querySelector('input:invalid'))error='请检查窗口、预留、输出和条数，使用范围内的整数。'
-  else if(room<=0)error='接收方窗口必须大于续聊预留。'
+  else if(room<=0)error=overhead?'窗口不足以容纳续聊预留、材料格式与首问。':'接收方窗口必须大于续聊预留。'
   else if(compress&&room<256)error='接收方至少要留出 256 token 的历史空间。'
   else if(compress&&input<864)error='每次摘要输入至少需要 864 token。请核对摘要窗口、系统预留和输出上限。'
   $('budgetError').hidden=!error
@@ -59,12 +59,14 @@ function estimate() {
 function preview() {
   const a=tf.source.value,b=tf.target.value,m=tf.compact.value
   const route=state.routes.find(r=>r.source===a&&r.target===b)
-  const allowed=route&&route.relation!=='unverified'
+  const context=route?.manual_context
+  const allowed=route&&(route.relation!=='unverified'||!!context)
   const fileOnly=!!route?.source_file_condition
   const takeout=a==='gemini-app'
   const manual=route?.relation==='manual-file'
-  tf.delivery.disabled=!manual
-  $('start').textContent=manual?'生成交接文件　→':'迁移会话　→'
+  tf.delivery.disabled=!manual&&!context
+  tf.delivery.value=context?'manual-context':'manual-chat-file'
+  $('start').textContent=context?'生成交接材料　→':manual?'生成交接文件　→':'迁移会话　→'
   $('addressMode').textContent=takeout?'从 Takeout 筛选':fileOnly?'按导出文件':a==='aider'?'按历史文件':'按会话 ID'
   $('sessionLabel').textContent=takeout?'Gemini 聊天 ID':fileOnly?'项目内的导出文件':a==='grok-app'?'Grok App 侧栏会话 ID':a==='grok-ide'?'Grok Build IDE 会话 ID':a==='grok-agents'?'Agents Window 会话 ID':'原会话 ID'
   tf.session.placeholder=takeout?'填写聊天链接中最后一段 ID':fileOnly?'例如 exports/chat.json':a==='grok-app'?'填写桌面会话 ID，和 CLI 的 ID 不同':a==='grok-ide'?'填写原项目的 composer ID':a==='grok-agents'?'填写 Agent Host 会话 ID':'粘贴原生会话 ID 或 Aider 文件标识'
@@ -86,6 +88,8 @@ function preview() {
   else if(b==='grok-agents'&&!state.grokAgentsProfile)
     $('ability').textContent='请先用 --grok-agents-home 指定 Agents Window 的独立配置，再启动中控台。'
   else if(allowed){
+    if(context)$('ability').textContent='仅生成本地明文文件。检查内容后，在新聊天中附上 context.txt 并发送首问。'+
+      (context.return_mode?'可用 Gemini Takeout 回迁新增问答。':'只交接背景，无法自动回迁。')
     if(manual)$('ability').textContent='只生成完整问答文件。需在已启用 VS Code Chat 的工作台手动导入，TRAE Agent 和 SOLO 尚未验证。'+
       (route.return_mode?'回迁时请将续聊另存为项目内的 JSON。':'本次无法写回来源。')
     const offline=[state.voidProfile&&[a,b].includes('void')&&'Void',
@@ -94,7 +98,7 @@ function preview() {
       state.grokAgentsProfile&&[a,b].includes('grok-agents')&&'Agents Window',
       state.workbuddyProfile&&[a,b].includes('workbuddy')&&'WorkBuddy',
       state.zcodeProfile&&[a,b].includes('zcode')&&'ZCode'].filter(Boolean)
-    if(offline.length)$('ability').textContent+=(manual?'':'。')+'请先关闭使用独立配置的 '+offline.join(' 和 ')+' 窗口。'
+    if(offline.length)$('ability').textContent+=(manual||context?'':'。')+'请先关闭使用独立配置的 '+offline.join(' 和 ')+' 窗口。'
     if(b==='workbuddy')$('ability').textContent+='随包运行时可按 ID 续聊，桌面列表显示待验证。'
     if(b==='grok-app')$('ability').textContent+='新项目须在应用里确认信任后才能执行任务。'
     if(a==='grok-app'&&state.grokAppProfile)$('ability').textContent+='仅与 CLI 历史一致的配对会话支持写回。'
@@ -102,8 +106,8 @@ function preview() {
     if(['grok-ide','grok-agents'].includes(b))$('ability').textContent+='可在完整问答前放一条摘要。摘要用于模型上下文，窗口显示待验证。'
     if(b==='grok-ide')$('ability').textContent+='请先在该配置中登记当前项目。'
     if(b==='zcode')$('ability').textContent+='指定模型后使用 high 推理级别，留空可稍后在客户端选模型。'
-    if(takeout)$('ability').textContent+=(offline.length||manual?'':'。')+'只保存指定聊天的活动。导出记录可能遗漏或截短回复。'
-    else if(fileOnly&&!manual)$('ability').textContent+= (offline.length?'':'。')+'仅支持 VS Code Chat 格式，TRAE Agent 和 SOLO 的历史尚未验证。'
+    if(takeout)$('ability').textContent+=(offline.length||manual||context?'':'。')+'只保存指定聊天的活动。导出记录可能遗漏或截短回复。'
+    else if(fileOnly&&!manual)$('ability').textContent+= (offline.length||context?'':'。')+'仅支持 VS Code Chat 格式，TRAE Agent 和 SOLO 的历史尚未验证。'
   }
   const open=b.startsWith('opencode')
   $('modelLabel').hidden=!open&&!b.startsWith('codex')&&b!=='zcode'
@@ -118,14 +122,14 @@ function preview() {
   const payer=m==='before'?a:b
   tf['compact-model'].required=m!=='none'&&(go||payer==='zcode'||payer==='workbuddy')
   tf['compact-model'].placeholder=go?'填写 Go 模型 ID':payer==='zcode'?'配置中的 provider/model':payer==='workbuddy'?'独立配置中的模型 ID':'沿用原生默认'
-  const missing=m!=='none'&&allowed&&(!route['compact_'+m].includes(tf['compact-provider'].value)
+  const missing=m!=='none'&&allowed&&(!(context||route)['compact_'+m].includes(tf['compact-provider'].value)
     ||(!go&&payer==='zcode'&&!state.zcodeProfile)||(!go&&payer==='workbuddy'&&!state.workbuddyProfile))
   $('budgetHint').textContent=m==='none'?'不调用摘要模型。超过下方窗口预算时停止写入。':
     manual?'交接文件暂不接收摘要。请选择不压缩或更换接收方。':
-    (m==='before'?'先在来源端生成摘要。':'接收后先暂存，再分块摘要。完整历史不会塞进新会话。')+
+    (m==='before'?'先在来源端生成摘要。':context?'先在本机暂存，再分块压缩成材料。':'接收后先暂存，再分块摘要。完整历史不会塞进新会话。')+
     (missing&&['grok-ide','grok-agents'].includes(payer)?(payer==='grok-ide'?'Grok Build IDE':'Agents Window')+' 暂无原生压缩接口，请选择 OpenCode Go。':
      missing?'此端暂无原生压缩接口，请另选推理渠道。':go?'正文将发给 OpenCode Go，消耗 Go 额度。':'使用 '+payer+' 的原生账号计费。')
-  $('start').disabled=!estimate()||!allowed||missing||busy
+  $('start').disabled=!estimate(context?.overhead)||!allowed||missing||busy
 }
 function renderMatrix() {
   const rows=state.routes.filter(r=>r.source===$('fromAgent').value)
@@ -145,8 +149,9 @@ function renderMatrix() {
   replay.hidden=!notes.length
   replay.innerHTML=notes.join('<br>')
   $('routes').innerHTML=tbl(['接收方','流转','回原会话','新建','续接','原位投递','后台通道'],rows.map(r=>[
-    r.target,(r.source_file_condition&&!['unverified','manual-file'].includes(r.relation)?(r.source==='gemini-app'?'Takeout 及聊天 ID':'仅导出文件'):relation[r.relation])+
+    r.target,r.manual_context?'手动附加文本':(r.source_file_condition&&!['unverified','manual-file'].includes(r.relation)?(r.source==='gemini-app'?'Takeout 及聊天 ID':'仅导出文件'):relation[r.relation])+
       (r.relation==='unverified'?'':['grok-ide','grok-agents'].includes(r.target)?' · 可带开头摘要':''),
+    r.manual_context?.return_mode?(r.manual_context.return_mode==='append'?'Takeout 追加':'Takeout 排队'):
     ['grok-ide','grok-agents'].includes(r.source)&&r.return_mode?'仅追加完整问答':r.return_mode==='append'?'追加':r.return_mode?'排队':'—',r.new?'支持':'—',
     r.native_resume_by_id?'按 ID':r.resume?'按文件':'—',r.host_live?'绑定或桌面投递':r.live?'需绑定':'—',
     r.resume_model_condition==='opencode-go-only'?'Aider · 仅 Go':
@@ -205,7 +210,16 @@ function render() {
   }
   $('totals').innerHTML=['cli','desktop'].map(k=>'<div><div class="metric">'+names.filter(n=>state.clients[n].kind===k).length+'</div><small>'+(k==='cli'?'命令行':'桌面入口')+'</small></div>').join('')
   $('recordCount').textContent=state.records.length+' 次'
-  $('history').innerHTML=state.records.map((r,i)=>'<div class="record"><div class="row"><strong>'+esc(r.source)+' → '+esc(r.target)+'</strong>'+chip(r.chatFile?'手动导入':modes[r.mode])+'</div><p class="note mono">'+esc(r.chatFile||r.id)+'</p>'+summaryInfo(r.summary)+'<div class="row"><small>'+time(r.when)+'</small>'+(r.canReturn?'<button class="subtle" data-return="'+i+'">回迁</button>':chip('只读迁出'))+'</div></div>').join('')||empty('还没有流转记录。迁移后可在这里查看会话 ID 和回迁。')
+  $('history').innerHTML=state.records.map((r,i)=>{
+    const label=r.contextFile?'交接材料':r.chatFile?'手动导入':modes[r.mode]
+    const details=r.contextFile?'<p class="note">首问 · '+esc(r.openingPrompt)+'</p>':''
+    const action=r.canReturn?'<button class="subtle" data-return="'+i+'">回迁</button>':
+      r.needsTakeout?chip('待指定 Takeout'):chip('只读迁出')
+    return '<div class="record"><div class="row"><strong>'+esc(r.source)+' → '+esc(r.target)+'</strong>'+chip(label)+'</div>'+
+      '<p class="note mono">'+esc(r.contextFile||r.chatFile||r.id)+'</p>'+details+summaryInfo(r.summary)+
+      (r.needsTakeout?'<p class="note">回迁时请用 --gemini-takeout 指定 MyActivity.json 并重启中控台。</p>':'')+
+      '<div class="row"><small>'+time(r.when)+'</small>'+action+'</div></div>'
+  }).join('')||empty('还没有流转记录。迁移后可在这里查看会话 ID 和回迁。')
   const events=state.ops.map(r=>[r.created,r.kind==='transfer'?'迁出':'回迁',r.source,r.target,r.outcome,r.receipt||r.project])
   for(const j of state.jobs)events.push([j.created,j.wake?'回调':'委派',j.caller,j.agent,statuses[j.status],j.job_id])
   $('events').innerHTML=events.length?tbl(['发起时间','操作','来源','接收方','状态','记录'],events.sort((a,b)=>b[0]-a[0]).map(r=>[time(r[0]),...r.slice(1)])):empty('还没有委派或中控台操作记录')
@@ -249,9 +263,11 @@ $('history').onclick=e=>{
   if(e.target.dataset.return===undefined)return
   const r=state.records[+e.target.dataset.return]
   $('return').reset();rf.namedItem('name').value=r.name
-  $('backInfo').textContent=r.target+' → '+r.source+' · '+(r.chatFile||r.id)
+  $('backInfo').textContent=r.target+' → '+r.source+' · '+(r.contextFile||r.chatFile||r.id)
   rf['chat-export'].parentElement.hidden=rf['chat-export'].disabled=!r.chatFile
-  const native=state.routes.find(row=>row.source===r.source&&row.target===r.target)?.new_branch==='native'
+  rf['takeout-chat'].parentElement.hidden=rf['takeout-chat'].disabled=!r.contextFile
+  const route=state.routes.find(row=>row.source===r.source&&row.target===r.target)
+  const native=(route?.manual_context||route)?.new_branch==='native'
   const open=r.source.startsWith('opencode'), model=rf['branch-model']
   $('nativeBranch').hidden=!native
   rf.projection.parentElement.hidden=native

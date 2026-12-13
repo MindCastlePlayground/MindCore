@@ -15,6 +15,7 @@ from pathlib import Path
 
 from agent_matrix import TEXT_PAIR_TARGETS, matrix
 from compaction import summary_usage
+from context_handoff import OPENING, TARGETS as CONTEXT_TARGETS
 from mindcore_mcp import DEFAULT_STATE, Jobs
 
 HERE = Path(__file__).resolve().parent
@@ -88,9 +89,12 @@ class Console:
         self.routes = matrix(local=True)
         for route in self.routes:
             if route['source'] == 'gemini-app' and not self.gemini_takeout:
-                route.update(relation='unverified')
+                route.update(relation='unverified', manual_context=None)
             if self.offline.get(route['source'], True) is None:
                 route.update(return_mode=None, new_branch=None)
+                if route.get('manual_context'):
+                    route['manual_context'].update(return_mode=None, new_branch=None, return_input=None,
+                                                   return_condition=None, requires_linked_cli=False)
             if self.offline.get(route['target'], True) is None:
                 route.update(relation='unverified', return_mode=None, new_branch=None)
         self.clients = {r['source']: r['source_installation'] for r in self.routes}
@@ -144,11 +148,19 @@ class Console:
                     except (KeyError, OSError, TypeError, ValueError):
                         can_return = False
                 manual = data.get('provider') == 'trae-ide' and data.get('delivery') == 'manual-chat-file'
+                context = data.get('provider') in CONTEXT_TARGETS and data.get('delivery') == 'manual-context'
+                needs_takeout = False
+                if context:
+                    can_return = can_return and data['provider'] == 'gemini-app'
+                    needs_takeout = can_return and not self.gemini_takeout
+                    can_return = can_return and not needs_takeout
                 stats = summary_stats(data.get('compaction'))
                 result.append({'name': p.parent.name, 'when': p.stat().st_mtime,
                                'source': data.get('sourceProvider'), 'target': data['provider'],
                                'id': data.get('threadId') or data.get('sessionId'), 'canReturn': can_return,
                                'chatFile': str(p.parent / 'chat.json') if manual else None,
+                               'contextFile': str(p.parent / 'context.txt') if context else None,
+                               'openingPrompt': OPENING if context else None, 'needsTakeout': needs_takeout,
                                'mode': data['compaction']['mode'] if stats else 'none', 'summary': stats})
             except (OSError, KeyError, ValueError, TypeError):
                 continue
@@ -174,7 +186,7 @@ class Console:
                 'geminiTakeout': bool(self.gemini_takeout),
                 'records': self.transfers(), 'routes': [
                     {k: r.get(k) for k in ('source','target','relation','return_mode','new','resume','live',
-                                        'new_branch','transport','native_resume_by_id','resume_model_condition',
+                                        'new_branch','transport','native_resume_by_id','resume_model_condition','manual_context',
                                         'compact_before','compact_after','source_file_condition','return_condition',
                                         'source_read_only','source_id_condition','target_condition','desktop_replay',
                                         'host_live','host_replay','host_return_replay','dispatch_desktop_replay')}
@@ -207,10 +219,19 @@ class Console:
         if op == 'transfer':
             source, target = data['source'], data['target']
             route = next((r for r in self.routes if r['source'] == source and r['target'] == target), None)
-            if not route or route['relation'] == 'unverified':
+            context = route and route.get('manual_context')
+            if not route or (route['relation'] == 'unverified' and not context):
                 raise ValueError('这条路径暂无可用的迁移接口')
             args = ['transfer', '--from', source, '--to', target, '--project', str(self.project),
                     '--compact=' + data['compact']]
+            if context:
+                if data.get('delivery') != 'manual-context' or data.get('model'):
+                    raise ValueError('请明确选择生成交接材料，无需指定接收方模型')
+                if data['compact'] in ('before', 'after') and data.get('compact-provider', 'native') not in context['compact_' + data['compact']]:
+                    raise ValueError('该端暂无原生压缩接口，请明确选择 OpenCode Go')
+                args.append('--manual-context')
+            elif data.get('delivery') == 'manual-context':
+                raise ValueError('该接收方不使用手动交接材料')
             if source == 'gemini-app':
                 if not re.fullmatch(r'[A-Za-z0-9_-]+', data['session']):
                     raise ValueError('请填写 Gemini 聊天链接末段的 ID')
@@ -221,7 +242,7 @@ class Console:
                 args.append('--session=' + data['session'])
             if self.offline.get(source):
                 args.extend(['--source-home', str(self.offline[source])])
-            if self.offline.get(target):
+            if not context and self.offline.get(target):
                 args.extend(['--target-home', str(self.offline[target])])
             if route['relation'] == 'manual-file':
                 if data['compact'] != 'none' or data.get('delivery') != 'manual-chat-file':
@@ -254,6 +275,11 @@ class Console:
             args = ['return', '--migration', str(self.backups / item['name']), '--destination=' + data['destination']]
             if item.get('chatFile'):
                 args.extend(['--chat-export', str(self.chat_path(data.get('chat-export', '')))])
+            if item.get('contextFile'):
+                chat = data.get('takeout-chat', '')
+                if not isinstance(chat, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,256}', chat):
+                    raise ValueError('请填写接收材料的 Gemini 聊天链接末段 ID')
+                args.extend(['--chat-export', str(self.gemini_takeout), '--takeout-chat=' + chat])
             options = ('branch-model',)
             if data.get('projection') is True:
                 args.append('--allow-projection')
@@ -281,6 +307,9 @@ class Console:
                 receipt = Path(match[1].strip()).name if match else ''
                 if result.returncode:
                     err = result.stderr.decode('utf-8', 'replace')
+                    if source == 'gemini-app' and op == 'return' and ('Gemini' in err or '交接' in err):
+                        outcome = '请核对 Takeout 文件与聊天 ID，确保首问、交接码和后续问答完整。每份材料仅绑定一个聊天。'
+                        raise ValueError(outcome)
                     if source == 'trae-ide' and op == 'return' and ('TRAE' in err or '起始历史' in err):
                         outcome = '请核对续聊导出的文件。需保留原请求 ID、原文和完整问答。'
                         raise ValueError(outcome)
@@ -319,6 +348,8 @@ class Console:
                 can_return = op == 'transfer' and any(r['name'] == receipt and r['canReturn'] for r in self.transfers())
                 if op == 'transfer' and not can_return:
                     outcome = '已迁出，自动回迁不可用'
+                if op == 'transfer' and target in CONTEXT_TARGETS and receipt:
+                    outcome = '已在本机生成 context.txt。请先检查明文内容，再附到新聊天并发送记录中的首问。'
                 if op == 'transfer' and target == 'trae-ide' and receipt:
                     outcome = '已生成 chat.json。请在启用 VS Code Chat 的工作台手动导入。'
                     outcome += '回迁时请提供续聊后另存的导出文件' if can_return else '本次无法写回来源'

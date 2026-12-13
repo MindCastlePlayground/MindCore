@@ -1,6 +1,6 @@
 from unittest.mock import patch
 
-from agent_matrix import CLIENTS, MANUAL_TARGETS, READ_ONLY, matrix, render
+from agent_matrix import CLIENTS, CONTEXT_TARGETS, MANUAL_TARGETS, READ_ONLY, matrix, render
 from agent_runner import Runner
 from mindcore import PortableMigration
 from session_flow import SessionFlow
@@ -48,7 +48,8 @@ def test_receipt_replay_documents_only_the_tested_direction_and_store():
 def test_matrix_counts_and_directed_relationships():
     rows = matrix()
     sources = len(PortableMigration.SOURCES)
-    assert len(rows) == sources ** 2
+    clients = len(set(PortableMigration.SOURCES) | set(CONTEXT_TARGETS))
+    assert len(rows) == clients ** 2
     counts = {kind: sum(row['relation'] == kind for row in rows)
               for kind in ('cross-storage', 'shared-storage', 'clone')}
     native = len(PortableMigration.TARGETS) - len(MANUAL_TARGETS)
@@ -124,7 +125,7 @@ def test_matrix_counts_and_directed_relationships():
     assert workbuddy_source['compact_before_conditions']['native'] == [
         '--source-home <独立配置目录>', '--compact-model <模型 ID>']
     assert workbuddy_source['compact_before_conditions']['opencode-go'] == ['--compact-model <模型 ID>']
-    assert sum(row['live'] for row in rows) == 2 * len(PortableMigration.SOURCES)
+    assert sum(row['live'] for row in rows) == 2 * clients
     host = matrix('grok-agents', 'aider')[0]
     assert host['return_mode'] == 'append' and host['new_branch'] == 'projection'
     assert host['source_id_condition'] == 'agent-host-session-id' and not host['source_read_only']
@@ -173,8 +174,8 @@ def test_directional_fields_and_filters():
     reverse = matrix(source='codex', target='opencode')[0]
     assert reverse['return_mode'] == 'append'
     assert row['resume'] == ('codex' in Runner.DEFAULTS)
-    assert len(matrix(source='codex')) == len(PortableMigration.SOURCES)
-    assert len(matrix(target='codex')) == len(PortableMigration.SOURCES)
+    assert len(matrix(source='codex')) == len(set(PortableMigration.SOURCES) | set(CONTEXT_TARGETS))
+    assert len(matrix(target='codex')) == len(set(PortableMigration.SOURCES) | set(CONTEXT_TARGETS))
     rendered = render(rows)
     assert '静态代码能力' in rendered
     assert [cell.strip() for cell in rendered.splitlines()[-1].split('|')][4:8] == ['是', '是', '否', '否']
@@ -299,6 +300,17 @@ def test_local_unverified_routes_have_no_transfer_compaction_or_return():
     # This fixture's construction yields 2*24 unsupported-source edges plus
     # 22*3 supported-source edges (Gemini App and the two unregistered targets).
     assert len(actual) == len(unsupported) * len(mock_inventory) + len(supported) * len(unverified_targets)
+    materials = [row for row in rows if row['manual_context']]
+    assert len(materials) == 66
+    assert sum(bool(row['manual_context']['return_mode']) for row in materials) == 20
+    assert not any(r['new'] or r['resume'] or r['migration_resume_via'] for r in materials)
+    assert all(row['manual_context']['compact_after'] == ['opencode-go'] for row in materials)
+    assert matrix('opencode', 'gemini-app')[0]['manual_context']['return_mode'] == 'opencode:queue'
+    assert matrix('grok-app', 'gemini-app')[0]['manual_context']['requires_linked_cli']
+    assert 'intact-state' in matrix('grok-ide', 'gemini-app')[0]['manual_context']['return_condition']
+    assert '--compact-model' in render(matrix('dsh', 'gemini-app'))
+    assert not matrix('grok-bot', 'gemini-app')[0]['manual_context']
+    assert '--manual-context' in render(matrix('dsh', 'trae-solo'))
     for row in actual_rows:
         assert row['return_mode'] is None and row['new_branch'] is None
         assert row['compact_before'] == row['compact_after'] == []

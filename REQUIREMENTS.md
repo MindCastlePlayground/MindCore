@@ -319,15 +319,15 @@ Codex 主控会话
 | Grok App | [RongleCat 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50) 是 Grok Build 的第三方桌面前端。按侧栏 ID 迁出。已关闭的 `independent` 配置可迁入，侧栏与 CLI 历史配对后可回原 ID 或新建分支。日常目录和未配对的记录只读 | 通过应用[本地接口](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md)新建、按 ID 续接。要求宿主在线且项目已信任。真实宿主已验证新建、按任务 ID 续接、收件和确认。重开后同一会话可见两条任务的首行和两轮回答，完整请求保留在原生记录中。已开窗口原位投递待验 |
 | ZCode | 按 ID 读取，独立配置可迁入、回原 ID 和投影到新分支。随包运行时 0.16.9、0.18.4 均通过完整历史和仅摘要续聊。4.2.0 桌面通过[项目登记、重启、续聊和重复回迁](ACCEPTANCE.md#zcode-window) | 日常库与旧版精简结构只读。本机安装版 3.14.5 受最低版本限制。4.2.0 要在同一配置下登记对应项目，未验其他托管 Agent |
 | TRAE IDE 3.5.28 | 本机国际版按 VS Code Chat 导出 JSON 的原字节摘要识别来源。目标可[生成手动交接文件](README.md#trae-file)，启用对应命令后由人导入。续聊后另存，核对请求 ID、前缀及完成状态，再回原会话或新分支 | 未登录的独立窗口未显示聊天导入或导出命令。[已验证文件与随包聊天模型的读写](ACCEPTANCE.md#trae-file)。生成文件不计为桌面收到任务。导出文件无原生会话 ID。不可推定[国内版 Markdown 导出](https://developer.volcengine.com/articles/7622875956130414634)、国际版 Agent 和 SOLO 互通 |
-| Gemini App | 从 [Takeout 的 Gemini Apps 活动](https://support.google.com/gemini/answer/16920332)中按聊天链接末段 ID 筛选，限定受支持的 JSON 格式 | 只读迁出。会话标识仅用于本地筛选，不能在 Gemini CLI 续接同一原生 ID |
+| Gemini App | 从 [Takeout 的 Gemini Apps 活动](https://support.google.com/gemini/answer/16920332)中按聊天链接末段 ID 筛选，限定受支持的 JSON 格式 | 来源只读。接收时支持[生成背景材料](README.md#manual-context)，在 Gemini 新聊天附上文件后，从 Takeout 按 ID 核验首轮交接码并取回新增问答。无法凭此 ID 在 Gemini CLI 续接 |
 | WorkBuddy 5.4.4 | 按 UUID 或单会话 JSONL 读出。独立配置支持写入、回原 ID、另存新会话和随包运行时续聊 | 日常配置只读。独立配置冷启动未自动收录 JSONL，`workbuddy-index` 可显式沿用同项目参考会话的账号登记。已验索引写入，登录后的侧栏显示待验 |
-| TRAE SOLO、Grok Bot | 本机可识别，缺少已验证的单会话读取与恢复路径 | SOLO 以 TRAE 内的模式计入，不代表安装了另一个程序 |
+| TRAE SOLO、Grok Bot | 可生成手动附加的明文材料，缺少已验证的单会话读取与恢复路径 | SOLO 以 TRAE 内的模式计入，不代表安装了另一个程序 |
 
 **本机 24 个入口共有 576 个有向组合，含同端复制。** 18 个入口支持正文和压缩记录，对应 324 个方向。加入 Grok Build IDE 和 Agents Window 后，另有 76 个方向已用完整公开问答验证，合计 400 个可往返方向。满足回迁条件时，360 个方向直接追加，40 个进入 OpenCode 原会话队列。TRAE IDE 和 Gemini App 通过导出文件迁往 20 个目标，另计 40 个单向组合。这 440 个方向均已用合成历史验证迁前和接收后压缩，[880 个存储组合全部通过](ACCEPTANCE.md#compact-matrix)。按处理端分为 42 组，共发送 84 次 Go 请求，组内只复用完全相同的请求。
 
-另有 22 个方向支持生成 TRAE 手动交接文件，其中 20 个可用另存的续聊文件回迁。余下 114 个组合的限制见 `transfer_blockers`。其中 48 个组合来自 TRAE SOLO 和 Grok Bot，尚无经验证的读取路径。其余 22 个来源各有 3 个目标缺少写入路径，分别是只支持迁出的 Gemini App 和待验的两个入口，合计 66 个组合。
+另有 22 个方向支持生成 TRAE 手动交接文件，其中 20 个可用另存的续聊文件回迁。余下 114 个组合的限制见 `transfer_blockers`。其中 48 个组合来自 TRAE SOLO 和 Grok Bot，尚无经验证的读取路径。另有 22 个来源各对应 Gemini App、Grok Bot、TRAE SOLO 三个目标，共 66 个组合。它们支持[手动交接材料](ACCEPTANCE.md#manual-context)，仍缺少原生写入证据。`manual_context` 单列压缩渠道和回迁条件，默认不代替原生迁移。生成文件、模型读到交接码、接收方在桌面上可见和原生续聊分别验收。
 
-本机有 16 个后台委派接收端，其中 15 个按原生 ID 续接，Aider 按文件续接。TRAE SOLO 和 Grok Bot 仅计入识别数量，均未计入读写入口或后台接收端。实际模型、桌面可见性和回调的证据分别记录。
+本机有 16 个后台委派接收端，其中 15 个按原生 ID 续接，Aider 按文件续接。TRAE SOLO 和 Grok Bot 的手动材料不计入读写入口或后台接收端。实际模型、桌面可见性和回调的证据分别记录。
 
 **剩余接口的判定依据**
 

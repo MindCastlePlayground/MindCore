@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 
 import go_provider
+import context_handoff
 from agent_matrix import TEXT_PAIR_TARGETS
 from compaction import summary_usage
 from agy_session import AgySession
@@ -29,7 +30,7 @@ from session_flow import SessionFlow
 
 ROOT = Path(__file__).resolve().parent
 TARGETS = ("claude-code", "claude-desktop", "agy-desktop")
-SUPPORTED = TARGETS + TEXT_PAIR_TARGETS + ("trae-ide",)
+SUPPORTED = TARGETS + TEXT_PAIR_TARGETS + ("trae-ide",) + context_handoff.TARGETS
 MODEL = "kimi-k3"
 TIMEOUT = 90
 _SAFE_GO_FAILURES = {
@@ -138,6 +139,43 @@ def _check_grok_prompts(target, receipt, expected):
         raise RuntimeError("Grok Build model messages differ from the synthetic fixture")
 
 
+def _ask(prompt):
+    try:
+        return go_provider.complete(prompt, model=MODEL, session_id="mindcore-material:" + uuid.uuid4().hex,
+                                    max_tokens=1536, timeout=TIMEOUT)
+    except RuntimeError as error:
+        message = str(error)
+        if message in _SAFE_GO_FAILURES or re.fullmatch(r"OpenCode Go returned HTTP [0-9]{3}", message):
+            raise SafeGoFailure(message) from None
+        raise
+
+
+def _context_questions(folder, receipt, challenge):
+    _, code = context_handoff.read_context(folder, receipt)
+    attachment = (folder / "context.txt").read_bytes().decode("utf-8")
+    prompt = attachment + "\n用户：" + receipt["openingPrompt"]
+    first = _ask(prompt)
+    if first["text"].strip() != code:
+        raise RuntimeError("Go response did not match the exact handoff code")
+    question = f"只输出历史中的 DOCKET 编号和本轮校验串 {challenge}，用空格分隔。"
+    # Replay the actual text and first answer in a separate stateless request.
+    completion = _ask(prompt + "\n助手：" + code + "\n用户：" + question)
+    return first, question, completion
+
+
+def _gemini_export(project, receipt, handshake, question, answer):
+    chat = uuid.uuid4().hex
+    export = project / "MyActivity.json"
+    turns = [(receipt["openingPrompt"], handshake), (question, answer)]
+    activities = [
+        {"titleUrl": f"https://gemini.google.com/app/{chat}", "time": f"2026-01-01T00:00:0{i}Z",
+         "details": [{"name": "Request", "value": q}, {"name": "Response", "value": a}]}
+        for i, (q, a) in enumerate(turns)
+    ]
+    export.write_text(json.dumps(activities, ensure_ascii=False), encoding="utf-8")
+    return export, chat
+
+
 def _one_target(root, target, compact="none"):
     work = root / target
     project = work / "project"
@@ -177,6 +215,9 @@ def _one_target(root, target, compact="none"):
     transfer_dir = operations / "transfer"
     transfer_dir.mkdir()
     destination = ["--manual-chat-file"] if target == "trae-ide" else ["--target-home", target_home]
+    context = target in context_handoff.TARGETS
+    if context:
+        destination = ["--manual-context"]
     _run_cli(work, project, env, "transfer", "--from", "dsh", "--session", source_id,
              "--source-home", dsh_home, "--project", project, "--to", target,
              *destination, "--title", "Synthetic Go material fixture",
@@ -187,7 +228,8 @@ def _one_target(root, target, compact="none"):
         raise RuntimeError("isolated transfer receipt missing or ambiguous")
     receipt = json.loads(receipts[0].read_bytes())
     locator = receipt.get("returnPoint")
-    if not locator:
+    can_return = not context or target == "gemini-app"
+    if bool(locator) != can_return:
         raise RuntimeError("isolated transfer return point unavailable")
 
     material = PortableMigration.target_history(receipt, locator, TIMEOUT)
@@ -209,26 +251,38 @@ def _one_target(root, target, compact="none"):
             raise RuntimeError("invalid isolated handoff file")
     elif target in TEXT_PAIR_TARGETS:
         _check_grok_prompts(target, receipt, material)
-    try:
-        completion = go_provider.complete(
-            build_prompt(material, challenge), model=MODEL,
-            session_id="mindcore-material:" + uuid.uuid4().hex, max_tokens=1536, timeout=TIMEOUT,
-        )
-    except RuntimeError as error:
-        message = str(error)
-        if message in _SAFE_GO_FAILURES or re.fullmatch(r"OpenCode Go returned HTTP [0-9]{3}", message):
-            raise SafeGoFailure(message) from None
-        raise
+    if context:
+        first, question, completion = _context_questions(receipts[0].parent, receipt, challenge)
+    else:
+        completion = _ask(build_prompt(material, challenge))
     answer_text = completion["text"].strip()
     if not check_response(answer_text, docket_token, challenge):
         raise RuntimeError("Go response did not recover both synthetic answer markers")
+    evidence = {"target": target, "model": completion.get("model", MODEL), "material_rows": len(material),
+                "tokens": completion.get("usage", {}).get("total_tokens")}
+    if options:
+        evidence.update(compact=compact, summary=summary_usage(plan["calls"]),
+                        history_budget=plan["targetHistoryBudget"], source_cost=plan["sourceBudget"],
+                        projected_cost=plan["projectedBudget"])
+    if context:
+        evidence.update(delivery="manual-context", native_answer_rows=0,
+                        handshake_tokens=first.get("usage", {}).get("total_tokens"))
+        if source_path.read_bytes() != original:
+            raise RuntimeError("material preparation modified the source")
+        if not can_return:
+            return dict(evidence, delta_rows=0, return_supported=False)
     answer = {"id": "synthetic-go-answer", "kind": "message", "role": "assistant", "text": answer_text}
     delta = [answer]
     return_input = []
     if target in TEXT_PAIR_TARGETS or target == "trae-ide":
         delta.insert(0, SessionFlow.row("synthetic-go-question", "user",
                                        f"What is the docket token? One-time challenge: {challenge}"))
-    if target == "trae-ide":
+    if context:
+        delta.insert(0, SessionFlow.row("synthetic-go-question", "user", question))
+        export, chat = _gemini_export(project, receipt, first["text"], question, answer_text)
+        return_input = ["--chat-export", export, "--takeout-chat", chat]
+        after_material, _ = context_handoff.takeout_history(receipts[0].parent, receipt, export, chat)
+    elif target == "trae-ide":
         # Simulate a separate re-export. Never modify the original handoff.
         export = project / "continued.chat.json"
         payload = json.loads(Path(receipt["path"]).read_bytes())
@@ -278,22 +332,18 @@ def _one_target(root, target, compact="none"):
              "--backup-dir", operations, "--timeout", TIMEOUT)
     if source_path.read_bytes() != returned or Path(receipt["path"]).read_bytes() != target_after_return:
         raise RuntimeError("repeated return changed an already completed history")
-    return {"target": target, "model": completion.get("model", MODEL),
-            **({"compact": compact, "summary": summary_usage(plan["calls"]),
-                "history_budget": plan["targetHistoryBudget"], "source_cost": plan["sourceBudget"],
-                "projected_cost": plan["projectedBudget"]} if options else {}),
-            "material_rows": len(material), "delta_rows": len(delta),
-            **({"delivery": "manual-chat-file", "simulated_reexport": True, "native_answer_rows": 0}
+    return {**evidence, "delta_rows": len(delta),
+            **({"delivery": receipt["delivery"], "simulated_reexport": True, "native_answer_rows": 0}
                if return_input else {"native_answer_rows": 1}),
-            "tokens": completion.get("usage", {}).get("total_tokens"),
             "exact_source_backup": True, "idempotent_return": True}
 
 
 def run_material_checks(targets=TARGETS, compact="none"):
     if not targets or any(target not in SUPPORTED for target in targets):
         raise ValueError("unsupported material target")
-    if compact != "none" and (len(targets) != 1 or targets[0] not in TEXT_PAIR_TARGETS or compact not in ("before", "after")):
-        raise ValueError("compact material check requires a single Grok Build target")
+    if compact != "none" and (len(targets) != 1 or targets[0] not in (*TEXT_PAIR_TARGETS, *context_handoff.TARGETS)
+                             or compact not in ("before", "after")):
+        raise ValueError("compact material check requires a single Grok Build or manual context target")
     base = ROOT / ".mindcore" / "live" / "go-material"
     base.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="run-", dir=base) as temporary:
@@ -309,7 +359,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true", help="perform explicit live Go material checks")
     parser.add_argument("--compact", choices=("none", "before", "after"), default="none",
-                        help="add a billed Go summary of an oversized history for --target grok-ide or grok-agents")
+                        help="add a billed Go summary for a single Grok Build or manual context target")
     parser.add_argument("--target", choices=SUPPORTED, action="append",
                         help="run one isolated target; repeat to select several (default: Claude CLI/Desktop and Antigravity Desktop)")
     args = parser.parse_args(argv)

@@ -428,6 +428,10 @@ class SessionFlow:
     def capture(cls, source, provider, output, native_hint=None, claude_home=None, *, codex_parent=None):
         if provider == 'claude-desktop' and source.suffix.lower() == '.json':
             source, _, _ = ClaudeSession.desktop_source(source, claude_home)
+        if cls.FORMATS[provider] == 'gemini-takeout':
+            from gemini_takeout import GeminiTakeout
+            selected = GeminiTakeout.select_file(source, native_hint)
+            return cls.capture_raw(selected, provider, output, native_hint)
         raw, native_hint = cls.read(source, provider, native_hint)
         assets = cls.claude_assets(source, provider, raw) if cls.FORMATS[provider] == 'claude' else {}
         return cls.capture_raw(raw, provider, output, native_hint, assets, codex_parent=codex_parent)

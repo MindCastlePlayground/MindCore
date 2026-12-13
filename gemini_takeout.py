@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 from datetime import datetime
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import urlsplit
 
 
@@ -42,31 +44,59 @@ def _reject_constant(_):
 
 
 def _array_objects(raw):
-    """Yield one activity at a time, retaining the source text only once."""
     if not isinstance(raw, bytes):
         raise TypeError("Gemini Takeout input must be bytes")
+    with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8-sig", newline="") as stream:
+        yield from _activities(stream)
+
+
+def _activities(stream):
+    """Keep at most a read buffer and the current activity while scanning a valid array."""
+    size = 64 * 1024
+    text, pos = "", 0
+    whitespace = re.compile(r"[ \t\r\n]*")
+
+    def peek():
+        nonlocal text, pos
+        while True:
+            pos = whitespace.match(text, pos).end()
+            if pos < len(text):
+                return text[pos]
+            text, pos = stream.read(size), 0
+            if not text:
+                return ""
+
     try:
-        text = raw.decode("utf-8-sig")
         decoder = json.JSONDecoder(object_pairs_hook=_unique_object, parse_constant=_reject_constant)
-        whitespace = re.compile(r"[ \t\r\n]*")
-        pos = whitespace.match(text).end()
-        if pos >= len(text) or text[pos] != "[":
+        if peek() != "[":
             raise ValueError
-        pos = whitespace.match(text, pos + 1).end()
-        while pos < len(text) and text[pos] != "]":
-            obj, end = decoder.raw_decode(text, pos)
-            if not isinstance(obj, dict):
+        pos += 1
+        while peek() != "]":
+            if text[pos:pos + 1] != "{":
                 raise ValueError
+            while True:
+                try:
+                    obj, end = decoder.raw_decode(text, pos)
+                    break
+                except json.JSONDecodeError:
+                    # A single activity can be larger than a block. Retry with a
+                    # growing buffer, retaining escaped strings and CRLF exactly.
+                    more = stream.read(max(size, len(text) - pos))
+                    if not more:
+                        raise
+                    text, pos = text[pos:] + more, 0
             yield obj, text[pos:end].encode("utf-8")
-            pos = whitespace.match(text, end).end()
-            if pos < len(text) and text[pos] == "]":
+            pos = end
+            delimiter = peek()
+            if delimiter == "]":
                 break
-            if pos >= len(text) or text[pos] != ",":
+            if delimiter != ",":
                 raise ValueError
-            pos = whitespace.match(text, pos + 1).end()
-            if pos >= len(text) or text[pos] == "]":
+            pos += 1
+            if peek() != "{":
                 raise ValueError
-        if pos >= len(text) or whitespace.match(text, pos + 1).end() != len(text):
+        pos += 1
+        if peek():
             raise ValueError
     except (ValueError, RecursionError):
         raise ValueError("invalid Gemini Takeout activity array") from None
@@ -75,10 +105,24 @@ def _array_objects(raw):
 class GeminiTakeout:
     @classmethod
     def select(cls, raw: bytes, chat: str) -> bytes:
+        return cls._select(_array_objects(raw), chat)
+
+    @classmethod
+    def select_file(cls, path: Path, chat: str) -> bytes:
+        before = path.stat()
+        with path.open("r", encoding="utf-8-sig", newline="") as stream:
+            selected = cls._select(_activities(stream), chat)
+        after = path.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError("Gemini Takeout 文件仍在写入，请等待导出完成")
+        return selected
+
+    @staticmethod
+    def _select(objects, chat):
         if not isinstance(chat, str) or not _CHAT_ID.fullmatch(chat):
             raise ValueError("invalid Gemini chat ID")
         chosen = []
-        for obj, original in _array_objects(raw):
+        for obj, original in objects:
             identity = _chat_id(obj.get("titleUrl"))
             if identity == chat:
                 chosen.append(original)

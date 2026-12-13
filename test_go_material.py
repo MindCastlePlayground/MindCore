@@ -6,6 +6,24 @@ from go_material import TARGETS, build_prompt, check_response, run_material_chec
 
 
 class GoMaterialTests(unittest.TestCase):
+    def test_manual_context_replays_the_attachment_and_only_gemini_returns(self):
+        def local_answer(prompt, **kwargs):
+            self.assertTrue(prompt.startswith("MindCore / "))
+            token = re.search(r"DOCKET-[A-F0-9]+", prompt).group()
+            code = re.search(r"MC-[A-F0-9]{24}", prompt).group()
+            challenge = re.search(r"本轮校验串 ([A-F0-9]{16})", prompt)
+            if challenge:
+                self.assertIn("助手：" + code, prompt)
+                return {"text": token + " " + challenge[1]}
+            return {"text": code}
+
+        with patch("go_material.go_provider.complete", side_effect=local_answer) as model:
+            results = run_material_checks(("gemini-app", "grok-bot", "trae-solo"))
+        self.assertEqual(model.call_count, 6)
+        self.assertTrue(results[0]["simulated_reexport"] and results[0]["idempotent_return"])
+        self.assertEqual([r["delta_rows"] for r in results], [2, 0, 0])
+        self.assertFalse(any(r["native_answer_rows"] for r in results))
+
     def test_grok_and_chat_file_return_use_only_the_synthetic_pair(self):
         def local_answer(prompt, **kwargs):
             self.assertNotIn("PRIVATE", prompt)
