@@ -50,6 +50,7 @@ def _branch_home(args, provider):
             "void": ("originalVoidHome",),
             "workbuddy": ("originalWorkBuddyHome", "originalFile"),
             "grok-app": ("originalGrokAppHome", "originalFile"),
+            "cursor": ("originalCursorHome",),
             "zcode": ("originalZcodeHome",),
             "claude": ("originalClaudeHome", "originalClaudeFile", "originalFile"),
             "dsh": ("originalDshHome", "originalDshFile", "originalFile"),
@@ -181,7 +182,7 @@ def branch(args, source, rows, run, project) -> dict:
     native import writers to create an explicitly gated portable projection.
     """
     provider = SessionFlow.FORMATS.get(source.get("provider"))
-    if provider not in {"claude", "dsh", "kimi", "agy", "grok", "grok-app", "gemini", "aider", "void", "zcode", "workbuddy"}:
+    if provider not in {"claude", "dsh", "kimi", "agy", "grok", "grok-app", "cursor", "gemini", "aider", "void", "zcode", "workbuddy"}:
         raise ValueError("branch provider is not supported by this adapter")
     if not isinstance(rows, list) or not rows:
         raise ValueError("branch requires at least one added row")
@@ -200,6 +201,14 @@ def branch(args, source, rows, run, project) -> dict:
         raw = _source_bytes(args, source)
         session_id, path = _claude_branch(source, raw, rows, project, home, identity, Path(args.original))
         retention = "native-history-clone; owned assets copied, service acceptance of signatures unverified"
+    elif provider == "cursor":
+        from cursor_return import branch as ide_branch
+        if not getattr(args, "allow_projection", False):
+            raise ValueError("Grok Build IDE 新分支仅继承成对的公开问答，请显式指定 --allow-projection")
+        if model:
+            raise ValueError("Grok Build IDE 新分支不支持指定模型")
+        session_id, path = ide_branch(home, source, rows, project, identity)
+        retention = "portable-row projection; no private IDE state copied to a different ID"
     else:
         if not getattr(args, "allow_projection", False):
             raise ValueError(f"{provider} native branching is not lossless; pass --allow-projection to create a public-row projection")

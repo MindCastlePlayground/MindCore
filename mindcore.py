@@ -150,6 +150,17 @@ class Codex:
             cursors.add(cursor)
             params = {**params, 'cursor': cursor}
 
+    @staticmethod
+    def rollout_path(home, path):
+        # A copied app-server index can still point at the original profile.
+        home = Migration.path(home)
+        rollout = Migration.path(path)
+        if not rollout.is_relative_to(home) and not any(
+            rollout.is_relative_to(Migration.path(home / folder)) for folder in ('sessions', 'archived_sessions')
+        ):
+            raise ValueError('Codex 索引指向其他配置的历史文件，请核对 CODEX_HOME 和会话 ID')
+        return rollout
+
     def read(self, thread, turns=False):
         query = {'threadId': thread, 'includeTurns': turns}
         try:
@@ -418,7 +429,7 @@ class Migration:
                 if metadata['status']['type'] == 'active' or not metadata['path']:
                     raise ValueError('会话正在运行或缺少 rollout 路径，待空闲后重试')
                 legacy = codex.read(thread, turns=True)['turns']
-                rollout = Path(metadata['path'])
+                rollout = Codex.rollout_path(args.codex_home, metadata['path'])
                 Archive.clone(rollout, backup / rollout.name)
                 Archive.json(backup / 'thread.json', metadata)
         if legacy is not None:
@@ -496,7 +507,7 @@ class PortableMigration:
             thread = codex.read(str(UUID(session)))
         if thread['status']['type'] == 'active' or not thread['path']:
             raise ValueError('Codex 会话正在运行或缺少本地历史文件')
-        return Path(thread['path']), Path(thread['cwd']), thread.get('name')
+        return Codex.rollout_path(home, thread['path']), Path(thread['cwd']), thread.get('name')
 
     @classmethod
     def source(cls, args):
@@ -522,7 +533,9 @@ class PortableMigration:
         home = args.source_home
         if provider == 'cursor':
             from cursor_history import CursorHistory
-            return CursorHistory.source(home or Path(os.environ['APPDATA']) / 'Cursor', session)
+            args.cursor_assets = {}
+            return CursorHistory.source(home or Path(os.environ['APPDATA']) / 'Cursor', session,
+                                        assets=args.cursor_assets)
         if provider == 'void':
             return VoidHistory.source(home or Path(os.environ['APPDATA']) / 'Void', session)
         if provider == 'zcode':
@@ -595,6 +608,11 @@ class PortableMigration:
 
     @classmethod
     def send(cls, args):
+        if args.target == 'grok-ide':
+            if getattr(args, 'compact', 'none') != 'none':
+                raise ValueError('Grok Build IDE 暂不能接收压缩记录，未调用摘要模型')
+            if args.model:
+                raise ValueError('Grok Build IDE 迁入只写入问答，不能指定模型')
         if args.target == 'zcode':
             cls.session_home('zcode', args.target_home)
             ZCodeHistory.selection(args.model)
@@ -616,7 +634,16 @@ class PortableMigration:
             data = SessionFlow.capture(source.resolve(strict=True), args.provider, run / 'source',
                                        hint, codex_parent=parent)
         else:
-            data = SessionFlow.capture_raw(source, args.provider, run / 'source')
+            data = SessionFlow.capture_raw(source, args.provider, run / 'source',
+                                           owned_assets=getattr(args, 'cursor_assets', None))
+        ide_state = None
+        if args.provider == 'grok-ide':
+            from cursor_archive import state_report
+            ide_state = (state_report(args.cursor_assets) if getattr(args, 'cursor_assets', None)
+                         else {'blobCount': 0, 'issues': {'snapshot-only': 1}})
+            if ide_state['issues']:
+                print('Grok Build IDE 原生状态不完整，仅迁出可读内容。原因 ' +
+                      ', '.join(ide_state['issues']), file=sys.stderr)
         if data['invalid_lines']:
             raise ValueError('源文件有无法解析的记录，原文件已保存在本次操作目录')
         project, mapping = cls.project_mapping(args, source_project, data, run)
@@ -648,7 +675,14 @@ class PortableMigration:
         if compaction:
             identity_parts.extend([compaction['mode'], cls.history_digest(rows)])
         identity = json.dumps(identity_parts, ensure_ascii=False)
-        if args.target in ('codex', 'codex-desktop'):
+        if args.target == 'grok-ide':
+            from cursor_return import import_rows
+            session, path = import_rows(args.target_home, project, rows, identity, title)
+            home = args.target_home.resolve()
+            result = {'sessionId': session, 'path': str(path), 'targetHome': str(home), 'textAndCompactRows': len(rows),
+                      'grokIdeProjection': 'complete-text-turns-only'}
+            print(f'Grok Build IDE 独立库会话 {session}，{len(rows) // 2} 轮公开问答，窗口显示待验证')
+        elif args.target in ('codex', 'codex-desktop'):
             home = (args.target_home or args.codex_home).resolve()
             if (args.model or '').startswith(Runner.GO_PREFIX):
                 identity += ':mindcore_go'
@@ -690,6 +724,8 @@ class PortableMigration:
                 print(f'Claude Code 会话 {session}，{len(rows)} 项正文及压缩记录')
         receipt = {**result, 'provider': args.target, 'projectMapping': mapping,
                    'sourceProvider': args.provider, 'sourceSessionId': data['native_session_id']}
+        if ide_state is not None:
+            receipt['grokIdeState'] = ide_state
         if args.target == 'zcode':
             receipt['zcodeModelSelection'] = ZCodeHistory.selection(args.model)
             print('ZCode 模型已登记，推理级别 high' if args.model else '在 ZCode 中选择模型后才能续聊')
@@ -743,7 +779,19 @@ class PortableMigration:
         kind = SessionFlow.FORMATS[provider]
         session = receipt.get('sessionId') or receipt['threadId']
         home = Path(locator['targetHome']) if locator.get('targetHome') else None
-        if kind in ('void', 'zcode', 'workbuddy', 'grok-app'):
+        if kind == 'cursor':
+            from cursor_archive import state_report
+            from cursor_history import CursorHistory
+            from cursor_return import independent
+            if not independent(home):
+                raise ValueError('请核对 Grok Build IDE 目标配置')
+            assets = {}
+            raw, project, _ = CursorHistory.source(home, session, assets=assets)
+            if (not project or project.resolve() != Path(locator['project'])
+                    or state_report(assets)['issues']):
+                raise ValueError('Grok Build IDE 目标项目已改变、仍在生成或会话状态不完整')
+            hint = session
+        elif kind in ('void', 'zcode', 'workbuddy', 'grok-app'):
             raw, _, _ = cls.RETURN_ADAPTERS[kind].source(home, session)
             if kind == 'grok-app':
                 snap = json.loads(raw)
@@ -772,8 +820,12 @@ class PortableMigration:
     @classmethod
     def save_return_point(cls, args, receipt, data, source, home, project, projected=None):
         kind = SessionFlow.FORMATS[data['provider']]
-        if kind not in ('codex', 'claude', 'opencode') and kind not in cls.RETURN_ADAPTERS:
+        if kind not in ('codex', 'claude', 'opencode', 'cursor') and kind not in cls.RETURN_ADAPTERS:
             return
+        if kind == 'cursor':
+            from cursor_return import independent
+            if args.source_file or not independent(args.source_home) or receipt['grokIdeState']['issues']:
+                return
         if kind == 'void' and (args.source_file or not args.source_home or VoidHistory.is_default(args.source_home)):
             return
         if kind == 'zcode' and (args.source_file or not ZCodeHistory.supports_return(args.source_home)):
@@ -810,7 +862,12 @@ class PortableMigration:
             if (not args.source_file or desktop_index
                     or source.resolve().parent.parent == claude_home / 'projects'):
                 locator['originalFile'] = str(source.resolve())
-        if kind == 'zcode':
+        if kind == 'cursor':
+            from cursor_return import DB
+            locator['originalCursorHome'] = str(args.source_home.resolve())
+            locator['originalFile'] = str(args.source_home.resolve() / DB)
+            locator['deltaCondition'] = 'complete-text-turns-only'
+        elif kind == 'zcode':
             source_home = args.source_home.resolve()
             locator['originalZcodeHome'] = str(source_home)
             locator['originalFile'] = str(source_home / 'cli' / 'db' / 'db.sqlite')
@@ -882,7 +939,7 @@ class PortableMigration:
             args.original = args.migration / 'source' / 'session.json'
         source = SessionFlow.verify(args.original)
         provider = SessionFlow.FORMATS[source['provider']]
-        if provider not in ('codex', 'claude', 'opencode') and provider not in cls.RETURN_ADAPTERS:
+        if provider not in ('codex', 'claude', 'opencode', 'cursor') and provider not in cls.RETURN_ADAPTERS:
             raise ValueError('此来源尚未支持写回原会话，支持情况见 matrix')
         if source['invalid_lines']:
             raise ValueError('来源存在无法解析的记录，请检查快照')
@@ -911,6 +968,14 @@ class PortableMigration:
                                                'previousHistorySha256': source['raw_sha256']})
             state = '已入队，原会话下次发言时载入' if delivery['state'] == 'queued' else '已载入原会话历史'
             print(f'原 OpenCode 会话 {session} 的 {len(rows)} 项续聊记录{state}')
+            return 0
+        if provider == 'cursor':
+            from cursor_return import return_original
+            path = return_original(args.original_file, args.original, session, delta['records'], run)
+            Archive.json(run / 'target.json', {'sessionId': session, 'path': str(path),
+                                               'textAndCompactRows': len(delta['records']),
+                                               'previousHistorySha256': source['raw_sha256']})
+            print(f'Grok Build IDE 原会话 {session} 已核对 {len(delta["records"]) // 2} 轮续聊')
             return 0
         if provider in cls.RETURN_ADAPTERS:
             rows = delta['records']
@@ -994,7 +1059,7 @@ class PortableMigration:
                 parent = source['native_session_id']
                 parent_turns, parent_items, _, _ = codex.history(parent, args.page_size)
                 child_turns, child_items, _, _ = codex.history(session, args.page_size)
-                parent_path = Path(codex.read(parent)['path'])
+                parent_path = Codex.rollout_path(args.codex_home, codex.read(parent)['path'])
             if (hashlib.sha256(parent_path.read_bytes()).hexdigest() != source['raw_sha256']
                     or [t['id'] for t in parent_turns] != [t['id'] for t in child_turns]
                     or Migration.normalize(child_items) != Migration.normalize(parent_items)):
@@ -1062,7 +1127,7 @@ class PortableMigration:
             thread = codex.read(session)
             if thread['status']['type'] == 'active' or not thread['path']:
                 raise ValueError('Codex 原会话正在运行或缺少本地历史文件')
-            path = Path(thread['path'])
+            path = Codex.rollout_path(args.codex_home, thread['path'])
             before = path.read_bytes()
             if not before.startswith(original):
                 raise ValueError('本地原会话与迁出时的历史快照不匹配')
@@ -1167,6 +1232,9 @@ class Cli:
         capabilities.add_argument('--to', dest='target')
         capabilities.add_argument('--local', action='store_true', help='仅列本机发现的入口，含待核应用')
         commands.add_parser('inventory', help='查看本机 CLI 和桌面入口及登记版本')
+        ide_restore = commands.add_parser('restore-grok-ide', help='从迁出快照恢复到全新的独立 Grok Build IDE 目录')
+        ide_restore.add_argument('--snapshot', type=Path, required=True, help='迁出时的 source/session.json')
+        ide_restore.add_argument('--target-home', type=Path, required=True, help='尚不存在的独立用户数据目录')
         wb_index = commands.add_parser('workbuddy-index', help='在已关闭的独立配置中登记一条 WorkBuddy 会话')
         wb_index.add_argument('--home', type=Path, required=True, help='WorkBuddy 独立配置根目录')
         wb_index.add_argument('--session', required=True, help='已迁入或委派完成的会话 UUID')
@@ -1181,6 +1249,7 @@ class Cli:
         console.add_argument('--zcode-home', type=Path, help='启用 ZCode 写入，指定关闭窗口后的独立 .zcode 目录')
         console.add_argument('--workbuddy-home', type=Path, help='启用 WorkBuddy 写入，指定关闭窗口后的独立 .workbuddy 目录')
         console.add_argument('--grok-app-home', type=Path, help='启用 Grok App 写入，指定已关闭的 independent 配置目录')
+        console.add_argument('--grok-ide-home', type=Path, help='指定已关闭的 Grok Build IDE 独立配置以迁入或回迁完整问答')
         console.add_argument('--gemini-takeout', type=Path, help='启用 Gemini App 只读迁出，绑定本地 MyActivity.json')
         capabilities.add_argument('--json', action='store_true')
         bridge = BridgeCLI(commands.add_parser('bridge', help='绑定桌面会话、诊断、问答和双端协作'))
@@ -1241,6 +1310,15 @@ class Cli:
             from local_agents import inventory
             for key, info in inventory().items():
                 print(key, info['kind'], info.get('version') or info.get('runtime') or info.get('evidence'))
+            return 0
+        if args.action == 'restore-grok-ide':
+            from cursor_archive import restore
+            try:
+                session = restore(args.snapshot, args.target_home)
+            except (OSError, ValueError, KeyError, sqlite3.Error) as error:
+                print(f'MindCore：{error}', file=sys.stderr)
+                return 1
+            print(f'已在独立目录恢复 IDE 会话 {session} 的迁出快照，未合并对端新增内容')
             return 0
         if args.action == 'workbuddy-index':
             from workbuddy_index import register

@@ -79,6 +79,102 @@ class CursorHistoryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'unsupported Cursor bubble type'):
                 CursorHistory.parse(raw, cid)
 
+    def test_composer_scoped_bubbles_take_precedence_over_legacy_keys(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home, database, cid, *_ = self.fixture(Path(temp))
+            connection = sqlite3.connect(database)
+            connection.execute('INSERT INTO cursorDiskKV VALUES (?, ?)', (
+                'bubbleId:composer-fixture:bubble-user',
+                json.dumps({'bubbleId': 'bubble-user', 'type': 1, 'text': 'composer-scoped'})))
+            connection.commit()
+            connection.close()
+            raw, _, _ = CursorHistory.source(home, cid)
+            _, records, _, _ = CursorHistory.parse(raw, cid)
+            self.assertEqual(records[0]['text'], 'composer-scoped')
+
+    def test_workspace_path_traversal_is_rejected(self):
+        self.assertIsNone(CursorHistory._project_from_workspace(Path('/tmp/cursor'), '../outside'))
+
+    def test_header_workspace_identifier_resolves_file_uri_when_metadata_missing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            result = CursorHistory._project_from_workspace(home, 'workspace-fixture', {
+                'workspaceIdentifier': {'id': 'workspace-fixture', 'uri': {
+                    'scheme': 'file', 'path': '/H:/Projects/Test'}}})
+            self.assertEqual(result, Path('H:/Projects/Test'))
+            mismatch = CursorHistory._project_from_workspace(home, 'workspace-fixture', {
+                'workspaceIdentifier': {'id': 'other', 'uri': {
+                    'scheme': 'file', 'path': '/H:/Projects/Test'}}})
+            self.assertIsNone(mismatch)
+
+    def test_same_bubble_id_in_two_composers_uses_each_composer_key(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home, database, cid, *_ = self.fixture(Path(temp))
+            connection = sqlite3.connect(database)
+            other = 'composer-other'
+            header = {'composerId': other, 'name': 'other'}
+            composer = {'composerId': other, 'fullConversationHeadersOnly': [
+                {'bubbleId': 'bubble-user', 'type': 1}]}
+            connection.execute('INSERT INTO composerHeaders VALUES (?, ?, 1, 2, 0, 0, 1, 0, NULL, ?)',
+                               (other, 'workspace-fixture', json.dumps(header)))
+            connection.execute('INSERT INTO cursorDiskKV VALUES (?, ?)',
+                               ('composerData:' + other, json.dumps(composer)))
+            connection.execute('INSERT INTO cursorDiskKV VALUES (?, ?)',
+                               ('bubbleId:' + other + ':bubble-user',
+                                json.dumps({'composerId': other, 'bubbleId': 'bubble-user',
+                                            'type': 1, 'text': 'other session'})))
+            connection.commit()
+            connection.close()
+            raw, _, _ = CursorHistory.source(home, other)
+            _, records, _, _ = CursorHistory.parse(raw, other)
+            self.assertEqual(records[0]['text'], 'other session')
+
+    def test_corrupt_composer_key_does_not_fall_back_to_workspace_key(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home, database, cid, *_ = self.fixture(Path(temp))
+            connection = sqlite3.connect(database)
+            connection.execute('INSERT INTO cursorDiskKV VALUES (?, ?)',
+                               ('bubbleId:' + cid + ':bubble-user', '{broken'))
+            connection.commit()
+            connection.close()
+            with self.assertRaisesRegex(ValueError, 'invalid Cursor bubble'):
+                CursorHistory.source(home, cid)
+
+    def test_conflicting_or_multi_root_workspace_metadata_is_not_bound(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home, _, _, *_ = self.fixture(Path(temp))
+            header = {'workspaceIdentifier': {'id': 'workspace-fixture', 'uri': {
+                'scheme': 'file', 'path': '/C:/Different'}}}
+            self.assertIsNone(CursorHistory._project_from_workspace(home, 'workspace-fixture', header))
+            workspace = home / 'User' / 'workspaceStorage' / 'workspace-fixture' / 'workspace.json'
+            workspace.write_text(json.dumps({'folder': 'file:///C:/Code/Test%20Project',
+                                              'workspace': 'file:///C:/multi.code-workspace'}),
+                                 encoding='utf-8')
+            self.assertIsNone(CursorHistory._project_from_workspace(home, 'workspace-fixture'))
+
+    def test_invalid_workspace_identifiers_do_not_resolve(self):
+        for workspace_id in ('../outside', 'nested/id', 'bad\\id', '.', '..', 'bad.'):
+            with self.subTest(workspace_id=workspace_id):
+                self.assertIsNone(CursorHistory._project_from_workspace(Path('/tmp/cursor'), workspace_id))
+
+    def test_old_composer_without_conversation_head_still_exports(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home, database, cid, *_ = self.fixture(Path(temp))
+            connection = sqlite3.connect(database)
+            row = connection.execute('SELECT value FROM cursorDiskKV WHERE key = ?',
+                                     ('composerData:' + cid,)).fetchone()
+            composer = json.loads(row[0])
+            composer.pop('conversationState', None)
+            connection.execute('UPDATE cursorDiskKV SET value = ? WHERE key = ?',
+                               (json.dumps(composer), 'composerData:' + cid))
+            connection.commit()
+            connection.close()
+            assets = {}
+            raw, _, _ = CursorHistory.source(home, cid, assets=assets)
+            self.assertEqual(CursorHistory.parse(raw, cid)[0], cid)
+            from cursor_archive import state_report
+            self.assertEqual(state_report(assets)['issues'].get('no-head'), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

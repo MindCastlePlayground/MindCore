@@ -1,6 +1,9 @@
 from types import SimpleNamespace
 
-from live_acceptance import option_error
+import pytest
+
+from live_acceptance import (option_error, validate_long_compaction,
+                             validate_long_return)
 
 
 def options(agent='grok-app', *, isolate=False, transfer=False,
@@ -44,3 +47,36 @@ def test_grok_app_model_override_is_rejected_early():
 def test_other_agents_keep_existing_option_semantics():
     assert option_error(options(agent='grok', isolate=True, transfer=True,
                                 registered_target=True, model='model')) is None
+
+
+@pytest.mark.parametrize(('mode', 'agent'), [('before', 'claude-code'), ('after', 'aider')])
+def test_long_compaction_receipt_checks_chunk_merge_and_billing(mode, agent):
+    args = SimpleNamespace(compact=mode, agent='aider', compact_provider='opencode-go',
+                           compact_model='kimi-k3')
+    receipt = {'agent': agent, 'provider': 'opencode-go', 'model': 'kimi-k3',
+               'sourceBudget': 50000, 'targetHistoryBudget': 12000, 'projectedBudget': 2000,
+               'compactInputBudget': 10000,
+               'calls': [{'level': 0, 'promptBytes': 9000, 'providerModel': 'kimi-k3'},
+                         {'level': 0, 'promptBytes': 5000, 'providerModel': 'kimi-k3'},
+                         {'level': 1, 'promptBytes': 8000, 'providerModel': 'kimi-k3'}]}
+    validate_long_compaction(receipt, args)
+    receipt['model'] = 'other-model'
+    with pytest.raises(ValueError, match='billing endpoint'):
+        validate_long_compaction(receipt, args)
+
+
+def test_long_compaction_requires_a_merge_call():
+    args = SimpleNamespace(compact='before', agent='aider', compact_provider='native', compact_model=None)
+    with pytest.raises(ValueError, match='chunk and merge'):
+        validate_long_compaction({'agent': 'claude-code', 'provider': 'native',
+                                  'sourceBudget': 50000, 'targetHistoryBudget': 12000,
+                                  'projectedBudget': 2000, 'compactInputBudget': 10000,
+                                  'calls': [{'level': 0}, {'level': 0}]}, args)
+
+
+def test_long_return_requires_only_one_question_and_answer_delta():
+    original = [{'role': 'user', 'text': 'old'}]
+    pair = [{'role': 'user', 'text': 'question'}, {'role': 'assistant', 'text': 'answer'}]
+    validate_long_return(original + pair, original, 'question', 'answer')
+    with pytest.raises(ValueError, match='exactly one question and one answer'):
+        validate_long_return(original + pair[:1], original, 'question', 'answer')

@@ -237,3 +237,133 @@ def test_grok_ide_to_agydesktop_and_roots(tmp_path):
     assert db.read_bytes()==before
     rows=PortableMigration.target_history(data,{},30)
     assert [r['text'] for r in rows]==['synthetic prompt','synthetic answer']
+
+
+def _grok_console_receipt(backups, project, home, *, name='transfer-grok-test', source='grok-ide',
+                          target='dsh', issues=None, return_point=True, original_file=None,
+                          target_home=None):
+    migration = backups / name
+    migration.mkdir(parents=True)
+    from cursor_return import DB
+    point = {'project': str(project), 'originalCursorHome': str(home.resolve()),
+             'originalFile': str(original_file or (home / DB).resolve())} if return_point else None
+    if point and target == 'grok-ide':
+        point['targetHome'] = str((target_home or home).resolve())
+    payload = {'sourceProvider': source, 'provider': target, 'sessionId': 'target-session',
+               'projectMapping': {'primary': str(project)},
+               'grokIdeState': {'blobCount': 4, 'issues': issues or {}}}
+    if target == 'grok-ide':
+        payload['grokIdeProjection'] = 'complete-text-turns-only'
+        payload['textAndCompactRows'] = 4
+        payload['targetHome'] = str((target_home or home).resolve())
+    if point:
+        payload['returnPoint'] = point
+    (migration / 'target.json').write_text(json.dumps(payload))
+    return migration
+
+
+def test_grok_ide_console_exposes_profile_and_conditional_route_fields(tmp_path):
+    from test_cursor_archive import native_fixture
+    home, *_ = native_fixture(tmp_path / 'profile')
+    project = tmp_path / 'project'
+    project.mkdir()
+    with patch('agent_matrix.inventory', return_value={'grok-ide': {}, 'dsh': {}}):
+        view = Console(Jobs(tmp_path / 'jobs.db'), project, tmp_path / 'backup', grok_ide_home=home)
+    state = view.state()
+    assert state['grokIdeProfile'] is True
+    route = next(r for r in state['routes'] if r['source'] == 'grok-ide' and r['target'] == 'dsh')
+    assert route['return_condition'] == 'explicit-offline-source-home+intact-state+complete-text-turns'
+    assert route['source_read_only'] is False
+    assert route['source_id_condition'] == 'cursor-composer-id-in-state.vscdb'
+    target_route = next(r for r in state['routes'] if r['target'] == 'grok-ide' and r['source'] == 'dsh')
+    assert target_route['target_condition'] == 'explicit-offline-target-home+registered-project+complete-text-turns'
+
+
+def test_grok_ide_console_uses_resolved_profile_and_blocks_other_receipts(tmp_path):
+    from test_cursor_archive import native_fixture
+    home, *_ = native_fixture(tmp_path / 'profile')
+    other, *_ = native_fixture(tmp_path / 'other-profile')
+    project = tmp_path / 'project'
+    project.mkdir()
+    backups = tmp_path / 'backup'
+    backups.mkdir()
+    with patch('agent_matrix.inventory', return_value={'grok-ide': {}, 'dsh': {}}):
+        view = Console(Jobs(tmp_path / 'jobs.db'), project, backups, grok_ide_home=home)
+        command = view.command('transfer', {'source': 'grok-ide', 'target': 'dsh',
+                                            'compact': 'none', 'session': 'composer-id'})[0]
+        assert command[command.index('--source-home') + 1] == str(home.resolve())
+        _grok_console_receipt(backups, project, home, name='transfer-valid')
+        _grok_console_receipt(backups, project, home, name='transfer-wrong-file',
+                              original_file=other / 'wrong.db')
+        _grok_console_receipt(backups, project, other, name='transfer-other-home')
+        records = {r['name']: r for r in view.transfers()}
+        assert records['transfer-valid']['canReturn'] is True
+        valid_cmd = view.command('return', {'name': 'transfer-valid', 'destination': 'original'})[0]
+        assert str(backups / 'transfer-valid') in valid_cmd
+        for name in ('transfer-wrong-file', 'transfer-other-home'):
+            with pytest.raises(ValueError, match='未找到可回迁'):
+                view.command('return', {'name': name, 'destination': 'original'})
+        assert sum(row['canReturn'] for row in records.values()) == 1
+        unconfigured = Console(Jobs(tmp_path / 'other-jobs.db'), project, backups)
+        assert not any(row['canReturn'] for row in unconfigured.transfers())
+
+
+@pytest.mark.parametrize(('issues', 'return_point', 'expected'), [
+    ({'snapshot-only': 1}, False, '原生状态不完整，仅迁出可读内容'),
+    ({}, True, '原生状态已核对，可回迁至指定独立配置'),
+    ({}, False, '本次未建立自动回迁点'),
+])
+def test_grok_ide_transfer_result_explains_return_scope(tmp_path, issues, return_point, expected):
+    from test_cursor_archive import native_fixture
+    home, *_ = native_fixture(tmp_path / 'profile')
+    project = tmp_path / 'project'
+    project.mkdir()
+    backups = tmp_path / 'backup'
+    backups.mkdir()
+    _grok_console_receipt(backups, project, home, issues=issues, return_point=return_point)
+    with patch('agent_matrix.inventory', return_value={'grok-ide': {}, 'dsh': {}}):
+        view = Console(Jobs(tmp_path / 'jobs.db'), project, backups, grok_ide_home=home)
+    view.command = lambda *args: (['mindcore.py', 'transfer'], 'grok-ide', 'dsh')
+    result = type('Completed', (), {'returncode': 0, 'stdout': '本次操作记录 transfer-grok-test'.encode()})
+    with patch('console_app.subprocess.run', return_value=result):
+        response = view.post('transfer', {})
+    assert expected in response['message']
+    assert ('仅接受完整公开问答' in response['message']) == return_point
+    assert ('新会话仅保留公开问答，不含 IDE 私有状态或附件' in response['message']) == return_point
+
+
+def test_grok_ide_target_receipts_are_bound_to_console_profile(tmp_path):
+    from test_cursor_archive import native_fixture
+    home, *_ = native_fixture(tmp_path / 'profile')
+    other, *_ = native_fixture(tmp_path / 'other-profile')
+    project = tmp_path / 'project'
+    project.mkdir()
+    backups = tmp_path / 'backup'
+    backups.mkdir()
+    _grok_console_receipt(backups, project, home, name='transfer-target-valid', source='dsh', target='grok-ide')
+    _grok_console_receipt(backups, project, home, name='transfer-target-other', source='dsh', target='grok-ide',
+                          target_home=other)
+    duplicate = _grok_console_receipt(backups, project, home, name='transfer-other-clone', target='grok-ide')
+    receipt = duplicate / 'target.json'
+    payload = json.loads(receipt.read_bytes())
+    payload['returnPoint']['targetHome'] = str(other)
+    receipt.write_text(json.dumps(payload))
+    with patch('agent_matrix.inventory', return_value={'grok-ide': {}, 'dsh': {}}):
+        view = Console(Jobs(tmp_path / 'jobs.db'), project, backups, grok_ide_home=home)
+    records = {row['name']: row for row in view.transfers()}
+    assert records['transfer-target-valid']['canReturn'] is True
+    assert records['transfer-target-other']['canReturn'] is False
+    assert records['transfer-other-clone']['canReturn'] is False
+    command = view.command('transfer', {'source': 'dsh', 'target': 'grok-ide',
+                                       'compact': 'none', 'session': 'demo'})[0]
+    assert command[command.index('--target-home') + 1] == str(home.resolve())
+    with pytest.raises(ValueError, match='未找到可回迁'):
+        view.command('return', {'name': 'transfer-target-other', 'destination': 'original'})
+    view.command = lambda *args: (['mindcore.py', 'transfer'], 'dsh', 'grok-ide')
+    result = type('Completed', (), {'returncode': 0,
+                                    'stdout': '本次操作记录 transfer-target-valid'.encode()})
+    with patch('console_app.subprocess.run', return_value=result):
+        response = view.post('transfer', {})
+    assert '启动时指定的独立配置' in response['message']
+    assert '2 轮完整公开问答' in response['message']
+    assert '窗口显示待验证' in response['message']

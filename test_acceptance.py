@@ -3,13 +3,18 @@ from itertools import permutations
 from pathlib import Path
 
 from acceptance import RETURN_SOURCES, apply_result, catalog, exit_status, routes
+from agent_matrix import TEXT_PAIR_TARGETS
 from acceptance_cases import CLIENTS, CLONES, DIRECTED, SOURCE_ALIASES, STORAGE, TARGET_ALIASES, route_plan
 from mindcore import PortableMigration
 
 
 def test_catalog_covers_all_routes_and_requirements():
     rows = catalog()
-    assert set(TARGET_ALIASES) == set(PortableMigration.TARGETS) == set(SOURCE_ALIASES)
+    # The multi-checkpoint fixture cannot be sent to a public-pairs-only store.
+    # Its two directions are exercised by test_cursor_matrix and test_cursor_inbound.
+    assert set(TARGET_ALIASES) == set(SOURCE_ALIASES)
+    assert set(TARGET_ALIASES).isdisjoint(TEXT_PAIR_TARGETS)
+    assert set(TARGET_ALIASES) | set(TEXT_PAIR_TARGETS) == set(PortableMigration.TARGETS)
     client_count = len(CLIENTS)
     assert len(set(DIRECTED)) == client_count * (client_count - 1)
     assert set(DIRECTED) == set(permutations(CLIENTS, 2))

@@ -1,8 +1,36 @@
 import json
+from types import SimpleNamespace
+from unittest.mock import patch
+
 import pytest
 from uuid import uuid4
 
 from session_flow import SessionFlow
+from mindcore import Codex, PortableMigration
+
+
+def test_copied_index_never_resumes_a_thread_in_another_profile(tmp_path):
+    home = tmp_path / 'isolated'
+    home.mkdir()
+    path = tmp_path / 'isolated-old' / 'sessions' / 'rollout.jsonl'
+    path.parent.mkdir(parents=True)
+    session = str(uuid4())
+    initial = make_thread(session, 'original')
+    path.write_bytes(initial)
+    assert Codex.rollout_path(path.parent.parent, str(path)) == path.resolve()
+    args = SimpleNamespace(codex_home=home, timeout=1)
+    thread = {'status': {'type': 'idle'}, 'path': str(path), 'cwd': str(tmp_path)}
+    with patch.object(Codex, '__init__', return_value=None), patch.object(Codex, '__enter__') as enter, \
+            patch.object(Codex, '__exit__', return_value=False):
+        server = enter.return_value
+        server.read.return_value = thread
+        with pytest.raises(ValueError, match='其他配置'):
+            PortableMigration.codex_source(home, session, 1)
+        with pytest.raises(ValueError, match='其他配置'):
+            delta = {'format': SessionFlow.HANDOFF, 'records': []}
+            PortableMigration.return_to_codex(args, tmp_path, initial, session, delta, 'unused')
+        server.call.assert_not_called()
+    assert path.read_bytes() == initial
 
 
 def make_thread(sid, label, start=0, parent=None, size=0):

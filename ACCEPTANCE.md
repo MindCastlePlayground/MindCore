@@ -4,17 +4,18 @@
 
 ## 2026-12-13 本机验收 · MindCore 0.2.0
 
-**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合含同端复制。324 个方向在满足配置条件时可读写并回迁，另有 72 个方向可单向迁出。其余 180 个方向缺少来源读取或目标写入能力。用 `python mindcore.py matrix --local --json` 查具体方向和条件。以下分别记录存储、模型答复、桌面显示和委派。
+**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合含同端复制。324 个方向支持正文和压缩段，再有 37 个涉及 Grok Build IDE 的方向限完整问答。另有 57 个方向可单向迁出。合计 418 个方向已用合成历史验证存储读写。其余 158 个方向缺少来源读取或目标写入能力。用 `python mindcore.py matrix --local --json` 查具体方向和条件。以下分别记录存储、模型答复、桌面显示和委派。
 
 | 范围 | 已通过 | 边界 |
 | --- | --- | --- |
 | 本机 18 个读写入口 | 324/324 个正向存储用例。按 13 个独立存储回到原会话，169/169 个组合通过 | 288 个入口组合直接追加，36 个由 OpenCode 原 ID 入队。Aider 按历史文件定位。Void、ZCode、WorkBuddy 和 Grok App 要求独立配置，Grok App 回迁还要配对 CLI 历史 |
-| 4 个只读来源 | Grok Build IDE、Grok Build Agents Window、TRAE IDE 和 Gemini App 各迁往 18 个本机目标，共 72/72。检查源数据未改和重复迁入 ID 稳定 | 前两种按各自的 ID 定位。TRAE IDE 使用合成的 VS Code Chat 导出文件，未覆盖 TRAE Agent 或 SOLO。Gemini App 只验合成 Takeout。只读来源不能回原会话 |
-| TRAE SOLO、Grok Bot | 仅识别本机入口，SOLO 按 TRAE 内的模式计数 | 缺少已验证的单会话读取、恢复和投递接口。均未计入 18 个读写入口、4 个只读来源或 16 个后台委派接收端 |
+| [Grok Build IDE](#grok-ide) | 从 IDE 迁往 18 个常规入口，18/18。反向向 IDE 迁入 22/22，含同端复制和下表列出的 3 个只读来源。可写来源回原 ID 和新分支均通过。缺少状态的旧样本另验 18 个方向的单向迁出 | 只在已关闭的独立配置写入完整公开问答。新分支不复制密文、工具或附件 |
+| 3 个只读来源 | Grok Build Agents Window、TRAE IDE 和 Gemini App 各迁往 18 个常规目标及 Grok Build IDE，共 57/57。检查源数据未改和重复迁入 ID 稳定 | Agents Window 按 ID 定位。TRAE IDE 使用合成的 VS Code Chat 导出文件，未覆盖 TRAE Agent 或 SOLO。Gemini App 只验合成 Takeout。三者不能回原会话 |
+| TRAE SOLO、Grok Bot | 仅识别本机入口，SOLO 按 TRAE 内的模式计数 | 缺少已验证的单会话读取、恢复和投递接口。均未计入 19 个可读写入口、3 个只读来源或 16 个后台委派接收端 |
 | Grok Build 3.33.23 | 安装目录仍为 Cursor。IDE 按 composer 提取，Agents Window 按 Agent Host 会话提取。核对本机 63 份会话元数据，归档顺序、摘要去重和多根目录用合成库验证 | 两种桌面存储与 Grok Build CLI 分开，实际历史未发送给模型 |
 | [Void](https://github.com/voideditor/void/blob/main/src/vs/workbench/contrib/void/browser/chatThreadService.ts) | 独立配置中的单个线程可迁入、重开、续聊并回迁。验证同库其他线程不变、重复返回不重写以及占用时拒绝写入 | 只读访问默认配置。统一存储键为 `void.chatThreadStorageII`，快照只保留选中的线程 |
 | 回新会话 | 本机独立存储 169/169，加上 Gemini CLI 格式为 196/196。核对新 ID 或文件、重复执行、完整 24 项再迁出、原件和中转会话不变 | Codex 用原生 fork，Claude 复制历史及已归档资产，其他存储要求 `--allow-projection`。这组用例不调用模型 |
-| 扩展兼容测试 | 加上本机未安装的 Gemini CLI 格式，正向 361/361、只读迁出 76/76、原会话回迁 196/196 | 包含上述本机子集。合成存储能读写不代表原生应用能显示 |
+| 扩展兼容测试 | 加上本机未安装的 Gemini CLI 格式，带压缩段的正向测试 361/361、另四类保留原件的迁出 76/76、原会话回迁 196/196 | 包含上述本机子集。合成存储能读写不代表原生应用能显示 |
 | 中控台 | Chrome 桌面宽 1400、移动宽 390。完成合成 Claude → DSH → 原 Claude 增量回迁、Void → Aider、Void → ZCode → DSH、Void → WorkBuddy → DSH、Void → Grok App → 原 Void、Grok App → Void、会话 ID 错误提示、ZCode 模型格式错误提示、TRAE 项目内文件迁出和越界路径拦截、Gemini Takeout → DSH 单聊迁出和无效 ID 拦截。检查键盘交换方向、只读来源、委派树、审计、矩阵与额度 | 周期过 3/7 时预期为 42.86%，手填 55%。未获取各厂商的实时账单 |
 | 自动化 | `python -B -m pytest -q --tb=short -rs --ignore=test_readonly_matrix.py` 在本次桌面修复前通过 167 项。`test_readonly_matrix.py` 分批通过 8 组共 152 个方向，含未配对 Grok App、Void、旧结构 ZCode 和 WorkBuddy 各 19 个方向，与上面矩阵交叉 | 未配置 `MINDCORE_GEMINI_ENTRYPOINT`，跳过 Gemini 原生回环 1 项。合成格式测试独立执行 |
 
@@ -22,7 +23,35 @@
 
 **复测口径。** 逐个方向取最后一次执行结果。加入 Void 读写前，正向首轮 224/225，Antigravity Desktop → OpenCode 在并发导出时报错，单独复测通过。原会话回迁首轮 81/100，修复 Aider 历史解析后，分别以 Aider 作来源和目标复测，各通过 10/10，交集为 Aider 自身。原始报告在本机 `.mindcore/transfer-matrix/`，正向对应 `run-20261212T194634848243Z` 和 `run-20261212T195321516601Z`，回迁对应 `roundtrip-20261212T194801945131Z`、`roundtrip-20261212T195813543470Z` 和 `roundtrip-20261212T200412040170Z`。
 
-**Grok Build 旧聊天迁移。** `Cursor` 目录下 3.33.23 随包的 `cursor-agent-host` 注册了 `cursorAgentHost.developer.migrateLegacyChats`。在隔离进程中只运行 `agent-host-import/import-process.cjs` 的 `VscodeDbSource.openChat` 读取阶段。两份合成 `state.vscdb` 都能由 MindCore 读出一问一答。缺少 `composerData.conversationState` 的样本被客户端跳过，原因为 `no-head`。状态无法解码的样本返回 `undecodable-head`。源文件字节保持不变。测试未连接 Agent Host，也没有验证具备完整原生状态的旧会话能否导入或回写。
+<a id="grok-ide"></a>
+
+### Grok Build IDE 的独立配置和原生状态
+
+**旧聊天读取。** `Cursor` 目录下 3.33.23 随包的 `cursor-agent-host` 注册了 `cursorAgentHost.developer.migrateLegacyChats`。在隔离进程中只运行 `agent-host-import/import-process.cjs` 的 `VscodeDbSource.openChat` 读取阶段。两份合成 `state.vscdb` 都能由 MindCore 读出一问一答。缺少 `composerData.conversationState` 的样本被客户端跳过，原因为 `no-head`。状态无法解码的样本返回 `undecodable-head`。源文件字节保持不变。这类快照没有自动回迁点。
+
+**往返和恢复。** `python -B test_cursor_matrix.py` 在 `.mindcore/gbi-matrix-zo556edx` 完成 18 个本机目标。每个目标模拟续写一轮，核对回原 ID、另存公开问答、再次执行不重复写入。这组不调用模型。单元测试另验已知关联记录缺失、私有字段改动、占用、未合并日志、半轮问答和新增压缩点会阻止写入。
+
+**迁入 IDE。** `python -B test_cursor_inbound.py --run` 在 `.mindcore/gbi-inbound-rfjxiwaf` 一次通过 22/22 个来源。重复迁入沿用同一个 ID，原会话和已有的 IDE 会话保持不变。模拟在 IDE 增加一轮后，19 个可写来源均能回到新分支，重试不重复建分支，再迁到 DSH 时角色、内容和顺序一致。回原 ID 有 17 个直接追加，OpenCode 的 CLI 和桌面入口各核对同一条持久队列记录，重试不重复入队。另 3 个只读来源的回执没有回迁入口。Codex 两个入口各用独立生成的原生索引。
+
+**Codex 目录隔离。** 并行测试中，复制配置里的索引仍指向原目录的历史文件。现在按 ID 读取或写回时核对历史路径。单元测试验证其他配置里的原件保持不变，且未发出恢复或追加请求。`.mindcore/gbi-inbound-bgoewb4b` 复测 Codex Desktop → IDE → 原 ID 和新分支，Windows 扩展路径前缀 `\\?\` 与普通盘符路径都能定位同一份历史。
+
+**真实接手。** `python -B test_cursor_replay.py --run-go --go-model kimi-k3` 在 `.mindcore/gbi-vjbd4__x` 将完整合成会话迁入 Aider。Aider 两次答对只在源历史中出现的随机口令，每轮回原 ID 后再重试，数据库字节不再变化。用 `restore-grok-ide` 恢复迁出时的原 ID 和原始内容，另用 `--destination new --allow-projection` 两次得到同一新 ID。3.33.23 随包读取器对这三份数据均报告打开成功，无缺件或丢弃轮次。下表是补写模型消息引用前的读取结果，只记录聊天轮次和关联数据。
+
+| 隔离样本 | 轮数 | 关联数据块 | 压缩归档 |
+| --- | ---: | ---: | ---: |
+| 恢复迁出时的会话 | 1 | 9 | 1 |
+| 回到原 ID，增加两轮 | 3 | 16 | 1 |
+| 新分支，仅复制公开问答 | 3 | 11 | 0 |
+
+**迁前和接收后压缩。** 在上面的 `test_cursor_replay.py` 命令后分别加 `--compact before` 和 `--compact after`。Grok Build IDE 迁出前摘要用了 521 个 Go token，Aider 接收后摘要用了 424 个，记录分别在 `.mindcore/gbi-hkn9moro` 和 `.mindcore/gbi-tpzi02cw`。两次均显式使用 Go 的 `kimi-k3`，不计入 IDE 原生额度，数字不含 Aider 续聊。接手时只有一条摘要，Aider 连续两轮答对随机口令。回原 ID、回新分支、再次执行和恢复原件均通过。反向以 IDE 接收时，没有验证可写入的原生摘要格式，两个压缩选项都在请求模型前拦截。
+
+**中控台。** Chrome 在 1400 像素宽度下，先模拟配置占用并核对没有迁入记录，再解除占用，用键盘提交 IDE 同端复制。新 ID 和原 ID 不同，公开问答一致，原生来源未变化，回执可回迁。切换到 390 像素宽度，键盘交换来源和目标，选 DSH → IDE，选择接收后压缩时禁止提交。能力矩阵会标出完整问答限制。截图在 `.mindcore/ui-gbi-gxeslpbo/desktop.png` 和 `mobile.png`。
+
+**实际客户端重开。** 在 `.mindcore/gb-window-6gh5u4e1` 用 Grok Build 3.33.23 的独立配置首次打开测试项目并退出。把 DSH 一轮合成问答写入该原生库，得到 `0edd434e-e7f3-5691-8966-96e8437064b2`。重开并退出后，原生读取器仍读到 1 轮、4 个数据块，状态头和引用摘要与重开前一致。MindCore 复查项目及回执前缀一致。窗口停在登录页（`native0.png`）。这次重开使用下述修复前的样本。登录后的侧栏、桌面在线导入和 IDE 原生推理仍待验证。
+
+**模型可读的历史。** 用 3.33.23 随包迁移器在隔离目录离线导入上述一轮聊天，界面数据有一问一答，Agent Host 供模型读取的消息却是 0 条（`gbi-host-MuYbaR`）。写入器现为每轮保存聊天内容和模型消息引用。修复后特意连续写两轮相同问答，原生迁移器保留了 4 条消息，重试跳过已导入会话（`gbi-host-mzpfkP`）。
+
+在 `.mindcore/gbi-split-6sdwq95r` 将修复后的两轮聊天交给 Aider。接收端用 Go `kimi-k3` 压缩，消耗 592 个 token，不含续聊。Aider 仅凭摘要答对旧口令，新问题又引入了第二个随机口令。分别回原 ID 和新分支，重试后再离线导入。两份 Agent Host 存储各有 3 轮、6 条模型消息，与 IDE 逐条一致。分别从这两份存储迁往空的 Aider 配置，只问第二个口令，两次均用 Go 答对，来源字节不变。原 ID 对应 `gbi-host-Z6dzfw` 和 `gbi-host-live-xpndfmh1`，分支对应 `gbi-host-C4itNt` 和 `gbi-host-live-_b1tb_q6`。MindCore 对 Agents Window 仍只开放读取。
 
 **Grok App 新增方向。** 按目标和来源分别补测，正向各 19 个入口，见 `run-20261212T230746119610Z`、`run-20261212T230813275569Z`。回原会话各 14 个存储，见 `roundtrip-20261212T230748946613Z`、`roundtrip-20261212T230845941323Z`。回新会话各 14 个存储，见 `.mindcore/branch-matrix/` 下的 `run-20261212T230829514208Z` 和 `run-20261212T230934302574Z`。每类中相交的自身方向只算一次。配对时分别检查侧栏 UUID 和 CLI UUID。旧的单侧快照仍按原投影规则读取。
 
@@ -54,7 +83,7 @@ WorkBuddy 以 ID 和文件作为来源合成验证，分别迁往 18 个目标�
 | ZCode Desktop 3.14.5 自带运行时 0.16.9 | 合成 DSH → ZCode → DSH 完整历史、接收端仅摘要两种模式均按原生 ID 续聊并返回一问一答。回环只把核对过的合成文字交给 Go `kimi-k3`。后台新建、按任务 ID 续接原会话、收件与确认也通过 | 日常库只读，测试使用隔离配置。桌面启动日志两次提示最低版本 3.15.1，主窗口未能打开，侧栏显示、重启与原位投递均未通过验收 |
 | ZCode Desktop 4.2.0 自带运行时 0.18.4 | DSH → ZCode → 原 DSH 的完整历史和仅摘要均通过[侧栏定位、窗口续聊、重启与增量回迁](#zcode-window)。另验后台委派两轮在同一 ID 下显示 | 使用临时副本、独立配置和已登记项目，模型由 OpenCode Go 提供。没有向已打开的 ZCode 对话原位投递 |
 | WorkBuddy 5.4.4 随包运行时 | DSH → WorkBuddy → DSH 完整历史及仅摘要均找回口令，增量回迁和重复回迁通过。后台新建、按任务 ID 续接同一 UUID、收件和确认通过 | 工具关闭。独立配置未登录，桌面启动约 20 秒后 `workbuddy.db` 的 `sessions` 表仍为空，未自动登记测试 JSONL。没有验证登录后的侧栏显示和原位投递 |
-| 四种只读来源、未配对 Grok App 及旧结构 ZCode | 用合成历史分别迁至 Aider，Go `kimi-k3` 六次均答对口令。另测 Grok Agents 口令只在压缩前的归档中，答复正确 | 验证接手端能使用历史。本项仅调用 Aider 接手端的模型 |
+| 旧版 IDE 样本、三个只读来源、未配对 Grok App 及旧结构 ZCode | 用合成历史分别迁至 Aider，Go `kimi-k3` 六次均答对口令。另测 Grok Agents 口令只在压缩前的归档中，答复正确 | 验证接手端能使用历史。本项仅调用 Aider 接手端的模型 |
 | Grok App 0.2.50 | [真实宿主本地 API](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md) 新建、按任务 ID 续接同一侧栏会话、收件和确认均通过。回环另测项目不符、排队、超时和拒用旧预览 | [独立目录仍可能使用 CLI 认证](https://github.com/RongleCat/grok-app/blob/v0.2.50/src-tauri/src/agent_proc_home.rs)，未用日常账号测试 |
 | 后台任务 | Codex 显式 Go 新建、按任务 ID 续接同一线程、收件和确认。委派按主控和上级任务归档 | 插件包生成经过验证，未在各宿主启用。其余仅识别安装的桌面见[需求矩阵](REQUIREMENTS.md#matrix) |
 
@@ -74,7 +103,7 @@ WorkBuddy 以 ID 和文件作为来源合成验证，分别迁往 18 个目标�
 
 - **Kimi 和 DSH。** 项目目录与后台配置保持一致。任务正文置于执行约束之前，侧栏据此显示任务内容。DSH 在独立配置已登记第三方提供方时，ACP 新会话仍选官方模型，两次在推理前报 `MISSING_CREDENTIAL`。显式选中 ACP 公布的 `["mindcore-fixture","kimi-k3"]` 后通过。回环只返回文本，窗口的 0 tok 不代表没有调用。
 - **OpenCode。** 随包运行时和窗口指向同一隔离库。关闭自动取名和自动摘要后，窗口搜索结果为“新建会话”，项目列显示上级仓库 MindCore。按原生 ID 导出核对工作目录为 `mc-demo`。另用下方脚本复验委派与原生导出，`opencode-desktop-jobs-2md_nxql` 中的 `ses_d92f5a9e2ffeASY2Aluf429Pdd` 使用 228 + 201 个 token。脚本不自动检查 OpenCode 窗口。
-- **Grok App。** 重启后侧栏可见任务标题，`auto_wake` 只显示每条请求的首行。将任务放在首行，默认标题取首行前 80 个字符。侧栏和配对 CLI `01a26d01-23ea-7e71-82bb-09aed38a9459` 均保留完整请求。旧委派头的兼容规则继续保留。此处验证的是第三方 Grok App，Cursor 目录内的 Grok Build IDE 和 Agents Window 仍只读。
+- **Grok App。** 重启后侧栏可见任务标题，`auto_wake` 只显示每条请求的首行。将任务放在首行，默认标题取首行前 80 个字符。侧栏和配对 CLI `01a26d01-23ea-7e71-82bb-09aed38a9459` 均保留完整请求。旧委派头的兼容规则继续保留。此处验证的是第三方 Grok App。Cursor 目录内的 Grok Build IDE 和 Agents Window 另验历史交接，均未验证后台接收委派。
 - **两次回迁。** 调整委派格式后重新执行 `test_grok_app_replay.py --via-aider --incremental`。`gaui-vbrlwy_f` 中的 Grok App 会话 `e7ecfa6c-ee17-4364-ab38-22e46f08fef5` 迁前把 4 项压成一条摘要，Aider 两次续聊后累计回迁 2 项、4 项，每次重试均未重复写入。重开原会话后答出了只在第二批增量中出现的口令。新建、续接、压缩和重开续聊用量依次为 193、300、723 和 277 个 token。
 
 **计费。** 本机测试网关只将指定合成内容交给 Go `kimi-k3`。除上表、OpenCode 脚本复验和两次回迁外，标题调整前的 Kimi 测试用了 204 + 335，Grok App 用了 207 + 178。把 ZCode 两轮委派归入[该版本的 4,028 个 token](#zcode-window)，本节其余测试共报告 4,702 个 token。两批合计 8,730，另有两次 Aider 直接调用未取得用量。未用这些数估算各桌面产品的订阅消耗。
@@ -197,6 +226,15 @@ Aider 通过 Go 续聊，首次提问未给答案，答对项目名和工单号�
 
 **长会话的两种预留量。** DSH → Codex Desktop 的超长组包含一条超过 39,000 字符的消息。目标窗口按 32,768 规划，给宿主和续聊预留 26,500。原文预算估值 39,780 超过可用 6,268，关闭压缩时拒绝写入，隔离目标没有创建。开启 `after` 后，摘要窗口 16,384，独立预留 4,096，输出 1,536。四次分块和一次合并的最大输入 10,708 字节，低于 10,752 的预算。正式会话只迁入一条估值 1,174 的摘要。包含宿主指令的首轮实际输入 24,215，输出 15。这里的窗口是测试设定的预算，未更改真实模型窗口。不同宿主应按实际附加开销预留。
 
+**单条消息超出接收预算。** 从合成 Claude Code 会话迁至 Aider，随机口令只放在一条超长用户消息里。按 UTF-8 字节保守估算原历史为 38,284，目标窗口按 16,384 规划，留出 4,096 后可用 12,288。两种模式都分四块生成摘要再合并，最大单次输入 10,708 字节，低于 10,752 的摘要输入预算。`after` 先暂存迁入内容，在建立正式目标历史前分块。两次都只写入一条摘要。Aider 依靠摘要答对口令，回迁只追加一问一答，原记录前缀和重复回迁后的文件均保持不变。
+
+| 压缩时机 | 回执中的执行端 | 迁入历史预算估值 | Go 实报摘要 token | 本机 `.mindcore/live/` 目录 |
+| --- | --- | ---: | ---: | --- |
+| `before` | Claude Code | 724 | 9,495 | `aider-_95zts74` |
+| `after` | Aider | 1,312 | 10,260 | `aider-rzga6uwt` |
+
+两次都显式选择 OpenCode Go `kimi-k3`，合计 19,755 个摘要 token，不含 Aider 续聊。执行端表示压缩发生的阶段。本次消耗 Go 额度，未验证两端原生订阅扣费。预算估值不等同于实际模型分词数。
+
 **迁前长会话。** `.mindcore/live/opencode-yfcaxpy7/transfer-p42dowbw/target.json` 记录了 Claude Code → OpenCode 使用 `before` 且明确选择 Go `kimi-k3` 的结果。分四块再合并，摘要调用共 9,830 个 Go token，单次输入最大 10,708 字节。目标会话仅含一条估值 1,136 的摘要，低于 12,288 的历史预算。OpenCode 按 ID 答对随机口令，回到 Claude 原 ID 保留旧字节，重复执行没有新增内容。
 
 **其他长会话。** Antigravity CLI 迁出前由本端生成摘要，Codex 迁入后由目标端生成摘要，分别通过原生续聊。另以超过 38,000 字符的材料迁到 OpenCode，在 16,384 窗口预留 4,096，Go 共执行 5 次分块与合并请求。正式会话只载入预算内的投影，成功答对口令并回到原会话。原始签名、密文和工具记录随源快照保存。换账号、换 ID 后能否由原厂继续使用私有字段仍取决于各客户端。
@@ -258,7 +296,7 @@ python -B test_void_desktop.py --exe 'D:\Code\ide\VoidEditor\VoidEditor\Void.exe
 
 [无损迁移与往返测试设计](LOSSLESS-ACCEPTANCE.md)定义全量有向矩阵、每个方向的原生续聊和往返数据断言，以及现有覆盖情况。
 
-正向兼容矩阵包括 Codex、Claude Code、OpenCode、DSH、Kimi Code 和 Antigravity 各自的 CLI 和 Desktop 入口，以及 Grok Build CLI、Grok App、Gemini CLI、Aider、Void、ZCode 和 WorkBuddy，共 19 个入口。另有 Grok Build IDE、Grok Build Agents Window、TRAE IDE 和 Gemini App 的只读迁出用例。
+正向兼容矩阵包括 Codex、Claude Code、OpenCode、DSH、Kimi Code 和 Antigravity 各自的 CLI 和 Desktop 入口，以及 Grok Build CLI、Grok App、Gemini CLI、Aider、Void、ZCode 和 WorkBuddy，共 19 个入口。另有 Grok Build IDE 的旧格式、Grok Build Agents Window、TRAE IDE 和 Gemini App 的保留来源不变的迁出用例。IDE 完整问答的独立验证见[本机记录](#grok-ide)。
 
 19 × 18 条跨入口迁移加 19 条同入口复制，共 361 条。十四个独立存储形成 196 条原会话往返组合。五组 CLI 和桌面入口共享存储，复用格式层证据。Antigravity CLI 和 Desktop 的库及来源标识分开检查。客户端打开、追加及重新读取见 M01 和 M07。
 

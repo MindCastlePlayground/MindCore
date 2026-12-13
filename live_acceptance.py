@@ -15,6 +15,7 @@ from compaction import TextTurn
 from dsh_session import DshSession
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
+from mindcore import PortableMigration
 
 
 ROOT = Path(__file__).resolve().parent
@@ -107,6 +108,38 @@ def consume_queue(args, folder, project, home, remember, marker):
     emit(step='consumed', sameId=True, recalled=True, idempotent=True)
 
 
+def validate_long_compaction(compaction, args):
+    if not compaction:
+        raise ValueError('long compact transfer has no compaction receipt')
+    calls = compaction.get('calls', [])
+    if sum(call.get('level') == 0 for call in calls) < 2 or not any(call.get('level', 0) > 0 for call in calls):
+        raise ValueError('long compact transfer did not chunk and merge summaries')
+    expected_agent = 'claude-code' if args.compact == 'before' else args.agent
+    if (compaction.get('agent') != expected_agent
+            or compaction.get('provider') != args.compact_provider
+            or compaction.get('model') != args.compact_model):
+        raise ValueError('compaction billing endpoint mismatch')
+    source_budget = compaction.get('sourceBudget')
+    target_budget = compaction.get('targetHistoryBudget')
+    projected_budget = compaction.get('projectedBudget')
+    if (not all(type(value) is int for value in (source_budget, target_budget, projected_budget))
+            or source_budget <= target_budget or projected_budget > target_budget):
+        raise ValueError('compaction budget receipt mismatch')
+    input_budget = compaction.get('compactInputBudget', 0)
+    if input_budget <= 0 or any(call.get('promptBytes', input_budget + 1) > input_budget for call in calls):
+        raise ValueError('compaction request exceeded its recorded input budget')
+    if (args.compact_provider == 'opencode-go'
+            and any(call.get('providerModel') != args.compact_model for call in calls)):
+        raise ValueError('compaction response model mismatch')
+
+
+def validate_long_return(returned_rows, original_rows, question, answer):
+    delta = returned_rows[len(original_rows):]
+    if (len(delta) != 2 or [row['role'] for row in delta] != ['user', 'assistant']
+            or [row['text'] for row in delta] != [question, answer]):
+        raise ValueError('return must append exactly one question and one answer')
+
+
 def test(args, folder):
     marker = 'MC' + secrets.token_hex(6).upper()
     project = folder / 'project'
@@ -138,14 +171,18 @@ def test(args, folder):
         return
     rows = [SessionFlow.row('u1', 'user', remember), SessionFlow.row('a1', 'assistant', 'OK')]
     if args.long:
-        rows += [SessionFlow.row('u2', 'user', 'archived test data ' * 2000),
-                 SessionFlow.row('a2', 'assistant', 'noted')]
+        # Keep the only copy of the challenge inside one oversized source turn.
+        rows = [SessionFlow.row('u2', 'user',
+                                f'{remember}\n' + 'archived test data ' * 2000),
+                SessionFlow.row('a2', 'assistant', 'OK')]
     source, path = ClaudeSession.import_rows(folder / 'origin', project, rows, str(folder), 'MindCore acceptance')
     before = path.read_bytes()
     extra = []
     if args.compact != 'none':
         extra = ['--compact', args.compact, '--compact-provider', args.compact_provider,
                  '--keep-recent', 0, '--context-window', 16384, '--reserve-tokens', 4096]
+        if args.long:
+            extra.extend(['--compact-require', marker])
         if args.compact_model:
             extra.extend(['--compact-model', args.compact_model])
     if SessionFlow.FORMATS[args.agent] == 'opencode' or (args.model and SessionFlow.FORMATS[args.agent] in ('codex', 'zcode')):
@@ -159,7 +196,16 @@ def test(args, folder):
     migration = next(folder.glob('transfer-*'))
     receipt = json.loads((migration / 'target.json').read_bytes())
     session = receipt.get('threadId') or receipt['sessionId']
-    emit(step='transfer', returnPoint='returnPoint' in receipt, calls=len(receipt.get('compaction', {}).get('calls', [])))
+    compaction = receipt.get('compaction')
+    if args.long and args.compact != 'none':
+        validate_long_compaction(compaction, args)
+        projected = PortableMigration.target_history(receipt, receipt['returnPoint'], args.timeout)
+        if len(projected) != 1 or projected[0].get('kind') != 'compact':
+            raise ValueError('long compact target does not contain only the summary')
+        if marker not in projected[0]['text']:
+            raise ValueError('long compact target summary omitted the challenge')
+    emit(step='transfer', returnPoint='returnPoint' in receipt,
+         calls=len(compaction.get('calls', [])) if compaction else 0)
     _, answer = turn(args, project, home, recall, session)
     if answer != marker:
         raise ValueError('imported session did not recall marker')
@@ -168,6 +214,10 @@ def test(args, folder):
     after = path.read_bytes()
     if not after.startswith(before) or marker.encode() not in after[len(before):]:
         raise ValueError('original history or returned answer mismatch')
+    if args.long and args.compact != 'none':
+        _, returned_rows, _, _ = SessionFlow.parse('claude', after, source)
+        _, original_rows, _, _ = SessionFlow.parse('claude', before, source)
+        validate_long_return(returned_rows, original_rows, recall, marker)
     cli('return', '--migration', migration, '--backup-dir', folder)
     if after != path.read_bytes():
         raise ValueError('second return changed original')

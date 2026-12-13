@@ -52,7 +52,7 @@ def forecast(row, now):
 
 class Console:
     def __init__(self, store, project, backups, void_home=None, zcode_home=None, gemini_takeout=None,
-                 workbuddy_home=None, grok_app_home=None):
+                 workbuddy_home=None, grok_app_home=None, grok_ide_home=None):
         self.store = store
         from void_history import VoidHistory
         self.void_home = VoidHistory.writable_home(void_home) if void_home else None
@@ -62,8 +62,14 @@ class Console:
         self.workbuddy_home = WorkBuddyHistory.writable_home(workbuddy_home) if workbuddy_home else None
         from grok_app import GrokAppHistory
         self.grok_app_home = GrokAppHistory.writable_home(grok_app_home) if grok_app_home else None
+        self.grok_ide_home = None
+        if grok_ide_home:
+            from cursor_return import independent
+            if not independent(grok_ide_home):
+                raise ValueError('请用 --grok-ide-home 指定已关闭的独立 Grok Build IDE 配置')
+            self.grok_ide_home = Path(grok_ide_home).expanduser().resolve()
         self.offline = {'void': self.void_home, 'zcode': self.zcode_home, 'workbuddy': self.workbuddy_home,
-                        'grok-app': self.grok_app_home}
+                        'grok-app': self.grok_app_home, 'grok-ide': self.grok_ide_home}
         self.gemini_takeout = gemini_takeout.resolve(strict=True) if gemini_takeout else None
         if self.gemini_takeout and (not self.gemini_takeout.is_file() or self.gemini_takeout.suffix.lower() != '.json'):
             raise ValueError('请用 --gemini-takeout 指定解压后的 MyActivity.json 文件')
@@ -96,10 +102,30 @@ class Console:
                 point = data.get('returnPoint', {})
                 if Path(point.get('project') or data.get('projectMapping', {}).get('primary') or '/') != self.project:
                     continue
+                can_return = bool(point)
+                if data.get('provider') == 'grok-ide':
+                    try:
+                        target_home = point.get('targetHome')
+                        can_return = bool(can_return and self.grok_ide_home and target_home
+                            and Path(target_home).expanduser().resolve() == self.grok_ide_home
+                            and Path(data.get('targetHome', target_home)).expanduser().resolve() == self.grok_ide_home)
+                    except (KeyError, OSError, TypeError, ValueError):
+                        can_return = False
+                if data.get('sourceProvider') == 'grok-ide':
+                    from cursor_return import DB
+                    expected_file = self.grok_ide_home / DB if self.grok_ide_home else None
+                    state = data.get('grokIdeState')
+                    try:
+                        can_return = bool(can_return and expected_file and isinstance(state, dict)
+                            and isinstance(state.get('issues'), dict) and not state['issues']
+                            and Path(point['originalCursorHome']).expanduser().resolve() == self.grok_ide_home
+                            and Path(point['originalFile']).expanduser().resolve() == expected_file.resolve())
+                    except (KeyError, OSError, TypeError, ValueError):
+                        can_return = False
                 stats = summary_stats(data.get('compaction'))
                 result.append({'name': p.parent.name, 'when': p.stat().st_mtime,
                                'source': data.get('sourceProvider'), 'target': data['provider'],
-                               'id': data.get('threadId') or data.get('sessionId'), 'canReturn': bool(point),
+                               'id': data.get('threadId') or data.get('sessionId'), 'canReturn': can_return,
                                'mode': data['compaction']['mode'] if stats else 'none', 'summary': stats})
             except (OSError, KeyError, ValueError, TypeError):
                 continue
@@ -120,11 +146,13 @@ class Console:
                 'voidProfile': bool(self.void_home), 'zcodeProfile': bool(self.zcode_home),
                 'workbuddyProfile': bool(self.workbuddy_home),
                 'grokAppProfile': bool(self.grok_app_home),
+                'grokIdeProfile': bool(self.grok_ide_home),
                 'geminiTakeout': bool(self.gemini_takeout),
                 'records': self.transfers(), 'routes': [
-                    {k: r[k] for k in ('source','target','relation','return_mode','new','resume','live',
+                    {k: r.get(k) for k in ('source','target','relation','return_mode','new','resume','live',
                                         'new_branch','transport','native_resume_by_id','resume_model_condition',
-                                        'compact_before','compact_after','source_file_condition','desktop_replay',
+                                        'compact_before','compact_after','source_file_condition','return_condition',
+                                        'source_read_only','source_id_condition','target_condition','desktop_replay',
                                         'host_live','host_replay','host_return_replay','dispatch_desktop_replay')}
                     for r in self.routes]}
 
@@ -219,15 +247,25 @@ class Console:
                             outcome += '，未调用摘要模型'
                         raise ValueError(outcome)
                     if '历史超过目标预算，未写入目标' in err:
-                        outcome = '历史超过目标预算，未写入目标。请选择压缩或核对接收方窗口。'
+                        outcome = ('历史超过目标预算，未写入 Grok Build IDE。请核对窗口大小或选择可接收摘要的应用。'
+                                   if target == 'grok-ide' else '历史超过目标预算，未写入目标。请选择压缩或核对接收方窗口。')
                         raise ValueError(outcome)
+                    if 'grok-ide' in (source, target):
+                        for reason in ('Grok Build IDE 配置仍在使用或有未合并的日志，请关闭后重试',
+                                       'Grok Build IDE 需要唯一匹配当前项目的本地工作区，请先在独立配置中打开项目再退出',
+                                       'Grok Build IDE 只接收完整交替的公开问答，不能写入半轮对话或压缩记录',
+                                       '原 IDE 会话或关联记录已改变，停止追加'):
+                            if reason in err:
+                                outcome = reason
+                                raise ValueError(outcome)
                     for key in ('模型','未识别','上下文','超过','摘要','预留','未找到','找不到','压缩','allow-projection',
                                 '历史','project','session','原会话','预算','不存在','登录','仍在写入','OpenCode Go'):
                         if key in err:
                             raise ValueError('操作未完成，请检查' + key + '相关配置与操作记录')
                     raise ValueError('操作未完成，请核对 ID、项目与客户端状态')
                 outcome = '完成' if receipt else '无增量'
-                if op == 'transfer' and not any(r['name'] == receipt and r['canReturn'] for r in self.transfers()):
+                can_return = op == 'transfer' and any(r['name'] == receipt and r['canReturn'] for r in self.transfers())
+                if op == 'transfer' and not can_return:
                     outcome = '已迁出，自动回迁不可用'
                 if op == 'transfer' and target == 'void' and receipt:
                     note = json.loads((self.backups / receipt / 'target.json').read_bytes())
@@ -241,6 +279,40 @@ class Console:
                     outcome += '。已写入 WorkBuddy 独立配置，可用随包运行时按 ID 续聊。桌面列表显示待验证'
                 if op == 'transfer' and target == 'grok-app':
                     outcome += '。已写入 Grok App 独立配置。新项目须在应用里确认信任后才能执行任务'
+                if op == 'transfer' and source == 'grok-ide' and receipt:
+                    migration = json.loads((self.backups / receipt / 'target.json').read_bytes())
+                    state = migration.get('grokIdeState')
+                    issues = state.get('issues') if isinstance(state, dict) else None
+                    if not isinstance(issues, dict):
+                        outcome += '。Grok Build IDE 原生状态未完整记录，无法核实回迁条件'
+                    elif issues:
+                        outcome += '。Grok Build IDE 原生状态不完整，仅迁出可读内容'
+                    elif can_return and target == 'grok-ide':
+                        outcome += '。可将新增的完整问答回迁至原 ID'
+                    elif can_return:
+                        outcome += '。Grok Build IDE 原生状态已核对，可回迁至指定独立配置'
+                        outcome += '。回迁仅接受完整公开问答。新会话仅保留公开问答，不含 IDE 私有状态或附件'
+                    else:
+                        outcome += '。本次未建立自动回迁点，或回执与指定的 Grok Build IDE 配置不符'
+                if op == 'transfer' and target == 'grok-ide' and receipt:
+                    migration = json.loads((self.backups / receipt / 'target.json').read_bytes())
+                    point = migration.get('returnPoint') or {}
+                    target_home = migration.get('targetHome') or point.get('targetHome')
+                    row_count = migration.get('textAndCompactRows')
+                    try:
+                        path_matches = bool(self.grok_ide_home and target_home
+                                            and Path(target_home).expanduser().resolve() == self.grok_ide_home)
+                    except (OSError, TypeError, ValueError):
+                        path_matches = False
+                    if (migration.get('provider') == 'grok-ide'
+                            and migration.get('grokIdeProjection') == 'complete-text-turns-only'
+                            and path_matches and type(row_count) is int and row_count > 0 and row_count % 2 == 0
+                            and not migration.get('compaction')):
+                        turns = row_count // 2
+                        outcome += (f'。Grok Build IDE 已写入启动时指定的独立配置，共 {turns} 轮完整公开问答。'
+                                    '窗口显示待验证。原生私有状态和附件未迁入')
+                    else:
+                        outcome += '。Grok Build IDE 迁入回执未能确认目标独立目录与完整问答投影，窗口显示待验证'
                 if op == 'return' and receipt and data['destination'] == 'new':
                     branch = json.loads((self.backups / receipt / 'target.json').read_bytes())
                     outcome = '已回迁至新会话 ' + (branch.get('threadId') or branch['sessionId'])
@@ -317,7 +389,8 @@ def handler(console):
 
 def serve(args):
     view = Console(Jobs(args.state or DEFAULT_STATE), args.project, args.backup_dir,
-                   args.void_home, args.zcode_home, args.gemini_takeout, args.workbuddy_home, args.grok_app_home)
+                   args.void_home, args.zcode_home, args.gemini_takeout, args.workbuddy_home, args.grok_app_home,
+                   args.grok_ide_home)
     with ThreadingHTTPServer(('127.0.0.1', args.port), handler(view)) as server:
         print(f'http://127.0.0.1:{server.server_port}/', flush=True)
         try:
