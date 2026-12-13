@@ -252,6 +252,7 @@ def matrix(source=None, target=None, *, local=False):
                     'requires_linked_cli': recover and src == 'grok-app',
                     'return_mode': ('opencode:queue' if source_storage == 'opencode' else 'append') if recover else None,
                     'new_branch': ('native' if source_storage in ('codex', 'claude') else 'projection') if recover else None,
+                    'codex_visible_copy': '--codex-visible-copy' if recover and source_storage == 'codex' else None,
                 }
             rows.append({
                 'source': src,
@@ -269,6 +270,11 @@ def matrix(source=None, target=None, *, local=False):
                 'target_storage': target_storage,
                 'return_mode': ('opencode:queue' if source_storage == 'opencode' else 'append') if returning else None,
                 'new_branch': ('native' if source_storage in ('codex', 'claude') else 'projection') if returning else None,
+                'codex_visible_copy': '--codex-visible-copy' if returning and source_storage == 'codex' else None,
+                'host_copy_replay': {
+                    'date': '2026-12-13', 'scope': 'codex-app-tools', 'restart': False,
+                    'imported_turns': 2, 'return_model': 'gpt-6-luna', 'delta_in_turn_list': True,
+                } if (src, dst) == ('codex-desktop', 'dsh') else None,
                 'new': runnable, 'resume': runnable,
                 'live': dst in LIVE_TARGETS,
                 'live_condition': 'requires-bound-session' if dst in LIVE_TARGETS else None,
@@ -361,6 +367,10 @@ def render(rows):
     """Render a compact static capability table with aligned Chinese columns."""
     rows = list(rows)
     lines = ['Agent 能力矩阵（静态代码能力。桌面复验按迁移方向记录。委派后可见仅验证目标端。版本均为历史实测）']
+    if any(r.get('codex_visible_copy') or (r.get('manual_context') or {}).get('codex_visible_copy') for r in rows):
+        lines.append('回到 Codex 原线程或原生分支时，新增问答进入模型上下文。要逐条查看，可用 --destination new --codex-visible-copy 创建公开历史副本，私有状态留在原件。')
+    if any(r.get('host_copy_replay') for r in rows):
+        lines.append('Codex Desktop → DSH → 独立副本已在宿主读到两轮问答并续聊，未重启。')
     if any('grok-ide' in (r['source'], r['target']) and r['relation'] != 'unverified' for r in rows):
         lines.append('Grok Build IDE 需在独立配置中登记同一项目后退出。可写入一条开头摘要和完整问答。接收后压缩须指定 Go。回原 ID 需原生状态完整。')
     if any('grok-agents' in (r['source'], r['target']) and r['relation'] != 'unverified' for r in rows):

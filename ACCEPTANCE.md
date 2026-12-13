@@ -405,7 +405,11 @@ python -B live_acceptance.py agy --transfer --agy-desktop-store --compact after 
 
 先回原生分支，再回原 ID，各执行两次。首次分支写入后，旧校验未识别 `memories.instructions` 和 `plugins.recommendations`，报历史不一致。只对自动生成的开发者说明补充识别，保留用户输入和注入正文的冲突检查。复测复用已有分支，核对原线程历史前缀及重复回迁不变。两条线程均由宿主用 `gpt-6-luna` 续聊，问题不含项目名。两者都答出仅在 Aider 增量中出现的新名字，本轮用量分别为 35,390 和 35,458 个 token。重新解析原线程和分支，三组问答的角色和原文逐项匹配，分支按分叉时的父线程字节范围读取。
 
-**显示范围。** `thread/inject_items` 写入了模型上下文。两条线程的 `read_thread` 轮次列表都没有单列 Aider 那一问一答。能在原线程和分支继续工作已经实测，桌面逐条显示回迁消息仍有缺口。
+**原线程和原生分支的显示范围。** `thread/inject_items` 写入了模型上下文。两条线程的 `read_thread` 轮次列表都没有单列 Aider 那一问一答。原 ID 和原生分支仍有这一显示限制。
+
+**Codex Desktop → DSH → 公开历史副本。** 2026-12-13 在本机 `.mindcore/cc-visible-p7dq8ed6/` 用合成历史运行 `return --destination new --codex-visible-copy`。宿主读到两轮独立问答，分别来自迁出快照和 DSH 增量。向副本提问时没有附上随机码，原生 `gpt-6-luna` 准确答出只在 DSH 增量中出现的值。宿主再次读取有三轮。换回执目录重试得到同一 ID，回执可重新打开，原 Codex 文件与迁出快照逐字节一致。仅核对宿主轮次及续聊，未检查侧栏、窗口渲染或重启。
+
+在另一份隔离库中，来源含一条合成压缩段和一轮问答，DSH 追加一轮。副本用回执经 `opencode-go/gpt-6-luna` 真实续聊一次，答对随机码。重新读取的前五条记录类型、角色和内容一致，新增两条问答，原件未改。此例使用已有压缩段，没有调用摘要模型。离线复测可运行 `python -B test_codex_visible_copy.py`，覆盖换目录重试、分页读取、两端原件和错误参数。
 
 **摘要漏项。** 另一次 `.mindcore/cc-host-lyeqq06o/reverse/` 测试中，原生摘要只描述了“验证码”，省略了合成值。该次输入 24,523、输出 157 个 token。加入 `--compact-require` 后，重用原摘要复测，确认报告缺项、没有创建新目标、没有额外模型调用。检查仅用于公开非敏感文字。
 

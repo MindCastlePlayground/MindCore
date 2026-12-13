@@ -6,6 +6,23 @@ from mindcore import PortableMigration
 from session_flow import SessionFlow
 
 
+def test_explicit_codex_visible_copy():
+    for source in ('codex', 'codex-desktop'):
+        for target in ('dsh', 'trae-ide'):
+            row, = matrix(source, target)
+            assert row['new_branch'] == 'native'
+            assert row['codex_visible_copy'] == '--codex-visible-copy'
+            assert '--destination new --codex-visible-copy' in render([row])
+        takeout, = matrix(source, 'gemini-app')
+        assert not takeout['codex_visible_copy']
+        assert takeout['manual_context']['codex_visible_copy'] == '--codex-visible-copy'
+    assert not matrix('claude-code', 'dsh')[0]['codex_visible_copy']
+    assert not matrix('codex', 'grok-bot')[0]['codex_visible_copy']
+    checked = [r for r in matrix() if r['host_copy_replay']]
+    assert [(r['source'], r['target']) for r in checked] == [('codex-desktop', 'dsh')]
+    assert '两轮问答并续聊' in render(checked)
+
+
 def test_desktop_discovery_distinguishes_browser_shortcut():
     from local_agents import _web_shortcut
     assert _web_shortcut(r'C:\Chrome\User Data\Default\Web Applications\_crx_123\Grok.ico')

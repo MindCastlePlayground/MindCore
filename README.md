@@ -425,7 +425,7 @@ python mindcore.py transfer --from dsh --session $dshId --to codex --compact aft
 
 ## 把续聊内容迁回原会话
 
-**Codex 桌面回迁会写入模型可用的上下文。** [经 Aider 接手后回迁的实测](ACCEPTANCE.md#codex-return)中，原线程和新分支都能回答只出现在回迁材料里的问题。宿主的轮次列表没有单列这部分问答，需要逐条查阅时请保留接手端历史。
+**Codex 回迁有两种显示效果。** 回到原线程或原生分支后，模型能使用新增内容，但宿主轮次列表没有单列这些问答。要逐条查阅，请显式选择下文的公开历史副本。[本机实测](ACCEPTANCE.md#codex-return)覆盖两种效果。
 
 按 ID 读取和回迁 Codex 时，历史文件须位于指定 `CODEX_HOME` 或其关联的 `sessions`、`archived_sessions` 目录中。复制配置后，若索引仍指向原目录，请改用原配置或通过迁移创建独立会话。
 
@@ -456,6 +456,16 @@ python mindcore.py return --migration $transferDir --destination new --backup-di
 **先回 Codex 原会话，再开新分支。** 接手端继续工作后，对同一份迁移记录执行 `return --migration "<迁移目录>" --destination new`。如果迁出时的最后一轮已完成，MindCore 用该轮 ID 定位分支，核对继承的原始字节范围，再写入接手端的累计增量。原线程后来的独立发言留在原线程。同样的增量重试会沿用已建分支。
 
 上次回迁写入的上下文可能没有轮次 ID。此时只有原线程新增部分与接手端增量开头完全一致，才能继承已回迁的部分并补齐后续内容。遇到分叉、原历史变化或客户端无法核对分支边界时，停止追加。原生中断提示保存在快照中，只有客户端明确标为宿主生成的提示才从新迁移的可读历史中排除。
+
+**在 Codex 里逐条查看接手端问答。** 对从 Codex CLI 或 Desktop 迁出的会话执行
+
+```powershell
+python mindcore.py return --migration $transferDir --destination new --codex-visible-copy --backup-dir .mindcore\backups
+```
+
+MindCore 通过 Codex 原生导入接口，把迁出快照的公开正文、压缩段和接手端累计新增问答写入独立会话。它会核对分页历史和模型可读记录。可用 `--branch-home` 指定目标 Codex 数据目录。副本沿用原提供方，不能指定 `--branch-model`。保留迁出快照目录，用相同的项目、数据目录和增量重试会沿用副本 ID。要继续该副本，请用本次回迁目录作为 `call --mode resume --migration` 的参数。
+
+副本不继承原生分支关系，密文、思考签名和工具状态留在原件。它会重新导入迁出时的公开历史，即使交接给对方时只发送了摘要。长会话请预留续聊空间。默认回原 ID 和原生分支都不会自动改用副本。
 
 ### 使用两份快照回迁
 

@@ -822,14 +822,16 @@ class PortableMigration:
         return 0
 
     @staticmethod
-    def import_codex(args, run, target, project, rows, identity, title):
+    def import_codex(args, run, target, project, rows, identity, title, *, staging=None, go_provider=None):
         # Codex's native detector looks at ~/.claude. Point it at an isolated staging home.
-        root = args.backup_dir.resolve() / 'staging'
+        root = staging or args.backup_dir.resolve() / 'staging'
+        if go_provider is None:
+            go_provider = (args.model or '').startswith(Runner.GO_PREFIX)
         home = root / '.claude'
         session, _ = ClaudeSession.import_rows(home, project, rows, identity, title)
         target.mkdir(parents=True, exist_ok=True)
         options = argparse.Namespace(action='import-codex', project=project, source_dir=None, session=session,
-                                     go_provider=(args.model or '').startswith(Runner.GO_PREFIX),
+                                     go_provider=go_provider,
                                      backup_dir=run, codex_home=target, claude_home=home, detection_home=root,
                                      page_size=args.page_size, timeout=args.timeout)
         if Migration.migrate(options):
@@ -1137,6 +1139,8 @@ class PortableMigration:
             args.original = args.migration / 'source' / 'session.json'
         source = SessionFlow.verify(args.original)
         provider = SessionFlow.FORMATS[source['provider']]
+        if getattr(args, 'codex_visible_copy', False) and provider != 'codex':
+            raise ValueError('--codex-visible-copy 只适用于从 Codex 迁出的会话')
         if provider not in ('codex', 'claude', 'opencode', 'cursor', 'grok-agents') and provider not in cls.RETURN_ADAPTERS:
             raise ValueError('此来源尚未支持写回原会话，支持情况见 matrix')
         if source['invalid_lines']:
@@ -1210,7 +1214,10 @@ class PortableMigration:
         rows = delta['records']
         origin = source['native_session_id']
         if provider == 'codex':
-            result = cls.fork_codex(args, source, delta, run, project)
+            if getattr(args, 'codex_visible_copy', False):
+                result = cls.codex_visible_copy(args, source, delta, run, project)
+            else:
+                result = cls.fork_codex(args, source, delta, run, project)
         elif provider == 'opencode':
             if not args.branch_model or not args.allow_projection:
                 raise ValueError('OpenCode 新分支需要 --branch-model provider/model 和 --allow-projection')
@@ -1228,8 +1235,53 @@ class PortableMigration:
         result.update(return_binding(args, source, delta, branch=result))
         result.update(archive)
         Archive.json(run / 'target.json', result)
-        print(f"新分支 {result.get('sessionId') or result['threadId']}，{result['retention']}")
+        if result.get('returnMethod') == 'codex-visible-copy':
+            print(f"Codex 公开历史副本 {result['threadId']}，已核对 {result['verifiedPublicRows']} 条记录。签名、密文与工具状态留在原件。")
+        else:
+            print(f"新分支 {result.get('sessionId') or result['threadId']}，{result['retention']}")
         return 0
+
+    @classmethod
+    def codex_visible_copy(cls, args, source, delta, run, project):
+        """Use the native history importer for a separate, browsable transcript."""
+        import codex_lineage
+        from migration_resume import _content_digest
+        target = (args.branch_home or args.codex_home or
+                  Path(os.environ.get('CODEX_HOME', Path.home() / '.codex'))).resolve()
+        args.codex_home = target
+        origin = source['native_session_id']
+        rows = source['records'] + delta['records']
+        identity = cls.history_digest(['codex-visible-copy-v1', origin, source['raw_sha256'],
+                                       rows, str(target), str(project)])
+        # Codex tracks imports by the staging path. Keep it stable when --backup-dir changes.
+        folder = args.original.resolve().parent / 'copies' / identity
+        checkpoint = folder / 'thread.json'
+        with args.original.with_name(source['raw_file']).open('rb') as stream:
+            go = codex_lineage.uses_go(next((line for line in stream if line.strip()), b'{}'))
+        if not checkpoint.exists():
+            imported = cls.import_codex(args, run, target, project, rows, identity,
+                                        f'MindCore · Codex 回迁副本 · {origin[:8]}',
+                                        staging=folder / 'staging', go_provider=go)
+            Archive.json(checkpoint, {'threadId': imported['threadId']})
+        session = str(UUID(json.loads(checkpoint.read_bytes())['threadId']))
+        if session == origin:
+            raise ValueError('Codex 公开历史副本不能指向原线程')
+        with Codex(target, args.timeout) as codex:
+            current = codex.read(session)
+            path = Codex.rollout_path(target, current['path'])
+            if not Migration.same(current['cwd'], project):
+                raise ValueError('Codex 公开历史副本的项目不匹配')
+            turns, items, _, _ = codex.history(session, args.page_size)
+        expected = cls.codex_messages({'records': rows})
+        if Archive.target_records(items)[:len(expected)] != expected:
+            raise ValueError('Codex 分页记录与公开问答顺序或内容不一致，已保留原会话')
+        projection = SessionFlow.projection(path.read_bytes(), source['provider'])
+        if (projection['native_session_id'] != session or projection['invalid_lines']
+                or _content_digest(projection['records'][:len(rows)]) != _content_digest(rows)):
+            raise ValueError('Codex 副本与接手续聊所需的模型历史不一致')
+        return {'threadId': session, 'path': str(path), 'turns': len(turns),
+                'returnMethod': 'codex-visible-copy', 'verifiedPublicRows': len(rows),
+                'retention': 'portable-row projection; original native state stays in the source'}
 
     @classmethod
     def codex_inherited_count(cls, baseline, inherited, origin, delta):
@@ -1558,6 +1610,8 @@ class Cli:
         merge.add_argument('--project', type=Path, help='新分支的项目目录')
         merge.add_argument('--branch-model', help='OpenCode 或 ZCode 新分支的 provider/model（ZCode 推理级别 high）')
         merge.add_argument('--allow-projection', action='store_true', help='允许新分支只继承正文和压缩段')
+        merge.add_argument('--codex-visible-copy', action='store_true',
+                           help='与 --destination new 一起使用，将公开历史导入独立 Codex 会话，私有状态留在原件')
         return_source = merge.add_mutually_exclusive_group(required=True)
         return_source.add_argument('--migration', type=Path, help='transfer 输出的本次操作记录目录')
         return_source.add_argument('--original', type=Path, help='手动回迁时的 source/session.json')
@@ -1621,6 +1675,8 @@ class Cli:
         if args.action in ('call', 'job'):
             return TaskCLI.execute(args)
         if args.action == 'return':
+            if args.codex_visible_copy and (args.destination != 'new' or args.branch_model):
+                merge.error('--codex-visible-copy 需要 --destination new，沿用原 Codex 提供方，不接受 --branch-model')
             if (args.chat_export or args.takeout_chat) and not args.migration:
                 merge.error('交接后的聊天导出须与 --migration 一同使用')
             if args.destination != 'new' and (args.branch_home or args.project or args.branch_model or args.allow_projection):
