@@ -190,16 +190,11 @@ class AiderSession:
             raw = raw.decode("utf-8", errors="strict")
         if not isinstance(raw, str):
             raise TypeError("Aider history must be text or UTF-8 bytes")
-        rows, portable_rows, source_rows, tail_rows, opaque, invalid = [], [], [], [], 0, []
+        rows, source_rows, returned, opaque, invalid = [], [], {}, 0, []
         identity = native_hint
         raw_lines = raw.splitlines()
         imported_file = cls.HEADER in raw_lines
         end_index = raw_lines.index(cls._IMPORT_END) if imported_file and cls._IMPORT_END in raw_lines else -1
-        native_raw = raw
-        if end_index >= 0:
-            tail_marker = next((index for index in range(end_index + 1, len(raw_lines))
-                                if raw_lines[index].startswith(cls._ROW_PREFIX)), len(raw_lines))
-            native_raw = "\n".join(raw_lines[end_index + 1:tail_marker])
         for line_no, line in enumerate(raw_lines, 1):
             if line.startswith("# mindcore-session: "):
                 try:
@@ -213,15 +208,12 @@ class AiderSession:
                 try:
                     token = line[len(cls._ROW_PREFIX):]
                     row = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
-                    portable_rows.append(row)
-                    (source_rows if end_index < 0 or line_no - 1 < end_index else tail_rows).append(row)
+                    if imported_file and (end_index < 0 or line_no - 1 < end_index):
+                        source_rows.append(row)
+                    else:
+                        returned[line_no] = cls._normalize([row])[0]
                 except (ValueError, TypeError, json.JSONDecodeError):
                     invalid.append(line_no)
-        if portable_rows and not imported_file:
-            marker = next((line_no for line_no, line in enumerate(raw.splitlines())
-                           if line.startswith(cls._ROW_PREFIX)), None)
-            if marker is not None:
-                native_raw = "\n".join(raw.splitlines()[:marker])
 
         # Native Aider transcript parsing: #### introduces user input; ordinary
         # lines until the next prompt are assistant output. Aider's `> ` lines
@@ -238,7 +230,24 @@ class AiderSession:
                     rows.append({"id": f"aider-{len(rows)}", "kind": "message",
                                  "role": "assistant", "text": answer})
             user, assistant, active = [], [], False
-        for line_no, line in enumerate(native_raw.splitlines(), 1):
+        # A native turn can follow any returned block. Skip only its rendered
+        # Markdown, retaining both the portable row and later native messages.
+        skip = end_index + 1
+        for line_no, line in enumerate(raw_lines, 1):
+            if line_no <= skip:
+                continue
+            if line_no in returned:
+                flush()
+                tool_mode = False
+                row = returned[line_no]
+                body = cls._return_body(row, rows[-1] if rows else None)
+                if raw_lines[line_no:line_no + len(body)] != body:
+                    body = cls._return_body(row, None)
+                if raw_lines[line_no:line_no + len(body)] != body:
+                    invalid.append(line_no)
+                skip = line_no + len(body)
+                rows.append(row)
+                continue
             if line.startswith("# "):
                 continue
             if line.startswith("#### "):
@@ -265,11 +274,18 @@ class AiderSession:
                 opaque += 1
                 invalid.append(line_no)
         flush()
-        if imported_file:
-            rows = source_rows + rows + tail_rows
-        else:
-            rows.extend(portable_rows)
-        return identity, rows, opaque, invalid
+        return identity, source_rows + rows, opaque, invalid
+
+    @staticmethod
+    def _return_body(row, previous):
+        parts = row["text"].split("\n")
+        if row["kind"] == "message" and row["role"] == "user":
+            return ["#### " + part if part else "####" for part in parts]
+        if row["kind"] == "compact":
+            return ["#### [MindCore returned summary]", *parts]
+        if not previous or previous.get("role") != "user":
+            return ["#### [MindCore returned assistant response]", *parts]
+        return parts
 
     @staticmethod
     def _is_aider_status(line):
@@ -311,14 +327,7 @@ class AiderSession:
                 encoded = base64.urlsafe_b64encode(json.dumps(row, ensure_ascii=False,
                     separators=(",", ":")).encode("utf-8")).decode("ascii").rstrip("=")
                 row_lines.append(cls._ROW_PREFIX + encoded)
-                if row["kind"] == "message" and row["role"] == "user":
-                    row_lines.extend(("#### " + part) if part else "####" for part in row["text"].split("\n"))
-                else:
-                    if row["kind"] == "compact":
-                        row_lines.append("#### [MindCore returned summary]")
-                    elif i == 0 or delta[i - 1].get("role") != "user":
-                        row_lines.append("#### [MindCore returned assistant response]")
-                    row_lines.extend(row["text"].split("\n"))
+                row_lines.extend(cls._return_body(row, delta[i - 1] if i else None))
                 if parts:
                     parts.append(b"\n")
                     rendered_length += 1

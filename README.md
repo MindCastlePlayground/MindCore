@@ -81,6 +81,18 @@ python mindcore.py call --mode resume --to agy --resume-job-id $($first.job_id) 
 - 续聊模型优先用本次指定的 `--model`，其次沿用上次任务或迁入时登记的模型。`--compact-model` 只负责摘要。Aider 要显式选 `--model opencode-go/kimi-k3` 等 Go 模型。WorkBuddy 和 ZCode 的后台配置目录分别须为独立用户目录下的 `.workbuddy` 和 `.zcode`。ZCode 迁入时用 `--model provider/model` 绑定模型，已有会话须与原生绑定一致。
 - 从 TRAE IDE 或 Gemini App 导出的历史可凭新回执在接收端续聊，源端保持只读。可回迁的来源用同一目录[带回新增问答](#把续聊内容迁回原会话)。回执和源快照请一并保存。
 
+### 回到原会话或新分支后继续
+
+用 `return --migration` 带回对端的新增问答后，把这次生成的 `return-…` 目录传给 `call`。例如从 Kimi Code 迁出后回到 Kimi Code，将 `$back` 指向这次的回迁目录。
+
+```powershell
+python mindcore.py call --mode resume --to kimi-code --migration $back --model opencode-go/kimi-k3 --text '根据带回的审查意见继续'
+```
+
+回原会话时沿用原 ID，回新分支时使用新 ID。请保留回迁目录和首次迁出目录，后者包含原会话快照。入队前会核对项目、会话库、原始历史和带回的内容。OpenCode 原会话还会核对待载入的消息。Codex 分支只读取创建分支时继承的父线程内容，原线程后续的发言不会带入分支。原线程用 OpenCode Go 时，请明确指定对应的 Go 模型。
+
+这条路径适用于有匹配后台执行端和可核实来源库的新回执。旧回执、缺少项目定位的文件或单独提供三个快照执行的回迁，仍可按原来的方式核对会话 ID 后继续。
+
 ### 在 Codex Desktop 内向另一个已打开的线程发任务
 
 这是 Codex 官方工具和 MindCore 配合使用的路径。**发送由桌面宿主完成，MindCore 负责登记、核对和收件。** 需要用户明确授权，发起端须能使用 `read_thread` 和 `send_message_to_thread`，且当前进程有宿主提供的 `CODEX_THREAD_ID`。仅支持本机可读取的目标会话。插件生成命令见 `python mindcore.py plugin --help`。

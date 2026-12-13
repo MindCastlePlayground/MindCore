@@ -136,6 +136,22 @@ class AiderSessionTests(unittest.TestCase):
         self.assertEqual(identity, sid)
         self.assertEqual((rows, opaque, invalid), ([], 0, []))
 
+    def test_return_then_native_chat_then_return_is_chronological(self):
+        sid, path = AiderSession.import_rows(self.home, self.project, self.rows, "source", "Title")
+        expected = [row["text"] for row in self.rows]
+        for turn in (1, 2):
+            returned = [dict(self.rows[0], text=f"back {turn}\nsecond line"),
+                        dict(self.rows[1], text=f"answer {turn}")]
+            AiderSession.return_rows(path, path.read_bytes(), sid, returned)
+            with path.open("ab") as stream:
+                stream.write(f"\n# Aider chat started\n#### local {turn}\n\nreply {turn}\n".encode())
+            expected.extend([row["text"] for row in returned] + [f"local {turn}", f"reply {turn}"])
+            identity, rows, opaque, invalid = AiderSession.parse(path.read_bytes())
+            self.assertEqual((identity, opaque, invalid), (sid, 0, []))
+            self.assertEqual([r["text"] for r in rows], expected)
+        edited = path.read_bytes().replace(b"#### back 1", b"#### edited")
+        self.assertTrue(AiderSession.parse(edited)[3])
+
     def test_source_blocks_traversal_and_accepts_explicit_file(self):
         self.home.mkdir()
         with self.assertRaises(ValueError):

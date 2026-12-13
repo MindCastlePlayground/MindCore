@@ -14,27 +14,21 @@ import tempfile
 import time
 import traceback
 
-from agent_matrix import matrix
-from live_acceptance import ROOT
+from agent_matrix import RECEIPT_DB, continuation_model, matrix
 from mindcore import PortableMigration
 from session_flow import SessionFlow
 from test_compact_matrix import invoke
 from test_receipt_replay import isolated_target, turns
 
-DEFAULT_DB = ROOT / '.mindcore' / 'receipt-matrix.sqlite'
+DEFAULT_DB = RECEIPT_DB
 NATIVE = {'agy', 'agy-desktop'}
 CODEX = {'codex', 'codex-desktop'}
 
 
-def via(target):
-    if target in NATIVE:
-        return 'native'
-    return 'opencode-go/' + ('gpt-6-luna' if target in CODEX else 'kimi-k3')
-
-
 def routes(rows, sources=(), targets=()):
     pairs = [(r['source'], r['target']) for r in rows
-             if r['migration_resume_via'] and not r['migration_resume_replay']
+             if r['migration_resume_via'] and (not r['migration_resume_replay'] or
+                r['migration_resume_replay'].get('evidence') == 'local-checkpoint')
              and (not sources or r['source'] in sources) and (not targets or r['target'] in targets)]
     # Rotate the first source for each client so a broken reader is detected early.
     a = list(dict.fromkeys(s for s, t in pairs))
@@ -50,7 +44,7 @@ def run_case(root, pool, marker, source, target):
                    'zcode': 'profile/.zcode'}.get(target, 'target')
     app = target == 'grok-app'
     agent = 'agy' if target == 'agy-desktop' else target
-    model = None if target in NATIVE or app else via(target)
+    model = None if target in NATIVE or app else continuation_model(target)
     writable = source not in ('gemini-app', 'trae-ide')
     with ExitStack() as stack:
         if not app:
@@ -89,15 +83,30 @@ def worker(root, pool, marker, pair):
     start = time.monotonic()
     error = ''
     with redirect_stdout(StringIO()) as output:
+        case = tempfile.TemporaryDirectory(dir=root, prefix='case-')
         try:
-            with tempfile.TemporaryDirectory(dir=root, prefix='case-') as folder:
-                run_case(Path(folder), pool, marker, *pair)
+            run_case(Path(case.name), pool, marker, *pair)
         except Exception as exc:
             frame = traceback.extract_tb(exc.__traceback__)[-1]
             error = f'{type(exc).__name__}@{Path(frame.filename).name}:{frame.lineno}'
             if isinstance(exc, RuntimeError) and str(exc) in ('worker', 'enqueue'):
                 error += '/' + str(exc)
+        finally:
+            # Windows can briefly retain a handle after a detached worker exits.
+            # The outer temporary root will retry any remaining files at shutdown.
+            for delay in (0, .25, 1, 2):
+                time.sleep(delay)
+                try:
+                    case.cleanup()
+                    break
+                except PermissionError:
+                    continue
+            else:
+                print(f'{pair[0]}->{pair[1]} cleanup deferred until shutdown',
+                      file=sys.stderr, flush=True)
         completed = output.getvalue().count('"step": "recall"')
+        if not error and completed != 2:
+            error = 'missing verified turns'
     return error, round(time.monotonic() - start, 2), completed
 
 
@@ -140,7 +149,7 @@ def schedule(db, pending, executor, submit, workers, *, retry=False):
     total = len(todo)
     started = time.monotonic()
     while todo or active:
-        busy = {pair[1] for pair in active.values()}
+        busy = Counter('agy' if dst in NATIVE else dst for _, dst in active.values())
         for _ in range(len(todo)):
             if len(active) >= workers:
                 break
@@ -149,18 +158,20 @@ def schedule(db, pending, executor, submit, workers, *, retry=False):
             lane = 'agy' if dst in NATIVE else dst
             if lane in blocked:
                 continue
-            if dst in busy or (dst in NATIVE and busy & NATIVE):
+            # ZCode isolates the runtime and SQLite store in each case's own
+            # profile. Do not apply that concurrency to a shared desktop host.
+            if busy[lane] >= (2 if lane == 'zcode' else 1):
                 todo.append(pair)
                 continue
             with db:
                 claim = db.execute("""INSERT INTO checks VALUES (?,?,'running',?,?,0,0,'')
                     ON CONFLICT(src,dst) DO UPDATE SET status='running',started=excluded.started,
                     model=excluded.model,seconds=0,turns=0,error=''
-                    WHERE checks.status='failed' AND ?""", (src, dst, via(dst), time.time(), retry))
+                    WHERE checks.status='failed' AND ?""", (src, dst, continuation_model(dst), time.time(), retry))
             if not claim.rowcount:
                 continue
             active[executor.submit(submit, pair)] = pair
-            busy.add(dst)
+            busy[lane] += 1
         if not active:
             break
         ready, _ = wait(active, timeout=30, return_when=FIRST_COMPLETED)
@@ -185,8 +196,12 @@ def schedule(db, pending, executor, submit, workers, *, retry=False):
             print(f'{done}/{total} {src}->{dst} {status} {seconds}s {error} '
                   f'elapsed={elapsed:.1f}s work={busy_seconds:.1f}s', flush=True)
     elapsed = time.monotonic() - started
-    print(f'passed={done-failures} failed={failures} deferred={total-done} elapsed={elapsed:.1f}s', flush=True)
-    return 0 if done == total and not failures else 1
+    # Another process can finish a pair between planning and claiming it.
+    final = checkpoint(db)
+    remaining = sum(final.get(pair) != 'passed' for pair in pending)
+    print(f'local_passed={done-failures} local_failed={failures} remaining={remaining} '
+          f'elapsed={elapsed:.1f}s', flush=True)
+    return int(bool(remaining))
 
 
 def main():
@@ -228,10 +243,10 @@ def main():
             print('Preparing isolated source stores once', flush=True)
             pool = seed_pool(root, marker)
             with ProcessPoolExecutor(max_workers=args.workers) as executor:
-                result = schedule(db, pending, executor, partial(worker, root, pool, marker), args.workers,
-                                  retry=args.retry_failed)
+                schedule(db, pending, executor, partial(worker, root, pool, marker), args.workers,
+                         retry=args.retry_failed)
             current = checkpoint(db)
-            return result or int(any(current.get(p) != 'passed' for p in selected))
+            return int(any(current.get(p) != 'passed' for p in selected))
 
 
 if __name__ == '__main__':

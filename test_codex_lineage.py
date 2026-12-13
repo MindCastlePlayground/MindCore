@@ -61,6 +61,23 @@ def test_parent_prefixes_and_offline_replay(tmp_path):
         SessionFlow.verify(out / 'session.json')
 
 
+def test_resume_branch_uses_only_the_inherited_part_of_the_parent(tmp_path):
+    parent, child = str(uuid4()), str(uuid4())
+    initial = make_thread(parent, 'at fork')
+    paths = {sid: tmp_path / (sid + '.jsonl') for sid in (parent, child)}
+    paths[parent].write_bytes(initial + b'{"type":"compacted","payload":{"message":"not inherited"}}\n')
+    paths[child].write_bytes(make_thread(child, 'returned', 2, parent, len(initial)))
+    def source(home, sid, timeout, *, profile):
+        assert home == tmp_path and profile == {'command': 'fixture'}
+        return paths[sid], tmp_path, None
+    with patch.object(PortableMigration, 'codex_source', side_effect=source):
+        rows = PortableMigration.target_history(
+            {'provider': 'codex', 'threadId': child},
+            {'targetHome': str(tmp_path), 'project': str(tmp_path)}, 60,
+            resume_profile={'command': 'fixture'})
+    assert [r['text'] for r in rows] == ['at fork', 'returned']
+
+
 def test_missing_or_inconsistent_parent_never_migrates_partial_thread(tmp_path):
     a, b = str(uuid4()), str(uuid4())
     parent = make_thread(a, 'root')

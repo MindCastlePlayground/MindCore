@@ -62,7 +62,12 @@ def queued(root, project, migration, agent, model, previous, config=None, extra_
             raise TimeoutError('worker')
         time.sleep(.5)
     if result['status'] != 'completed':
-        emit(step='worker', status=result['status'])
+        message = (result.get('message') or '').lower()
+        category = next((word for word in ('quota', 'authentication', 'connection', 'timeout',
+                         'model', 'configuration', 'missing', 'malformed', 'prefix', 'no matching',
+                         'no assistant', 'permission', 'history', '超时', '模型', '拒绝', '目录')
+                         if word in message), 'other')
+        emit(step='worker', status=result['status'], category=category)
         raise RuntimeError('worker')
     assert not decoy.exists()
     assert result['model'] == ticket['model'] == model and result['agent'] == agent

@@ -902,6 +902,12 @@ class PortableMigration:
             else:
                 path = Path(receipt['export' if kind == 'opencode' else 'path'])
             raw, hint = SessionFlow.read(path, provider)
+            if kind == 'codex' and resume:
+                import codex_lineage
+                def read_parent(parent_id):
+                    parent, _, _ = cls.codex_source(home, parent_id, timeout, profile=resume_profile)
+                    return SessionFlow.read(parent, provider)[0]
+                raw, hint, _ = codex_lineage.resolve(raw, read_parent)
         if resume and (not actual_project or Path(actual_project).resolve(strict=True) != Path(locator['project'])):
             raise ValueError('目标会话的原生项目与迁移回执不一致')
         native = SessionFlow.projection(raw, provider, hint, claude_version=locator.get(
@@ -1132,11 +1138,13 @@ class PortableMigration:
         run = cls.return_directory(args)
         original = args.original.with_name(source['raw_file']).read_bytes()
         session = delta['resume']['session_id']
+        from migration_resume import return_binding
+        binding = return_binding(args, source, delta)
         if provider == 'opencode':
             rows = delta['records']
             delivery = OpenCodeSession.return_rows(args.opencode_home, original, session, rows, run, args.timeout,
                                                    args.opencode_cli, getattr(args, 'original_opencode_db', None))
-            Archive.json(run / 'target.json', {'sessionId': session, 'modelContextRows': len(rows),
+            Archive.json(run / 'target.json', {**binding, 'sessionId': session, 'modelContextRows': len(rows),
                                                'delivery': delivery,
                                                'previousHistorySha256': source['raw_sha256']})
             state = '已入队，原会话下次发言时载入' if delivery['state'] == 'queued' else '已载入原会话历史'
@@ -1159,16 +1167,16 @@ class PortableMigration:
         if provider in cls.RETURN_ADAPTERS:
             rows = delta['records']
             path = cls.RETURN_ADAPTERS[provider].return_rows(args.original_file, original, session, rows, run)
-            Archive.json(run / 'target.json', {'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows),
+            Archive.json(run / 'target.json', {**binding, 'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows),
                                                'previousHistorySha256': source['raw_sha256']})
             print(f'原会话 {session} 已收到 {len(rows)} 项续聊记录')
             return 0
         session = str(UUID(session))
         if provider == 'claude':
-            return cls.return_to_claude(args.original_file, run, original, session, delta['records'])
+            return cls.return_to_claude(args.original_file, run, original, session, delta['records'], binding)
         home = args.codex_home or Path(os.environ.get('CODEX_HOME', Path.home() / '.codex'))
         args.codex_home = home.resolve(strict=True)
-        return cls.return_to_codex(args, run, original, session, delta, source['raw_sha256'])
+        return cls.return_to_codex(args, run, original, session, delta, source['raw_sha256'], binding)
 
     @classmethod
     def return_branch(cls, args, source, provider, delta):
@@ -1197,6 +1205,8 @@ class PortableMigration:
             result = branch(args, source, rows, run, project)
         result.update(provider=source['provider'], sourceSessionId=origin, destination='new',
                       originalSha256=source['raw_sha256'], deltaRows=len(rows), project=str(project))
+        from migration_resume import return_binding
+        result.update(return_binding(args, source, delta, branch=result))
         Archive.json(run / 'target.json', result)
         print(f"新分支 {result.get('sessionId') or result['threadId']}，{result['retention']}")
         return 0
@@ -1213,13 +1223,18 @@ class PortableMigration:
         if not checkpoint.exists():
             origin = source['native_session_id']
             path, _, _ = cls.codex_source(args.codex_home, origin, args.timeout)
-            if hashlib.sha256(path.read_bytes()).hexdigest() != source['raw_sha256']:
+            import codex_lineage
+            parent_raw = path.read_bytes()
+            if hashlib.sha256(parent_raw).hexdigest() != source['raw_sha256']:
                 raise ValueError('Codex 原线程在迁出后有变化，无法按出发时的记录原生分支')
             try:
                 folder.mkdir()
             except FileExistsError:
                 raise ValueError('上次分支结果尚未确认，请先核对 Codex 线程，未重复创建') from None
-            with Codex(args.codex_home, args.timeout) as codex:
+            server = Codex(args.codex_home, args.timeout)
+            if codex_lineage.uses_go(parent_raw):
+                server.options = Runner.CODEX_GO
+            with server as codex:
                 thread = codex.call('thread/fork', {'threadId': origin, 'cwd': str(project),
                                                     'excludeTurns': True})['thread']
             if thread['id'] == source['native_session_id']:
@@ -1249,7 +1264,7 @@ class PortableMigration:
         return {'threadId': session, 'path': str(path), 'retention': 'native-fork (sealed fields unverified)'}
 
     @staticmethod
-    def return_to_claude(path, run, original, session, rows):
+    def return_to_claude(path, run, original, session, rows, binding=None):
         if path.name != f'{session}.jsonl' or path.is_symlink():
             raise ValueError('请指定由原会话 ID 命名的 Claude JSONL 文件')
         path = path.resolve(strict=True)
@@ -1282,14 +1297,14 @@ class PortableMigration:
         after = path.read_bytes()
         if not after.startswith(before) or not ClaudeSession.has_suffix(after[len(original):], entries):
             raise ValueError('Claude 回迁后的历史核对失败，详见迁回前的备份')
-        Archive.json(run / 'target.json', {'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows),
+        Archive.json(run / 'target.json', {**(binding or {}), 'sessionId': session, 'path': str(path), 'textAndCompactRows': len(rows),
                                           'appendedRows': len(entries) - previous,
                                           'previousHistorySha256': hashlib.sha256(original).hexdigest()})
         print(f'原 Claude 会话 {session} 本次追加 {len(entries) - previous} 项，累计回迁 {len(rows)} 项续聊记录')
         return 0
 
     @classmethod
-    def return_to_codex(cls, args, run, original, session, delta, original_digest):
+    def return_to_codex(cls, args, run, original, session, delta, original_digest, binding=None):
         expected = []
         for row in delta['records']:
             role, text = row['role'], row['text']
@@ -1302,7 +1317,11 @@ class PortableMigration:
         digest = hashlib.sha256(json.dumps(delta, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
         legacy = [('user', f'以下是从另一 Agent 迁回的会话增量（{digest[:16]}）\n\n' + SessionFlow.context(delta))]
         appended = 0
-        with Codex(args.codex_home, args.timeout) as codex:
+        import codex_lineage
+        server = Codex(args.codex_home, args.timeout)
+        if codex_lineage.uses_go(original):
+            server.options = Runner.CODEX_GO
+        with server as codex:
             thread = codex.read(session)
             if thread['status']['type'] == 'active' or not thread['path']:
                 raise ValueError('Codex 原会话正在运行或缺少本地历史文件')
@@ -1326,7 +1345,7 @@ class PortableMigration:
         saved = cls.codex_return_suffix(after[len(original):], session, len(expected)) if after.startswith(original) else []
         if saved != expected and saved[:1] != legacy:
             raise ValueError('磁盘历史核对失败，详见迁回前的备份')
-        Archive.json(run / 'target.json', {'threadId': session, 'modelContextRows': len(delta['records']),
+        Archive.json(run / 'target.json', {**(binding or {}), 'threadId': session, 'modelContextRows': len(delta['records']),
                                           'previousHistorySha256': original_digest})
         print(f'原 Codex 会话 {session} 本次追加 {appended} 项，累计回迁 {len(expected)} 项续聊上下文')
         return 0

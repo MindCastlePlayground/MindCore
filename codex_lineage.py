@@ -16,6 +16,10 @@ def _header(raw):
     return {}
 
 
+def uses_go(raw):
+    return (_header(raw).get('payload') or {}).get('model_provider') == 'mindcore_go'
+
+
 def resolve(raw, parent_reader):
     """Return effective bytes, child ID and nearest-to-oldest native parent prefixes."""
     current = _header(raw)

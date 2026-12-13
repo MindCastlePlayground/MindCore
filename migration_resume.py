@@ -1,4 +1,4 @@
-"""Bind a background continuation to the receiving side of a local transfer."""
+"""Bind a background continuation to the exact session named by a transfer or return."""
 
 import hashlib
 import json
@@ -18,6 +18,66 @@ def _directory(value):
     if not directory.is_dir() or directory != Path(value):
         raise AgentError('迁移时的项目或会话目录已改变')
     return directory
+
+
+def _content_digest(rows):
+    # A new native branch assigns different row IDs even when it keeps every turn.
+    values = [(row['kind'], row['role'], row['text']) for row in rows]
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode('utf-8')).hexdigest()
+
+
+def return_binding(args, source, delta, *, branch=None):
+    """Record the original project and store without copying conversation data."""
+    provider = source['provider']
+    if not args.migration or not receipt_runners(provider):
+        return {}
+    from session_branch import _branch_home
+    kind = SessionFlow.FORMATS[provider]
+    locator = json.loads((args.migration / 'target.json').read_bytes())['returnPoint']
+    project = branch.get('project') if branch else locator.get('originalProject') or locator.get('project')
+    if not project:
+        return {}
+    rows = source['records'] + delta['records']
+    point = {'project': str(project), 'originalSha256': source['raw_sha256'],
+             'originalRowCount': len(source['records']), 'rowCount': len(rows),
+             'prefixSha256': _content_digest(rows), 'sourceSnapshot': str(args.original.resolve())}
+    result = {'sourceProvider': provider, 'provider': provider, 'sourceSessionId': source['native_session_id'],
+              'destination': 'new' if branch else 'original',
+              'projectMapping': {'primary': str(project)}, 'resumePoint': point}
+    if kind == 'codex':
+        home = args.codex_home
+        # The source model is not the one chosen for the intermediate client.
+        from codex_lineage import uses_go
+        with args.original.with_name(source['raw_file']).open('rb') as stream:
+            go = uses_go(next((line for line in stream if line.strip()), b'{}'))
+        if go:
+            point['codexProvider'] = 'mindcore_go'
+    elif kind == 'opencode':
+        home = (args.branch_home if branch else None) or args.opencode_home
+        if not home:
+            database = locator.get('originalOpenCodeDb')
+            if not database:
+                return {}
+            result['database'] = point['targetOpenCodeDb'] = database
+        if args.opencode_cli:
+            point['opencodeCli'] = str(args.opencode_cli.resolve())
+    else:
+        try:
+            home = _branch_home(args, kind)
+        except (ValueError, OSError):
+            # Some legacy file-only exports have no discoverable native store.
+            return {}
+    if home:
+        point['targetHome'] = str(home.resolve())
+    if kind == 'claude':
+        point['claudeProjection'] = SessionFlow.CLAUDE_PROJECTION
+    if kind == 'grok-app':
+        from grok_app import GrokAppHistory
+        sid = branch['sessionId'] if branch else source['native_session_id']
+        result['agentSessionId'] = GrokAppHistory.entry(home, sid)['agentSessionId']
+    if branch and args.branch_model and kind in ('opencode', 'zcode'):
+        result['requestedModel'] = args.branch_model
+    return result
 
 
 class MigrationResume:
@@ -49,6 +109,11 @@ class MigrationResume:
         self.session = receipt['threadId' if self.kind == 'codex' else 'sessionId']
         if not isinstance(self.session, str) or not self.session:
             raise AgentError('回执缺少迁入会话 ID')
+        self.returned = receipt.get('destination') in ('original', 'new')
+        if self.returned:
+            if (receipt['provider'] != receipt['sourceProvider'] or
+                    (self.session == receipt['sourceSessionId']) != (receipt['destination'] == 'original')):
+                raise AgentError('回迁去向和会话 ID 不一致')
         self.home = None
         self.database = None
         if self.kind == 'opencode' and self.point.get('targetOpenCodeDb'):
@@ -67,8 +132,11 @@ class MigrationResume:
 
     def verify(self, profile):
         from mindcore import PortableMigration
-        source = SessionFlow.verify(self.folder / 'source' / 'session.json')
         point = self.point
+        snapshot = Path(point['sourceSnapshot']) if self.returned else self.folder / 'source' / 'session.json'
+        if not snapshot.is_absolute():
+            raise AgentError('回迁回执缺少原始快照路径')
+        source = SessionFlow.verify(snapshot)
         if (source['provider'] != self.receipt['sourceProvider']
                 or source['native_session_id'] != self.receipt['sourceSessionId']
                 or source['raw_sha256'] != point['originalSha256']
@@ -78,8 +146,43 @@ class MigrationResume:
         cli = profile['command'] if self.kind == 'opencode' else None
         if cli and point.get('opencodeCli') and Path(cli).resolve() != Path(point['opencodeCli']):
             raise AgentError('当前 OpenCode 启动程序与迁移时不同，请在本地配置中指定同一程序')
-        rows = PortableMigration.target_history(self.receipt, point, 60, opencode_cli=cli, resume_profile=profile)
-        PortableMigration.verify_prefix(rows, point)
+        if self.returned and self.kind == 'opencode' and self.receipt['destination'] == 'original':
+            rows = self._opencode_return(cli, profile)
+        else:
+            rows = PortableMigration.target_history(self.receipt, point, 60, opencode_cli=cli, resume_profile=profile)
+        if self.returned:
+            count = point['rowCount']
+            if (type(count) is not int or count <= len(source['records']) or len(rows) < count
+                    or _content_digest(rows[:count]) != point['prefixSha256']
+                    or _content_digest(rows[:len(source['records'])]) != _content_digest(source['records'])):
+                raise AgentError('回迁后的原始历史或新增问答与回执不一致')
+        else:
+            PortableMigration.verify_prefix(rows, point)
+
+    def _opencode_return(self, cli, profile):
+        import re
+        if not re.fullmatch(r'ses_[A-Za-z0-9]+', self.session):
+            raise AgentError('OpenCode 回迁会话 ID 无效')
+        with OpenCodeSession._server(cli, Runner.environment(profile), self.project, 60) as server:
+            waiting = OpenCodeSession._request(server, 60, f'/api/session/{self.session}/inbox')
+            export = OpenCodeSession._request(server, 60, f'/api/experimental/session/{self.session}/export?sanitize=false')
+        info = export['info']
+        location = info.get('location') or export.get('location') or {}
+        if (info['id'] != self.session or _directory(location.get('directory') or info.get('directory')) != self.project
+                or info.get('revert')):
+            raise AgentError('OpenCode 回迁项目或会话已改变')
+        messages = export['messages']
+        settled = {m.get('id') for m in messages}
+        for item in waiting:
+            if item['id'] in settled:
+                continue
+            body = item.get('payload', item)
+            if item['type'] != 'synthetic' or (body.get('metadata') or {}).get('source') != SessionFlow.OPENCODE_RETURN:
+                raise AgentError('OpenCode 原会话另有排队输入，请先核对')
+            messages.append({**body, 'type': 'synthetic', 'id': item['id']})
+        if not any(m.get('id') == self.receipt['delivery']['messageId'] and m['type'] == 'synthetic' for m in messages):
+            raise AgentError('OpenCode 回迁内容已不在原会话或队列中')
+        return SessionFlow.opencode(json.dumps(export).encode())[1]
 
     def profile(self, settings, model=None):
         if settings['transport'] != Runner.DEFAULTS[self.agent]['transport']:
@@ -123,8 +226,11 @@ class MigrationResume:
         requested = self.receipt.get('requestedModel')
         if requested is not None and not isinstance(requested, str):
             raise AgentError('回执中的模型 ID 无效')
-        if self.kind == 'codex' and go != (requested or '').startswith(Runner.GO_PREFIX):
-            raise AgentError('Codex 的续聊提供方须与迁入时一致，请检查 --model')
+        if self.kind == 'codex':
+            bound_go = self.point.get('codexProvider') == 'mindcore_go' if self.returned else (
+                requested or '').startswith(Runner.GO_PREFIX)
+            if go != bound_go:
+                raise AgentError('Codex 的续聊提供方须与迁入时一致，请检查 --model')
         if self.kind == 'aider' and not go:
             raise AgentError('Aider 续聊需要 --model opencode-go/<模型 ID>')
         if self.kind in ('zcode', 'workbuddy') and not selected:

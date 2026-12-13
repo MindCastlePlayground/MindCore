@@ -46,6 +46,41 @@ def _transfer(root, target, directory=None):
     return project, target_home, migration, receipt
 
 
+@pytest.mark.parametrize("destination", ["original", "new"])
+def test_return_receipt_binds_project_store_and_delta(tmp_path, destination):
+    _, _, migration, receipt = _transfer(tmp_path, "dsh")
+    path = Path(receipt["path"])
+    delta = [SessionFlow.row("u", "user", "Follow-up question"),
+             SessionFlow.row("a", "assistant", "Follow-up answer")]
+    backup = tmp_path / "backup"
+    backup.mkdir()
+    DshSession.return_rows(path, path.read_bytes(), receipt["sessionId"], delta, backup)
+    home = tmp_path / ("source-home" if destination == "original" else "branch-home")
+    extra = ["--branch-home", home, "--allow-projection"] if destination == "new" else []
+    assert _cli("return", "--migration", migration, "--backup-dir", tmp_path / "back",
+                "--destination", destination, *extra) == 0
+    back, = (tmp_path / "back").glob("return-*")
+    returned = json.loads((back / "target.json").read_bytes())
+    assert (returned["sessionId"] == receipt["sourceSessionId"]) == (destination == "original")
+    command = ("call", "--state", tmp_path / "jobs.sqlite", "--mode", "resume",
+               "--to", "dsh", "--migration", back, "--text", "continue")
+    with (patch.object(Runner, "executable", return_value=sys.executable),
+          patch.object(Server, "enqueue", return_value={"job_id": "fixture", "status": "queued"}) as enqueue):
+        assert _cli(*command) == 0
+        spec = enqueue.call_args.args[1]
+        assert spec["resume_session"] == returned["sessionId"]
+        assert Path(spec["cwd"]) == tmp_path / "source-project"
+        assert Path(spec["profile"]["env"]["DSH_HOME"]) == home
+        log = Path(returned["path"])
+        zstd = DshSession._zstd()
+        records = DshSession._decode(log.read_bytes(), zstd)
+        last = [record for record in records if record["type"] == "user/message"][-1]
+        last["data"]["content"][0]["text"] = "Changed after return"
+        log.write_bytes(DshSession._encode(records, zstd))
+        assert _cli(*command) == 1
+        enqueue.assert_called_once()
+
+
 @pytest.mark.parametrize(("target", "agent"), [("dsh", "dsh"), ("agy-desktop", "agy")])
 def test_call_resumes_migration_target_in_receipt_project_and_store(tmp_path, monkeypatch, target, agent):
     project, target_home, migration, receipt = _transfer(tmp_path, target)
