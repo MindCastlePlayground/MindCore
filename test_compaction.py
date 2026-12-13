@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent_runner import Runner
+from agent_runner import AgentError, NativeCli, Runner
 from claude_session import ClaudeSession
 from compaction import Compaction, TextTurn, cost, measure, pieces
 from mindcore import Cli
@@ -21,6 +21,35 @@ def options(root, *extra):
     args.provider, args.target = 'claude-code', 'dsh'
     args.backup_dir, args.timeout = root, 10
     return args
+
+
+@pytest.mark.parametrize('agent', ['codex', 'codex-desktop'])
+def test_codex_temp_summary_uses_only_optional_overrides(tmp_path, agent):
+    config = tmp_path / 'config.toml'
+    contents = ('model_provider="custom"\n[mcp_servers.optional-1]\ncommand="example"\n'
+                '[mcp_servers.optional-1.env]\nDEMO="placeholder"\n'
+                '[mcp_servers.essential]\nrequired=true\n[mcp_servers.off]\nenabled=false\n'
+                '[mcp_servers."dotted.name"]\n')
+    config.write_text(contents, encoding='utf-8-sig')
+    profile = dict(Runner.DEFAULTS[agent], store_paths={'CODEX_HOME': str(tmp_path)})
+    job = dict(job_id='compaction', profile=profile, agent=agent, model='selected', text_only=True)
+    cli = NativeCli(job, None)
+    flags = cli.args()
+    assert flags[:5] == ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral']
+    assert flags[5:8] == ['--json', '--model', 'selected']
+    assert flags[8:] == ['--disable', 'apps', '--disable', 'plugins', '--disable', 'memories',
+                         '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'multi_agent',
+                         '-c', 'mcp_servers.optional-1.enabled=false', '-']
+    assert config.read_text(encoding='utf-8-sig') == contents
+    config.write_text('malformed = placeholder', encoding='utf-8')
+    with pytest.raises(AgentError, match='config.toml') as error:
+        cli.args()
+    assert 'placeholder' not in str(error.value)
+    job['text_only'] = False
+    for sid in (None, 'existing'):
+        job['resume_session'] = sid
+        assert cli.args() == ['exec', '--sandbox', 'workspace-write', *(['resume', sid] if sid else []),
+                              '--json', '--model', 'selected', '-']
 
 
 @pytest.mark.parametrize('target', ['codex', 'codex-desktop', 'claude-code', 'claude-desktop'])

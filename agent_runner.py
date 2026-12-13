@@ -1,10 +1,12 @@
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import threading
 import time
+import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -488,6 +490,28 @@ class NativeCli:
         self.job, self.store = job, store
         self.identity = job['job_id']
 
+    def codex_summary_flags(self):
+        # Only the disposable summary reads untrusted history. Keep the selected
+        # account, provider, rules and mandatory servers in the original profile.
+        flags = []
+        for feature in ('apps', 'plugins', 'memories', 'shell_tool', 'unified_exec', 'multi_agent'):
+            flags.extend(('--disable', feature))
+        home = Runner.environment(self.job['profile']).get('CODEX_HOME')
+        config = (Path(home) if home else Path.home() / '.codex') / 'config.toml'
+        try:
+            servers = tomllib.loads(config.read_text(encoding='utf-8-sig')).get('mcp_servers', {})
+        except FileNotFoundError:
+            return flags
+        except (OSError, ValueError):
+            raise AgentError('无法读取 Codex 摘要配置，请检查 config.toml') from None
+        if not isinstance(servers, dict):
+            raise AgentError('Codex 配置的 mcp_servers 应为表')
+        for name, server in servers.items():
+            if (isinstance(server, dict) and server.get('enabled', True) and not server.get('required')
+                    and re.fullmatch(r'[A-Za-z0-9_-]+', name)):
+                flags.extend(('-c', f'mcp_servers.{name}.enabled=false'))
+        return flags
+
     def args(self):
         session, model = self.job.get('resume_session'), self.job.get('model')
         text_only = self.job.get('text_only')
@@ -497,7 +521,8 @@ class NativeCli:
                     '--effort', 'medium', *(['--resume', session] if session else [])]
         access = ['read-only', '--skip-git-repo-check', '--ephemeral'] if text_only else ['workspace-write']
         return ['exec', '--sandbox', *access, *(['resume', session] if session else []),
-                '--json', *(['--model', model] if model else []), '-']
+                '--json', *(['--model', model] if model else []),
+                *(self.codex_summary_flags() if text_only and not session else []), '-']
 
     @staticmethod
     def failure(output, errors):
