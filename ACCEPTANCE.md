@@ -36,7 +36,15 @@
 
 队列有空位就会派发下一个可运行的方向。单个调度进程中，独立配置的 ZCode 可并行两路，其余目标各一路，两个 agy 入口共用一路。连续失败两次会暂停该目标，其他目标继续。重新启动会跳过通过、失败及仍标为运行中的记录。修复后可用 `--retry-failed` 重试失败项，可能再次计费。进程中断留下的运行中记录须先核实，避免重复发送。临时文件被 Windows 短暂占用时，单独重试清理。可在启动进程前把 `TEMP` 和 `TMP` 指向空间充足的临时目录。
 
-**回迁后凭回执继续。** `python -B test_return_resume.py` 用 17 个入口经 DSH 中转，返回原会话和新分支，合计 34/34 组项目、身份与历史核对通过。ZCode 原库样本未绑定模型，只核对回迁记录。用 `--run-billable` 另验 DSH、OpenCode、Kimi Code 和 Aider，追加 `--source codex` 可单验 Codex。5 个入口共 10/10 组真实续聊通过。口令只在中转会话中出现，返回后使用回迁目录提问，核对答复、原会话或分支身份，再重新校验历史。Codex 使用 Go gpt-6-luna，其他四个使用 Go kimi-k3，其中 DSH 通过隔离测试网关访问。OpenCode 原会话从输入队列载入，Codex 分支读取父线程在分支点之前的记录，Aider 另验两次回迁与原生对话交替出现的顺序。
+**回迁后真实续聊通过 34/34 项。** 17 个入口分别经 DSH 中转，回原会话和新分支各问一次。随机口令只写入中转会话的新增问答。回迁后，后台任务凭回迁目录定位项目、会话库及原 ID 或新分支，答对口令后再从原生库读回完整历史和最后一问一答。OpenCode 原会话从输入队列载入，Codex 分支读取父线程在分支点之前的记录。Grok App 用隔离宿主打开原会话，新分支用单独的库。此处只覆盖 DSH 中转，不能据此外推其他中转端或桌面窗口可见性。
+
+| 实际推理通道 | 回迁入口 | 通过 |
+|---|---|---:|
+| agy 原生 ACP | agy、Antigravity Desktop 独立库 | 4/4 |
+| 直连 OpenCode Go | Codex CLI 和 Desktop 使用 gpt-6-luna。OpenCode、Kimi 的 CLI 和 Desktop 及 Aider 使用 kimi-k3 | 14/14 |
+| 隔离测试网关连接 Go kimi-k3 | Claude Code、Claude Desktop、DSH CLI 和 Desktop、Grok Build CLI、Grok App、WorkBuddy、ZCode | 16/16 |
+
+`python -B test_return_resume.py` 只检查项目、身份和历史，34/34 通过。要重新调用模型，运行 `python -B test_return_resume.py --run-billable --all-local --workers 6 --state .mindcore/return-checks.sqlite`。复用同一进度库可跳过已通过项，另加 `--retry-failed` 重试失败项。单项可将 `--all-local` 换成 `--source agy-desktop --destination original`。进度库与迁入双轮测试分开保存。`matrix --local` 的 `return_resume_replay` 按中转方向标记上述实测。
 
 **离线检查。** `python -B test_compact_matrix.py --offline --workers 8` 通过 880/880 个存储组合，覆盖 440 个方向的迁前和迁后压缩。22 个来源可向 17 个有后台续聊入口的目标迁移，共 374 个方向。5 个桌面目标还可以显式选择配对的 CLI，因此每种压缩时机有 484 种执行选择，两种时机合计 968 次。测试运行实际 CLI，在入队前拦截任务，核对执行端、项目、会话 ID 或历史文件、模型和会话库目录。覆盖 16 个不同执行端，未调用模型或打开窗口。调整模型与历史检查后，另用 Gemini App 迁前压缩复测 Codex Desktop、OpenCode Desktop、Aider、ZCode、Kimi Desktop，5/5 通过。
 

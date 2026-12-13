@@ -77,6 +77,7 @@ python mindcore.py call --mode resume --to agy --resume-job-id $($first.job_id) 
 ```
 
 - 用 `matrix --local --from <来源> --to <迁入端>` 查“回执续聊”列。`migration_resume_via` 列出可填入 `call --to` 的执行端。`—` 表示没有这条后台接手路径。Grok Build IDE、Agents Window 和 Void 可以接收历史，需在各自客户端继续。
+- 回到来源端后，查看同一行的“回迁后续聊”列（`return_resume_via`），把 `--migration` 指向本次回迁目录。例如 agy-desktop 迁往 DSH 时选 `--to dsh`，回迁后选 `--to agy`。两次分别使用迁入和回迁的回执。`return_resume_replay` 单独记录回到原会话及新分支后读到新增内容的实测结果。
 - 入队前核对原始快照、目标项目、原生会话库、会话 ID 或历史文件，以及迁入时的历史前缀。后续任务还核对回执内容。显式 `--cwd`、启动配置与回执冲突，或旧回执缺少必要信息时停止。可另行核实原生 ID 后使用 `--session`。`--migration` 与 `--session`、`--resume-job-id`、`--handoff` 互斥，只用于 `resume`。需要向已打开的窗口发消息时另选 `live`。
 - 续聊模型优先用本次指定的 `--model`，其次沿用上次任务或迁入时登记的模型。`--compact-model` 只负责摘要。Aider 要显式选 `--model opencode-go/kimi-k3` 等 Go 模型。WorkBuddy 和 ZCode 的后台配置目录分别须为独立用户目录下的 `.workbuddy` 和 `.zcode`。ZCode 迁入时用 `--model provider/model` 绑定模型，已有会话须与原生绑定一致。
 - 从 TRAE IDE 或 Gemini App 导出的历史可凭新回执在接收端续聊，源端保持只读。可回迁的来源用同一目录[带回新增问答](#把续聊内容迁回原会话)。回执和源快照请一并保存。

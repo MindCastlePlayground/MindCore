@@ -30,6 +30,26 @@ def test_migration_resume_requires_import_and_explicit_executor():
         assert matrix('unknown', 'dsh', local=True)[0]['migration_resume_via'] == []
 
 
+def test_return_resume_uses_source_runtime_and_separate_evidence():
+    from test_return_resume import SOURCES
+    tested = [row for row in matrix() if row['return_resume_replay']]
+    assert {(row['source'], row['target']) for row in tested} == {(s, 'dsh') for s in SOURCES}
+    for row in tested:
+        proof = row['return_resume_replay']
+        assert proof['executor'] in row['return_resume_via']
+        assert proof['destinations'] == ['original', 'new']
+        assert proof['delta_recalled']
+    assert '原会话及分支' in render(tested)
+    assert matrix('agy-desktop', 'dsh')[0]['return_resume_via'] == ['agy']
+    assert matrix('dsh', 'agy-desktop')[0]['return_resume_via'] == ['dsh']
+    assert not matrix('dsh', 'agy-desktop')[0]['return_resume_replay']
+    for source, target in [('gemini-app', 'dsh'), ('trae-ide', 'dsh'), ('void', 'dsh'),
+                           ('grok-ide', 'dsh'), ('codex', 'grok-bot')]:
+        assert not matrix(source, target)[0]['return_resume_via']
+    with patch('agent_matrix.inventory', return_value={'agy-desktop': {}, 'dsh': {}}):
+        assert not matrix('agy-desktop', 'dsh', local=True)[0]['return_resume_via']
+
+
 def test_receipt_replay_documents_only_the_tested_direction_and_store():
     tested = [r for r in matrix() if r['migration_resume_replay']]
     assert len(tested) == 23

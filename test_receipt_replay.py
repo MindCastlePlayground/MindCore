@@ -215,10 +215,11 @@ def exercise(root, source, target, mode, provider, model, project, home, marker,
         emit(step='branch', exactHistory=True, distinctId=True, idempotent=True)
 
 
-def turns(root, project, migration, receipt, point, initial, marker, agent, model, server, config, env):
+def turns(root, project, migration, receipt, point, initial, marker, agent, model, server, config, env,
+          *, returned=None):
     previous = None
     expected = [(r['role'] or ('user' if agent == 'grok-app' else 'assistant'), r['text']) for r in initial]
-    for index in (1, 2):
+    for index in ((1,) if returned else (1, 2)):
         if agent in GATEWAYS:
             server.expected = expected + [('user', QUESTION)]
             server.reply = None
@@ -245,7 +246,11 @@ def turns(root, project, migration, receipt, point, initial, marker, agent, mode
         assert result['session_id'] == (receipt.get('sessionId') or receipt['threadId'])
         assert result['reply'].strip() == marker
         previous = result['job_id']
-        if agent == 'grok-app':
+        if returned:
+            profile = returned.profile(Runner.DEFAULTS[agent], returned.model(model))
+            current = PortableMigration.target_history(receipt, point, 60, resume_profile=profile)
+            assert [(r['role'], r['text']) for r in current[:-2]] == expected
+        elif agent == 'grok-app':
             from grok_app import GrokAppHistory
             sid = receipt['sessionId']
             raw = GrokAppHistory.source(Path(point['targetHome']), sid, active=True)[0]

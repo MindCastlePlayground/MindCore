@@ -78,6 +78,12 @@ EXACT_REPLAYS = {
 }
 LOOPBACK_REPLAY_TARGETS = {'claude-code', 'claude-desktop', 'dsh', 'dsh-desktop',
                            'workbuddy', 'zcode', 'grok-app', 'grok'}
+# The verification code was introduced only after transfer to DSH.
+RETURN_REPLAYS_VIA_DSH = {
+    'claude-code', 'claude-desktop', 'dsh', 'dsh-desktop', 'workbuddy', 'zcode', 'grok-app', 'grok',
+    'agy', 'agy-desktop', 'codex', 'codex-desktop', 'kimi-code', 'kimi-desktop',
+    'opencode', 'opencode-desktop', 'aider',
+}
 RECEIPT_REPLAYS = {
     # (source, destination): (compression, summary model, continuation model)
     ('claude-code', 'agy'): ('after', 'native', 'native'),
@@ -143,6 +149,20 @@ def receipt_runners(target):
     if not isinstance(target, str) or target not in Runner.DEFAULTS:
         return ()
     return (target, DESKTOP_RUNTIME[target]) if target in DESKTOP_RUNTIME else (target,)
+
+
+def return_replay(source, target):
+    if target != 'dsh' or source not in RETURN_REPLAYS_VIA_DSH:
+        return None
+    model = continuation_model(source)
+    return {
+        'date': '2026-12-13', 'scope': 'isolated-background', 'via': target,
+        'executor': 'agy' if source == 'agy-desktop' else source,
+        'destinations': ['original', 'new'], 'turns_per_destination': 1,
+        'continuation_model': model, 'delta_recalled': True,
+        'inference_via': 'test-loopback' if source in LOOPBACK_REPLAY_TARGETS else
+                         ('native' if model == 'native' else 'opencode-go'),
+    }
 
 
 def matrix(source=None, target=None, *, local=False):
@@ -240,6 +260,9 @@ def matrix(source=None, target=None, *, local=False):
                 'migration_resume_via': [name for name in receipt_runners(dst)
                                          if name in runtimes] if can_import else [],
                 'migration_resume_replay': receipt_replay(src, dst, checks.get((src, dst)) if can_import else None),
+                'return_resume_via': [name for name in receipt_runners(src)
+                                      if name in runtimes] if returning else [],
+                'return_resume_replay': return_replay(src, dst),
                 'source_storage': source_storage,
                 'target_storage': target_storage,
                 'return_mode': ('opencode:queue' if source_storage == 'opencode' else 'append') if returning else None,
@@ -353,8 +376,14 @@ def render(rows):
         eligible = [r for r in rows if r.get('migration_resume_via')]
         verified = sum(bool(r.get('migration_resume_replay')) for r in eligible)
         lines.append(f'回执续聊已实测 {verified}/{len(eligible)} 个方向，每个方向两轮。')
+    if any(r.get('return_resume_via') for r in rows):
+        lines.append('“回迁后续聊”列出回到来源端后可选的 --to。请用 --migration 指定回迁目录。')
+        tested = sum(bool(r.get('return_resume_replay')) for r in rows)
+        if tested:
+            lines.append(f'经 DSH 中转的 {tested} 个来源已分别在原会话和新分支答对新增口令。')
     headers = ('来源', '目标', '迁移', '回迁', '新建', '续接', '原位', '双端协作', '后台协议',
-               '迁前压缩', '迁后压缩', '桌面复验', '委派后可见', '回执续聊', '双轮实测', '手动材料')
+               '迁前压缩', '迁后压缩', '桌面复验', '委派后可见', '回执续聊', '双轮实测', '手动材料',
+               '回迁后续聊', '回迁实测')
     relation_labels = {'clone': '克隆', 'shared-storage': '同格式', 'cross-storage': '跨存储',
                        'unverified': '待核', 'separate-homes': '分库存储', 'manual-file': '手动文件'}
     blocker_labels = {'source-read-unverified': '来源读取待验', 'target-write-unverified': '目标写入待验',
@@ -410,7 +439,9 @@ def render(rows):
                      '回原线程及分支续聊' if row.get('host_return_replay') else
                      (row.get('desktop_replay') or {}).get('tested_version', '—'),
                      (row.get('dispatch_desktop_replay') or {}).get('tested_version', '—'),
-                     '/'.join(row.get('migration_resume_via', ())) or '—', result, context_label))
+                     '/'.join(row.get('migration_resume_via', ())) or '—', result, context_label,
+                     '/'.join(row.get('return_resume_via', ())) or '—',
+                     '原会话及分支' if row.get('return_resume_replay') else '—'))
 
     def width(value):
         return sum(2 if unicodedata.east_asian_width(char) in 'FWA' else 1 for char in str(value))
