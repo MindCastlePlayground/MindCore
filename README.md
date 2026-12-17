@@ -4,7 +4,7 @@
 
 MindCore 将本地 AI Agent 的会话迁到另一款客户端，续聊后可把增量带回原会话。它也可以作为 MCP 服务，把任务交给后台 Agent 执行，并在结果返回时续接调用方的会话。
 
-[快速开始](#快速开始) · [会话兼容性](#跨-agent-迁移单个会话) · [回迁](#把续聊内容迁回原会话) · [后台任务](#用-mcp-派发后台任务) · [当前限制](#当前限制) · [持续验收](ACCEPTANCE.md)
+[快速开始](#快速开始) · [会话兼容性](#跨-agent-迁移单个会话) · [回迁](#把续聊内容迁回原会话) · [后台任务](#用-mcp-派发后台任务) · [当前限制](#当前限制) · [持续验收](ACCEPTANCE.md) · [许可与署名](#许可与署名)
 
 ## 快速开始
 
@@ -146,7 +146,7 @@ python mindcore.py matrix --local --from workbuddy --to zcode
 - **回迁原会话。** Claude Code、Claude Desktop Code、Codex、DSH v4、Kimi Code、Antigravity CLI / Desktop、Grok Build CLI、Void、ZCode、WorkBuddy 和 Grok App 的独立配置和 Gemini CLI JSONL 支持将新增正文及压缩记录写回原 ID。[Grok Build IDE](#grok-ide) 和 [Agents Window](#grok-agents) 的独立配置仅追加完整公开问答。Aider 按原历史文件回迁。OpenCode 2.x 将回迁内容放入原会话的持久输入队列。
 - **实测范围。** Antigravity CLI 和 Grok Build CLI 已从迁入的长会话分别完成真实续聊，续聊前后的历史均可再迁入 Codex。隔离环境还验证了五种运行时的 MCP 断连后续接回传，以及 Codex 加密思考、加密压缩及 Claude 签名思考的原 ID 往返。OpenCode Desktop 2.3.0 已在界面中打开迁入会话并续聊，2.4.1 的自带运行时已用旧 ID 打开、续聊并迁出。Kimi CLI 2.3.1 经 Go 完成真实续聊。DSH 迁往 Kimi Desktop 1.4.3、OpenCode Desktop 2.4.2、Void 1.99.30044、Grok App 0.2.50、ZCode 4.2.0，以及 Kimi CLI 迁往 DSH Desktop 0.2.3-alpha.2，均已在独立配置下用完整历史和仅摘要两种输入续聊、重启后打开窗口并回迁。OpenCode 2.4.2 的 CLI 已在真实续聊中消费回迁队列。详情见[本机验收与缺口](ACCEPTANCE.md#local-20261213)。
 
-完整无损往返仍受各客户端原生格式限制。当前交付位于 MindCastlePlayground 的私有仓库。
+完整无损往返仍受各客户端原生格式限制。
 
 ## 迁移 Claude Code 会话
 
@@ -678,3 +678,9 @@ mindcore job cancel <任务ID>
 `agents` 列出启动方式。DSH 使用自带的 ACP profile，在 Windows 标准安装下可以直接调用 Desktop 附带的运行时。启动、续接和桌面查看要使用同一个 `DSH_HOME` 和项目，Kimi 对应 `KIMI_CODE_HOME`。DSH 的 ACP 新会话可能仍使用官方默认模型。使用其他提供方时，按 ACP 模型选项原值传入 `--model '["<提供方 ID>","<模型 ID>"]'`，仅在桌面修改默认值可能导致后台任务报 `MISSING_CREDENTIAL`。Gemini CLI 使用 `gemini --acp`，启动和续接使用同一个 `GEMINI_CLI_HOME` 与项目目录。
 
 配置文件的 `agents` 可指定某个 Agent 的 `command`、`args`、`transport`、`env` 或 `inherit_env`。ACP 配置还接受 `mcp_servers`，可在新建或恢复的会话中挂载所需的 MCP 服务。状态库保存在本机，其中包含后台任务提示词和回复。
+
+## 许可与署名
+
+MindCore 采用 [Apache License 2.0](LICENSE)。分发原版或修改版时，请附上许可证副本，并在改动过的文件中显著标明修改。
+
+无论产品开源还是闭源，分发基于 MindCore 的衍生作品时，都须按许可证第 4 条保留 [NOTICE](NOTICE) 中适用的来源声明。可以随产品附带 `NOTICE` 文件，也可以在随附源码、文档或通常展示第三方声明的界面中列出这些信息。
