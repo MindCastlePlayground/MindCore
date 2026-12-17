@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import tomllib
 import urllib.request
 import zipfile
 from email.parser import BytesParser
@@ -97,6 +98,7 @@ raise SystemExit(main())
             page = Page()
             html = response.read().decode('utf-8')
             require('data:image/svg+xml;base64,' in html and '--ink:' in html, 'console assets missing')
+            require(html.count('data:font/woff2;base64,') == 2, 'console fonts missing')
             page.feed(html)
         require(child.wait(timeout=TIMEOUT) == 0, 'console failed to exit')
         require({'heading', 'project', 'refresh'} <= page.ids, 'console elements missing')
@@ -121,14 +123,38 @@ def check_errors(cli, mcp, cwd, env):
     failure([mcp, 'serve', '--evidence-file', str(cwd)], cwd, env, '--evidence-file')
 
 
-def check(wheel, temp):
+def release_version():
+    project = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+    config = project['tool']['hatch']['version']
+    source = (ROOT / config['path']).read_text(encoding='utf-8')
+    match = re.search(config['pattern'], source)
+    require(match, 'could not read the source version')
+    version = match['version']
+    number = r'(?:0|[1-9][0-9]*)'
+    require(re.fullmatch(rf'{number}\.{number}\.{number}(?:rc[1-9][0-9]*)?', version),
+            'expected X.Y.Z or X.Y.ZrcN without leading zeros')
+    ref = os.environ.get('GITHUB_REF', '')
+    if ref.startswith('refs/tags/'):
+        require(ref == f'refs/tags/v{version}', 'Git tag differs from the source version')
+    if 'rc' not in version:
+        readme = (ROOT / project['project']['readme']).read_text(encoding='utf-8')
+        releases = project['project']['urls']['Homepage'] + '/releases'
+        require(f']({releases}/tag/v{version})' in readme, 'README release link differs from the source version')
+        for filename in (f'MindCore-{version}-windows-x64.zip', f'mindcore_agent-{version}-py3-none-any.whl'):
+            require(f'{releases}/download/v{version}/{filename}' in readme, f'README is missing {filename}')
+    return version
+
+
+def check(wheel, temp, version):
     with zipfile.ZipFile(wheel) as archive:
+        for license_file in ('Manrope-OFL.txt', 'NotoSansSC-OFL.txt'):
+            require(f'mindcore_app/assets/fonts/{license_file}' in archive.namelist(),
+                    f'missing font license {license_file}')
         metadata = [name for name in archive.namelist() if name.endswith('.dist-info/METADATA')]
         require(len(metadata) == 1, 'expected one wheel metadata file')
         info = BytesParser().parsebytes(archive.read(metadata[0]))
     require(info['Name'].lower().replace('_', '-') == 'mindcore-agent', 'unexpected package name')
-    version = info['Version']
-    require(version, 'missing package version')
+    require(info['Version'] == version, 'wheel metadata differs from the source version')
 
     home, cwd, venv = temp / 'home', temp / 'project', temp / 'venv'
     home.mkdir()
@@ -171,17 +197,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('wheel', nargs='?', type=Path)
     args = parser.parse_args()
-    if args.wheel is None:
-        wheels = list((ROOT / 'dist').glob('*.whl'))
-        if len(wheels) != 1:
-            parser.error('dist must contain exactly one wheel, or supply a wheel path')
-        args.wheel = wheels[0]
     try:
-        wheel = args.wheel.resolve(strict=True)
+        version = release_version()
+        name = f'mindcore_agent-{version}-py3-none-any.whl'
+        wheel = args.wheel or ROOT / 'dist' / name
+        require(wheel.name == name, f'expected {name}')
+        require(wheel.is_file(), f'missing {name}')
+        wheel = wheel.resolve(strict=True)
         with tempfile.TemporaryDirectory(prefix='mindcore-wheel-') as folder:
             temp = Path(folder).resolve()
             require(not temp.is_relative_to(ROOT), 'temporary directory must be outside the repository')
-            check(wheel, temp)
+            check(wheel, temp, version)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, queue.Empty, zipfile.BadZipFile) as error:
         # Responses and subprocess output can contain private data.
         print(f'Wheel check failed ({type(error).__name__})', file=sys.stderr)

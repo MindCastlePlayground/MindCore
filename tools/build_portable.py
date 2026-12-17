@@ -55,6 +55,7 @@ def build(wheel, runtime):
                 '压缩、续聊或委派可能将内容发给选定的模型服务。\r\n'
                 'https://github.com/MindCastlePlayground/MindCore\r\n\r\n'
                 'MindCore · Apache-2.0 · LICENSE, NOTICE\r\n'
+                'Manrope, Noto Sans SC · SIL OFL 1.1 · runtime/mindcore_app/assets/fonts/\r\n'
                 'CPython 3.14.11 · runtime/LICENSE.txt · python314._pth adds the mindcore_app directory.\r\n'
             ).encode('utf-8-sig'))
     return output

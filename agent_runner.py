@@ -12,7 +12,7 @@ from bridge import LIVE_TARGETS
 from opencode_session import OpenCodeSession
 
 
-MINDCORE_VERSION = '0.3.0'
+MINDCORE_VERSION = '0.3.1'
 
 
 class AgentError(RuntimeError):

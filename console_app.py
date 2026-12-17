@@ -588,8 +588,14 @@ def handler(console):
     template = (HERE / 'console.html').read_text(encoding='utf-8')
     script = (HERE / 'console.js').read_text(encoding='utf-8')
     styles = (HERE / 'console.css').read_text(encoding='utf-8')
-    mark = base64.b64encode((HERE / 'assets' / 'mark.svg').read_bytes()).decode('ascii')
-    page = (template.replace('__MARK__', 'data:image/svg+xml;base64,' + mark)
+
+    def asset(path, mime):
+        encoded = base64.b64encode((HERE / 'assets' / path).read_bytes()).decode('ascii')
+        return f'data:{mime};base64,{encoded}'
+
+    styles = (styles.replace('__MANROPE__', asset('fonts/manrope-latin.woff2', 'font/woff2'))
+              .replace('__NOTO_SC__', asset('fonts/noto-sans-sc.woff2', 'font/woff2')))
+    page = (template.replace('__MARK__', asset('mark.svg', 'image/svg+xml'))
             .replace('__STYLES__', styles).replace(' src="console.js">', '>' + script)
             .replace('__NONCE__', key))
 
@@ -605,7 +611,7 @@ def handler(console):
             self.send_header('Content-Length', str(len(body)))
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Content-Security-Policy', f"default-src 'self'; script-src 'nonce-{key}'; "
-                             "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                             "style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:; "
                              "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
             self.end_headers()
             self.wfile.write(body)

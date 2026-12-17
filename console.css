@@ -1,35 +1,49 @@
+@font-face {
+  font-family:"Manrope"; src:url("__MANROPE__") format("woff2");
+  font-weight:200 800; font-display:swap;
+}
+@font-face {
+  font-family:"MindCore SC"; src:url("__NOTO_SC__") format("woff2");
+  font-weight:100 900; font-display:swap;
+}
 :root {
-  --ink:#181a38; --muted:#626782; --line:#e1e4ef; --violet:#4946db;
+  --ink:#181a38; --muted:#595f7b; --line:#e1e4ef; --violet:#4946db;
   --night:#10112f; --mint:#bdfbe5; --paper:#fff; --bg:#f3f5fb;
-  font:15px/1.55 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --cjk:"MindCore SC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC";
+  font:440 100%/1.6 "Manrope",var(--cjk),sans-serif;
+  font-kerning:normal;
   color:var(--ink); background:var(--bg); accent-color:var(--violet);
 }
 * {box-sizing:border-box}
 [hidden] {display:none!important}
 body,h1,h2,h3,p {margin:0}
+body {font-size:.9375rem}
+strong {font-weight:640}
 main,header>div {width:min(1120px,92%); margin:auto}
 header {background:var(--night); color:white}
 header>div,.brand,nav,.host,.project,.row,.actions {display:flex; align-items:center}
 header>div {min-height:74px; gap:6%}
-.brand {font-size:25px; letter-spacing:-1.2px; font-weight:700; gap:9px}
+.brand {font-size:1.5625rem; letter-spacing:-.045em; font-weight:780; line-height:1.2; gap:9px}
 .brand img {display:block; margin-left:-2px}
 nav {align-self:stretch; gap:clamp(12px,2.6vw,38px)}
-nav button {position:relative; border-radius:0; height:100%; padding:4px 1px; color:#b7bbd6; font-weight:500}
+nav button {position:relative; border-radius:0; height:100%; padding:4px 1px; color:#c4c8df; font-size:.9375rem; font-weight:490}
+nav button[aria-current=page] {font-weight:620}
 nav button:hover,nav button[aria-current=page] {color:var(--mint); background:none}
 nav button[aria-current=page]:after {content:""; position:absolute; inset:auto 0 0; background:var(--mint); height:3px}
-.host {margin-left:auto; gap:9px; color:#ced3ed; font-size:13px}
+.host {margin-left:auto; gap:9px; color:#ced3ed; font-size:.8125rem; font-weight:500}
 .host i {height:7px; width:7px; background:#9bf6d3; border-radius:50%; box-shadow:0 0 0 4px #bdfbe51c}
-h1 {font-size:29px; letter-spacing:-.6px; line-height:1.32}
-h2 {font-size:18px; font-weight:650; line-height:1.45}
-h3,label {font-size:14px; font-weight:600}
+h1 {font-size:1.875rem; font-weight:690; letter-spacing:-.018em; line-height:1.32}
+h2 {font-size:1.1875rem; font-weight:640; line-height:1.45}
+h3 {font-size:.9375rem; font-weight:610}
+label {font-size:.875rem; font-weight:550}
 .row {justify-content:space-between; gap:12px}
 .row>*,.stack>*,.grid>*,.cols>*,.route>*,form,section {min-width:0}
 .title {margin:30px 0 24px}
-.project {margin-top:5px; gap:7px; color:var(--muted); font-size:14px}
+.project {margin-top:5px; gap:7px; color:var(--muted); font-size:.875rem; font-weight:520}
 .project span {white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:62vw}
-small,.note,.count,.empty {color:var(--muted); font-size:13px; font-weight:400}
-.note {margin:7px 0; overflow-wrap:anywhere; line-height:1.65}
-.count {font-variant-numeric:tabular-nums}
+small,.note,.count,.empty {color:var(--muted); font-size:.8125rem; font-weight:440}
+.note {margin:7px 0; overflow-wrap:anywhere; font-size:.875rem; line-height:1.7}
+.count,.metric,.record,.usage,.table,#budgetPanel,input[type=number] {font-variant-numeric:tabular-nums}
 section {padding-bottom:44px}
 .grid,.stack,.cols,.route,.rail,.checks {display:grid}
 .grid {grid-template-columns:minmax(0,1.52fr) minmax(0,1fr); gap:22px; align-items:start}
@@ -46,7 +60,7 @@ section {padding-bottom:44px}
 label {display:block; overflow-wrap:anywhere}
 button,input,select,textarea {font:inherit; color:inherit}
 button {
-  font-size:14px; font-weight:600; background:transparent; border:0; cursor:pointer;
+  font-size:.875rem; font-weight:580; background:transparent; border:0; cursor:pointer;
   border-radius:9px; padding:10px 16px; transition:color .16s,background .16s,border-color .16s;
 }
 button:disabled {cursor:not-allowed; opacity:.55}
@@ -57,15 +71,15 @@ button:focus-visible,summary:focus-visible,.table:focus-visible,.rail label:focu
 }
 input:not([type=radio],[type=checkbox]),select,textarea {
   display:block; width:100%; margin:7px 0 0; padding:10px 13px; min-height:44px;
-  font-weight:400; background:white; border:1px solid #cdd2e3; border-radius:9px;
-  font-size:15px; line-height:1.4; transition:border-color .16s,box-shadow .16s;
+  font-weight:450; background:white; border:1px solid #cdd2e3; border-radius:9px;
+  font-size:.9375rem; line-height:1.45; transition:border-color .16s,box-shadow .16s;
 }
-input::placeholder,textarea::placeholder {color:#7a809a}
+input::placeholder,textarea::placeholder {color:#696f89; font-weight:400; opacity:1}
 input:not([type=radio]):focus-visible,select:focus-visible,textarea:focus-visible {
   outline:none; border-color:#635eff; box-shadow:0 0 0 3px #635eff24;
 }
-select {cursor:pointer}
-textarea {resize:vertical}
+select {cursor:pointer; font-weight:540}
+textarea {resize:vertical; line-height:1.65}
 .switch,.subtle {background:white; border:1px solid #d8dcec; display:inline-flex; align-items:center; justify-content:center; gap:8px; flex:none}
 .switch {color:var(--violet); width:42px; height:44px; padding:0}
 .switch:hover:enabled,.subtle:hover:enabled {border-color:#aaaaf1}
@@ -75,44 +89,47 @@ textarea {resize:vertical}
 .rail {background:#eff1f9; grid-template-columns:repeat(3,minmax(0,1fr)); border-radius:10px; padding:4px; gap:2px}
 .rail label {padding:8px 3px; text-align:center; border-radius:7px; position:relative; cursor:pointer; color:#565b7a}
 .rail input {position:absolute; opacity:0; inset:0; width:100%; height:100%; margin:0; cursor:pointer}
-.rail label:has(:checked) {background:white; color:var(--violet); box-shadow:0 1px 5px #272c6020}
+.rail label:has(:checked) {background:white; color:var(--violet); font-weight:610; box-shadow:0 1px 5px #272c6020}
 .rail label:has(:disabled) {opacity:.5}
 .rail label:focus-within:not(:has(:focus-visible)) {outline:none}
-.route-info {padding:12px 15px; background:#e9f9f3; color:#176151; border-radius:9px; font-size:14px; line-height:1.65; overflow-wrap:anywhere}
+.route-info {padding:12px 15px; background:#e9f9f3; color:#176151; border-radius:9px; font-size:.875rem; line-height:1.7; overflow-wrap:anywhere}
 .notice,.warn {background:#fff1e6; color:#913e0f}
 #alert {position:sticky; top:8px; z-index:2; margin-bottom:15px; box-shadow:0 2px 6px #202b5515}
 #noClients {margin-bottom:18px}
-#noClients p {margin-top:8px; font-size:14px}
-code,.mono {font-family:Consolas,monospace; overflow-wrap:anywhere}
-.chip {font-size:12px; font-weight:600; border-radius:6px; padding:4px 9px; background:#eff0ff; color:#4946b8; flex:none}
+#noClients p {margin-top:8px; font-size:.875rem}
+code,.mono,input[name=session]:not(:placeholder-shown) {
+  font-family:"Cascadia Mono","SFMono-Regular",Consolas,"Liberation Mono",var(--cjk),monospace;
+  font-variant-ligatures:none; overflow-wrap:anywhere;
+}
+.chip {font-size:.8125rem; font-weight:550; border-radius:6px; padding:4px 9px; background:#eff0ff; color:#4946b8; flex:none}
 .chip.ok {background:#e1f8ef; color:#145e47}
 .chip.warn {background:#fff1e6; color:#913e0f}
 .stats {background:var(--night); color:white; border:none; position:relative; overflow:hidden}
-.stats h2 {font-size:15px; font-weight:500; color:#e7e9ff}
+.stats h2 {font-size:.9375rem; font-weight:510; color:#e7e9ff}
 .stats .row {margin-top:18px; justify-content:flex-start; gap:40px; position:relative}
-.metric {font-size:38px; font-weight:600; line-height:1.2; font-variant-numeric:tabular-nums}
+.metric {font-size:2.375rem; font-weight:650; line-height:1.17; letter-spacing:-.035em; margin-bottom:3px}
 .stats small {color:#c5cae7}
 .stats svg {position:absolute; height:115%; width:54%; top:-7%; right:-5%; pointer-events:none}
 .record {border-top:1px solid var(--line); padding:17px 0; overflow-wrap:anywhere}
 .record:first-child {margin-top:15px}
 .record:last-child {padding-bottom:0}
-.record button {font-size:13px; min-height:35px; padding:6px 12px}
-.empty {padding:35px 12px; text-align:center; font-size:14px; line-height:1.7}
-.history-empty {padding:32px 0 18px; font-size:13px}
+.record button {font-size:.8125rem; min-height:35px; padding:6px 12px}
+.empty {padding:35px 12px; text-align:center; font-size:.875rem; line-height:1.7}
+.history-empty {padding:32px 0 18px}
 .history-empty svg {display:block; margin:0 auto 12px}
-.history-empty strong {display:block; color:var(--ink); font-size:15px; margin-bottom:4px}
-.usage {border-left:2px solid #a6a2fc; padding-left:10px; margin:10px 0; font-size:13px; color:var(--muted); font-variant-numeric:tabular-nums}
+.history-empty strong {display:block; color:var(--ink); font-size:.9375rem; margin-bottom:4px}
+.usage {border-left:2px solid #a6a2fc; padding-left:10px; margin:10px 0; font-size:.8125rem; color:var(--muted)}
 .usage strong,#budgetPanel>summary {color:var(--violet); font-weight:600}
 .bar {height:10px; border-radius:6px; background:#e8ebf7; position:relative; margin:17px 0 12px}
 .bar i {display:block; height:100%; background:var(--violet); border-radius:6px}
 .bar b {position:absolute; top:-5px; width:2px; background:var(--ink); height:20px}
 #budgetPanel .cols {margin-top:12px}
 #budgetPanel .bar {height:7px; margin:12px 0 7px}
-#budgetPanel .note,#budgetHint {margin:0; font-variant-numeric:tabular-nums}
+#budgetPanel .note,#budgetHint {margin:0}
 #compactSettings {min-width:0; padding:14px 0 0; margin:16px 0 0; border:none; border-top:1px solid var(--line)}
 #compactSettings .bar i {background:#14775e}
 #compactSettings>label {margin-top:14px}
-summary {cursor:pointer; font-size:14px}
+summary {cursor:pointer; font-size:.875rem}
 .tree details {margin:12px 0 0 8px; border-left:1px solid #c7cbea; padding-left:15px}
 .tree summary {overflow-wrap:anywhere; padding:5px}
 .tree summary span {margin-left:8px}
@@ -121,8 +138,8 @@ summary {cursor:pointer; font-size:14px}
 .checks input,.check input {margin:0; width:16px; height:16px}
 .table {overflow:auto; max-height:65vh}
 table {border-collapse:collapse; width:100%; text-align:left; white-space:nowrap}
-th,td {padding:12px; border-bottom:1px solid var(--line); font-size:14px}
-th {color:var(--muted); font-weight:500; background:var(--bg); position:sticky; top:0}
+th,td {padding:12px; border-bottom:1px solid var(--line); font-size:.875rem}
+th {color:var(--muted); font-weight:560; background:var(--bg); position:sticky; top:0}
 tbody tr:hover {background:#f8f8fd}
 #events {margin-top:14px}
 dialog {width:min(92vw,490px); border:1px solid var(--line); border-radius:16px; color:var(--ink); padding:25px}
@@ -143,18 +160,20 @@ dialog::backdrop {background:#10112fa3}
   .stats svg {width:220px; right:-15px}
 }
 @media (max-width:540px) {
-  .brand {font-size:22px; gap:6px}
+  .brand {font-size:1.375rem; gap:6px}
   .brand img {width:34px; height:34px}
-  h1 {font-size:24px}
-  h2 {font-size:17px}
-  nav button {padding:9px 2px 12px; font-size:13px}
+  h1 {font-size:1.5625rem}
+  h2 {font-size:1.125rem}
+  nav button {padding:9px 2px 12px; font-size:.875rem}
   .title .subtle {padding:8px 12px}
   .panel {padding:18px 16px; border-radius:13px}
   .stack {gap:16px}
   .route {grid-template-columns:minmax(0,1fr) 34px minmax(0,1fr); gap:6px}
   .switch {width:34px}
-  .route select {padding-inline:5px; font-size:14px}
-  .rail label,small,.route-info {font-size:13px}
+  input:not([type=radio],[type=checkbox]),select,textarea {font-size:1rem}
+  .route select {padding-inline:6px}
+  .empty,#ability,#budgetHint,#budgetError {text-wrap:balance}
+  #budget {white-space:pre-line}
   .cols {gap:10px}
   #billing,#pool .cols:has([type=datetime-local]) {grid-template-columns:minmax(0,1fr)}
   .stats svg {width:49%}
@@ -163,4 +182,17 @@ dialog::backdrop {background:#10112fa3}
   #start {flex:auto}
   .tree details {margin-left:2px; padding-left:7px}
   dialog {padding:18px}
+}
+@media (max-width:479px) {
+  .route {grid-template-columns:minmax(0,1fr) 42px; gap:10px}
+  .route label {display:grid; grid-template-columns:3.5em minmax(0,1fr); gap:6px; align-items:center}
+  .route select {margin:0; padding-inline:9px}
+  .switch {grid-area:1/2/3/3; align-self:center; width:42px}
+  .switch svg {transform:rotate(90deg)}
+}
+@media (max-width:359px) {
+  nav button {font-size:.8125rem; padding-inline:0}
+  input:not([type=radio],[type=checkbox]) {padding-inline:9px}
+  input::placeholder {font-size:.875rem}
+  .route label {grid-template-columns:minmax(0,1fr)}
 }

@@ -57,7 +57,7 @@ function estimate(overhead=0) {
     return Math.max(0,n).toLocaleString()
   }
   $('capacity').parentElement.hidden=w<=0
-  $('budget').textContent='历史可用 '+capacity('capacity',room,w)+' token。按 UTF-8 字节和记录开销保守估算。'+(overhead?'已预留材料格式与首问。':'')
+  $('budget').textContent='历史可用 '+capacity('capacity',room,w)+' token。\n按 UTF-8 字节和记录开销保守估算。'+(overhead?'\n已预留材料格式与首问。':'')
   $('summaryBudget').textContent='每次摘要输入可用 '+capacity('summaryCapacity',input,modelWindow)+' token，含提示词。超长历史分块处理。'
   let error=''
   if($('budgetPanel').querySelector('input:invalid'))error='请检查窗口、预留、输出和条数，使用范围内的整数。'

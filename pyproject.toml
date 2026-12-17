@@ -32,6 +32,8 @@ only-include = [
   "bridge", "claude_chat_export.py", "claude_runner.py", "claude_session.py", "client_bundle.py",
   "codex_lineage.py", "codex_runner.py", "codex_turns.py", "compaction.py", "console_app.py",
   "console.html", "console.js", "console.css", "assets/mark.svg",
+  "assets/fonts/manrope-latin.woff2", "assets/fonts/noto-sans-sc.woff2",
+  "assets/fonts/Manrope-OFL.txt", "assets/fonts/NotoSansSC-OFL.txt",
   "context_handoff.py", "cursor_archive.py", "cursor_history.py", "cursor_return.py",
   "cursor_state.py", "cursor_turns.py", "discussion.py", "discussion_evidence.py",
   "dsh_session.py", "gemini_session.py", "gemini_takeout.py", "go_provider.py",
@@ -58,6 +60,7 @@ only-include = [
 "assets/logo.png" = "assets/logo.png"
 "assets/console.png" = "assets/console.png"
 "tools/build_portable.py" = "tools/build_portable.py"
+"tools/subset_fonts.py" = "tools/subset_fonts.py"
 "CONTRIBUTING.md" = "CONTRIBUTING.md"
 "ACCEPTANCE.md" = "ACCEPTANCE.md"
 "LOSSLESS-ACCEPTANCE.md" = "LOSSLESS-ACCEPTANCE.md"
