@@ -1,4 +1,4 @@
-"""独立描述 MindCore 已登记的 Agent 间能力路由。"""
+"""独立描述 MindSkiff 已登记的 Agent 间能力路由。"""
 
 from contextlib import closing
 from datetime import date
@@ -30,7 +30,7 @@ DESKTOP_REPLAYS = {
     ('dsh', 'zcode'): '4.2.0',
 }
 
-# Target-side evidence from MindCore dispatch. These checks open the desktop
+# Target-side evidence from MindSkiff dispatch. These checks open the desktop
 # after both jobs have finished, independently of the caller's own integration.
 DISPATCH_DESKTOP_REPLAYS = {
     'kimi-desktop': '1.4.3',

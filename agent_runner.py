@@ -12,7 +12,8 @@ from bridge import LIVE_TARGETS
 from opencode_session import OpenCodeSession
 
 
-MINDCORE_VERSION = '0.3.1'
+MINDSKIFF_VERSION = '0.4.0rc1'
+MINDCORE_VERSION = MINDSKIFF_VERSION
 
 
 class AgentError(RuntimeError):
@@ -458,7 +459,7 @@ class Acp:
 
     def open_session(self, timeout):
         init = self.call('initialize', {'protocolVersion': 1, 'clientCapabilities': {},
-                                       'clientInfo': {'name': 'mindcore', 'version': MINDCORE_VERSION}}, timeout)
+                                       'clientInfo': {'name': 'mindskiff', 'version': MINDSKIFF_VERSION}}, timeout)
         if init['protocolVersion'] != 1:
             raise AgentError('Agent 未接受 ACP v1')
         ready = time.monotonic()

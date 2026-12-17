@@ -46,7 +46,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mindcore-acceptance-quick
+          name: mindskiff-acceptance-quick
           path: .mindcore/acceptance/quick/
           include-hidden-files: true
   native:
@@ -94,7 +94,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mindcore-acceptance-native
+          name: mindskiff-acceptance-native
           path: |
             .mindcore/acceptance/native/
             .mindcore/transfer-matrix/**/matrix.json

@@ -3,8 +3,8 @@
 使用 Python 3.11 或更新版本，在仓库根目录创建并激活虚拟环境。命令行和 MCP 服务可直接从源码运行。
 
 ```shell
-python mindcore.py --help
-python mindcore_mcp.py --help
+python mindskiff.py --help
+python mindskiff_mcp.py --help
 python -m pip install build pytest==8.4.2
 python -m pytest -q test_console.py test_client_bundle.py test_agent_matrix.py
 ```
@@ -25,7 +25,7 @@ python -m pytest -q test_console.py test_client_bundle.py test_agent_matrix.py
 
 ### 版本来源和发布
 
-1. 以最近一次正式发布为基线，在 `agent_runner.py` 的 `MINDCORE_VERSION` 设置版本。数字不补前导零。CLI、MCP、Python 包和 Windows 便携版都使用该值。Git 标签只加前缀 `v`，例如 `v0.3.1`。
+1. 以最近一次正式发布为基线，在 `agent_runner.py` 的 `MINDSKIFF_VERSION` 设置版本。数字不补前导零。CLI、MCP、Python 包和 Windows 便携版都使用该值。Git 标签只加前缀 `v`，例如 `v0.3.1`。
 2. 候选版采用 [Python 版本规范](https://packaging.python.org/en/latest/specifications/version-specifiers/)的写法，例如 `0.4.0rc1 → 0.4.0rc2 → 0.4.0`。候选版在 GitHub 标记为预发布，首页仍指向最近的正式版。发布正式版时同步更新 README 的下载入口和安装命令。
 3. 从同一提交构建源码包、wheel 和便携版，验证离线安装和便携版入口。为三个文件生成 `SHA256SUMS`，将四个文件附到对应标签的 GitHub Release，写明变化和升级步骤。
 4. 发布后核对下载链接与校验值。保留已发布的标签和安装包，修正已发布的文件时使用新版本号。
@@ -59,8 +59,8 @@ python tools/check_wheel.py
 ```powershell
 New-Item -ItemType Directory -Force -Path build | Out-Null
 Invoke-WebRequest https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip -OutFile build/python-3.14.11-embed-amd64.zip
-$version = (python mindcore.py --version).Split()[-1]
-python tools/build_portable.py "dist/mindcore_agent-$version-py3-none-any.whl"
+$version = (python mindskiff.py --version).Split()[-1]
+python tools/build_portable.py "dist/mindskiff_agent-$version-py3-none-any.whl"
 ```
 
-解压 ZIP 到一个新目录，检查 `mindcore.cmd --version`、`mindcore-mcp.cmd --version` 和 `Open Console.cmd`。请保留包内的 `LICENSE`、`NOTICE` 和 `runtime/LICENSE.txt`。
+解压 ZIP 到一个新目录，检查 `mindskiff.cmd --version`、`mindskiff-mcp.cmd --version` 和 `Open Console.cmd`。请保留包内的 `LICENSE`、`NOTICE` 和 `runtime/LICENSE.txt`。

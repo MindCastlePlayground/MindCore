@@ -38,7 +38,7 @@ class ClientBundleTests(unittest.TestCase):
                     "--mode new", "--mode resume", "--mode live", "job status",
                     "job inbox", "job ack", "matrix --local", "禁止静默替换",
                     str(Path(sys.executable).resolve()),
-                    str((Path(__file__).resolve().parent / "mindcore.py").resolve()),
+                    str((Path(__file__).resolve().parent / "mindskiff.py").resolve()),
                 ):
                     self.assertIn(required, content)
                 if manifest_rel:

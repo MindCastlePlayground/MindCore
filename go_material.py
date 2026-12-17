@@ -88,7 +88,7 @@ def _run_cli(root, project, env, *args):
     )
     if result.returncode:
         # Never expose captured output; CLI diagnostics can contain local paths or IDs.
-        raise RuntimeError("MindCore isolated operation failed")
+        raise RuntimeError("MindSkiff isolated operation failed")
     return result
 
 

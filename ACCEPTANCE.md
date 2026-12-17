@@ -1,4 +1,4 @@
-# MindCore 会话迁移验收
+# MindSkiff 会话迁移验收
 
 <a id="local-20261213"></a>
 

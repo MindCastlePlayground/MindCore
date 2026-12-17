@@ -1,4 +1,4 @@
-"""Local, same-origin UI for one project and an existing MindCore job store."""
+"""Local, same-origin UI for one project and an existing MindSkiff job store."""
 
 import base64
 import errno

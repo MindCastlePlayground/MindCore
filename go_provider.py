@@ -8,12 +8,12 @@ import urllib.request
 
 
 BASE_URL = "https://opencode.ai/inference/go/v1"
-_USER_AGENT = "MindCore/1.0 (OpenCode Go client)"
+_USER_AGENT = "MindSkiff/1.0 (OpenCode Go client)"
 _MODEL_ID = re.compile(r"[A-Za-z0-9._-]{1,128}\Z")
 
 
 def models(job):
-    """Return the OpenCode Go model catalog in MindCore's agent model shape."""
+    """Return the OpenCode Go model catalog in MindSkiff's agent model shape."""
     agent = job.get("agent")
     cwd = job.get("cwd")
     if not isinstance(agent, str) or not agent or not isinstance(cwd, str) or not cwd:

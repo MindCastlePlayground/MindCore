@@ -1,4 +1,4 @@
-"""Check an installed MindCore wheel offline. Run with Python 3.11+ and venv support."""
+"""Check an installed MindSkiff wheel offline. Run with Python 3.11+ and venv support."""
 
 import argparse
 import json
@@ -97,6 +97,7 @@ raise SystemExit(main())
         with opener.open(address, timeout=TIMEOUT) as response:
             page = Page()
             html = response.read().decode('utf-8')
+            require('<title>MindSkiff' in html, 'unexpected console title')
             require('data:image/svg+xml;base64,' in html and '--ink:' in html, 'console assets missing')
             require(html.count('data:font/woff2;base64,') == 2, 'console fonts missing')
             page.feed(html)
@@ -140,7 +141,7 @@ def release_version():
         readme = (ROOT / project['project']['readme']).read_text(encoding='utf-8')
         releases = project['project']['urls']['Homepage'] + '/releases'
         require(f']({releases}/tag/v{version})' in readme, 'README release link differs from the source version')
-        for filename in (f'MindCore-{version}-windows-x64.zip', f'mindcore_agent-{version}-py3-none-any.whl'):
+        for filename in (f'MindSkiff-{version}-windows-x64.zip', f'mindskiff_agent-{version}-py3-none-any.whl'):
             require(f'{releases}/download/v{version}/{filename}' in readme, f'README is missing {filename}')
     return version
 
@@ -153,7 +154,7 @@ def check(wheel, temp, version):
         metadata = [name for name in archive.namelist() if name.endswith('.dist-info/METADATA')]
         require(len(metadata) == 1, 'expected one wheel metadata file')
         info = BytesParser().parsebytes(archive.read(metadata[0]))
-    require(info['Name'].lower().replace('_', '-') == 'mindcore-agent', 'unexpected package name')
+    require(info['Name'].lower().replace('_', '-') == 'mindskiff-agent', 'unexpected package name')
     require(info['Version'] == version, 'wheel metadata differs from the source version')
 
     home, cwd, venv = temp / 'home', temp / 'project', temp / 'venv'
@@ -166,10 +167,11 @@ def check(wheel, temp, version):
     python = scripts / ('python.exe' if os.name == 'nt' else 'python')
     run([str(python), '-m', 'pip', 'install', '--no-index', '--no-deps', str(wheel)], cwd, env)
     suffix = '.exe' if os.name == 'nt' else ''
-    cli, mcp = (str(scripts / (name + suffix)) for name in ('mindcore', 'mindcore-mcp'))
+    entries = [str(scripts / (name + suffix)) for name in ('mindskiff', 'mindskiff-mcp', 'mindcore', 'mindcore-mcp')]
+    cli, mcp = entries[:2]
     print('Checking CLI, MCP and console', flush=True)
-    for entry in (cli, mcp):
-        require(run([entry, '--version'], cwd, env).strip() == f'MindCore {version}', 'version mismatch')
+    for entry in entries:
+        require(run([entry, '--version'], cwd, env).strip() == f'MindSkiff {version}', 'version mismatch')
     rows = json.loads(run([cli, 'matrix', '--from', 'codex', '--to', 'claude-code', '--json'], cwd, env))
     require(isinstance(rows, list) and len(rows) == 1 and rows[0]['source'] == 'codex'
             and rows[0]['target'] == 'claude-code', 'unexpected matrix result')
@@ -185,7 +187,8 @@ def check(wheel, temp, version):
     require(len(replies) == 2 and [r.get('id') for r in replies] == [1, 2]
             and all(r.get('jsonrpc') == '2.0' and 'result' in r for r in replies), 'invalid MCP replies')
     init, tools = (r['result'] for r in replies)
-    require(init['protocolVersion'] == '2025-11-25' and init['serverInfo']['version'] == version
+    require(init['protocolVersion'] == '2025-11-25' and init['serverInfo']['name'] == 'mindskiff'
+            and init['serverInfo']['version'] == version
             and 'tools' in init['capabilities'], 'invalid MCP initialization')
     require({'matrix', 'dispatch', 'status'} <= {tool['name'] for tool in tools['tools']}, 'MCP tools missing')
     require((home / '.mindcore' / 'jobs.sqlite').is_file(), 'default state database missing')
@@ -199,12 +202,12 @@ def main():
     args = parser.parse_args()
     try:
         version = release_version()
-        name = f'mindcore_agent-{version}-py3-none-any.whl'
+        name = f'mindskiff_agent-{version}-py3-none-any.whl'
         wheel = args.wheel or ROOT / 'dist' / name
         require(wheel.name == name, f'expected {name}')
         require(wheel.is_file(), f'missing {name}')
         wheel = wheel.resolve(strict=True)
-        with tempfile.TemporaryDirectory(prefix='mindcore-wheel-') as folder:
+        with tempfile.TemporaryDirectory(prefix='mindskiff-wheel-') as folder:
             temp = Path(folder).resolve()
             require(not temp.is_relative_to(ROOT), 'temporary directory must be outside the repository')
             check(wheel, temp, version)

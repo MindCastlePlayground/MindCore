@@ -3,13 +3,13 @@
   font-weight:200 800; font-display:swap;
 }
 @font-face {
-  font-family:"MindCore SC"; src:url("__NOTO_SC__") format("woff2");
+  font-family:"MindSkiff SC"; src:url("__NOTO_SC__") format("woff2");
   font-weight:100 900; font-display:swap;
 }
 :root {
   --ink:#181a38; --muted:#595f7b; --line:#e1e4ef; --violet:#4946db;
   --night:#10112f; --mint:#bdfbe5; --paper:#fff; --bg:#f3f5fb;
-  --cjk:"MindCore SC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC";
+  --cjk:"MindSkiff SC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC";
   font:440 100%/1.6 "Manrope",var(--cjk),sans-serif;
   font-kerning:normal;
   color:var(--ink); background:var(--bg); accent-color:var(--violet);

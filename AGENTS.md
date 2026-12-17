@@ -1,4 +1,4 @@
-# MindCore 开发约定
+# MindSkiff 开发约定
 
 ## 向后兼容
 

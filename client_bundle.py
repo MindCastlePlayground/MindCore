@@ -1,4 +1,4 @@
-"""Generate local, non-installed MindCore delegation skill packages."""
+"""Generate local, non-installed MindSkiff delegation skill packages."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ def _ps_quote(value: str) -> str:
 
 def _skill_text(host: str) -> str:
     executable = _ps_quote(str(Path(sys.executable).resolve()))
-    entrypoint = _ps_quote(str((Path(__file__).resolve().parent / "mindcore.py").resolve()))
+    entrypoint = _ps_quote(str((Path(__file__).resolve().parent / "mindskiff.py").resolve()))
     prefix = f"& {executable} {entrypoint}"
     desktop = (
         "\n## Codex Desktop 官方工具原位投递\n\n"
@@ -35,16 +35,16 @@ def _skill_text(host: str) -> str:
     )
     return f'''---
 name: {SKILL_NAME}
-description: 按需将明确的本地 CLI 或桌面会话任务委派给 MindCore，并查询任务结果。
+description: 按需将明确的本地 CLI 或桌面会话任务委派给 MindSkiff，并查询任务结果。
 ---
 
-# MindCore 按需委派
+# MindSkiff 按需委派
 
 在用户授权的任务范围内委派或续接。向已打开的桌面会话投递须有明确授权。不要读取、复制或输出凭证。
 
 ## 调用
 
-使用当前环境 Python 与本机 MindCore 入口：
+使用当前环境 Python 与本机 MindSkiff 入口：
 
 ```powershell
 {prefix} call --to <agent> --mode new --caller <主控标识> --cwd <项目绝对路径> --text <任务文本>
@@ -53,7 +53,7 @@ description: 按需将明确的本地 CLI 或桌面会话任务委派给 MindCor
 {prefix} call --to <agent> --mode live --session <已绑定会话ID> --caller <主控标识> --cwd <项目绝对路径> --text <投递内容>
 ```
 
-`--mode new` 创建任务；`resume` 必须指定原生 `--session` 或 MindCore `--resume-job-id`；`live` 向已打开并受支持的会话投递。先运行 `{prefix} matrix --local` 确认本机支持范围。对拒绝、超时或不支持的操作如实报告；禁止静默替换 Agent、模型、模式、会话或数据源。
+`--mode new` 创建任务；`resume` 必须指定原生 `--session` 或 MindSkiff `--resume-job-id`；`live` 向已打开并受支持的会话投递。先运行 `{prefix} matrix --local` 确认本机支持范围。对拒绝、超时或不支持的操作如实报告；禁止静默替换 Agent、模型、模式、会话或数据源。
 
 用 `{prefix} threads --to codex --cwd <项目绝对路径>` 查原生会话。Codex 的 `call --mode fork` 可按会话或任务 ID 分叉。用 `{prefix} job steer <任务ID> --turn-id <轮次ID> --text <追加内容>` 追加指令，核对 `job status` 中的 `steering` 是否为 `accepted`。
 
@@ -78,7 +78,7 @@ description: 按需将明确的本地 CLI 或桌面会话任务委派给 MindCor
 
 
 def register(commands: argparse._SubParsersAction) -> None:
-    parser = commands.add_parser("plugin", help="生成 Codex、Claude Code 或 DSH 的本地 MindCore 技能包")
+    parser = commands.add_parser("plugin", help="生成 Codex、Claude Code 或 DSH 的本地 MindSkiff 技能包")
     parser.add_argument("--host", choices=HOSTS, required=True)
     parser.add_argument("--output", type=Path, required=True, help="新建包目录；必须尚不存在")
 
@@ -86,7 +86,7 @@ def register(commands: argparse._SubParsersAction) -> None:
 def execute(args: argparse.Namespace) -> int:
     output = Path(args.output).expanduser()
     if output.exists() or output.is_symlink():
-        print(f"MindCore plugin: 输出路径已存在，拒绝覆盖：{output}", file=sys.stderr)
+        print(f"MindSkiff plugin: 输出路径已存在，拒绝覆盖：{output}", file=sys.stderr)
         return 2
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -97,7 +97,7 @@ def execute(args: argparse.Namespace) -> int:
             manifest = {
                 "name": "mindcore-delegation",
                 "version": "1.0.0",
-                "description": "按需委派本地 Agent 和管理 MindCore 后台任务。",
+                "description": "按需委派本地 Agent 和管理 MindSkiff 后台任务。",
                 "skills": "./skills/",
             }
             (output / ".codex-plugin" / "plugin.json").write_text(
@@ -110,7 +110,7 @@ def execute(args: argparse.Namespace) -> int:
             manifest = {
                 "name": "mindcore-delegation",
                 "version": "1.0.0",
-                "description": "按需委派本地 Agent 和管理 MindCore 后台任务。",
+                "description": "按需委派本地 Agent 和管理 MindSkiff 后台任务。",
             }
             (output / ".claude-plugin" / "plugin.json").write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -122,7 +122,7 @@ def execute(args: argparse.Namespace) -> int:
             raise ValueError(f"不支持的宿主：{args.host}")
         skill_path.write_text(_skill_text(args.host), encoding="utf-8")
     except (OSError, ValueError) as error:
-        print(f"MindCore plugin: {error}", file=sys.stderr)
+        print(f"MindSkiff plugin: {error}", file=sys.stderr)
         return 1
     print(f"已生成 {args.host} 本地技能包：{output.resolve()}")
     return 0

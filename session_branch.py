@@ -207,7 +207,7 @@ def branch(args, source, rows, run, project) -> dict:
         if not getattr(args, "allow_projection", False) or model:
             raise ValueError("Agents Window 新分支可继承开头摘要和公开问答，请指定 --allow-projection 并省略模型")
         session_id, folder = import_rows(home, project, source["records"] + rows, identity,
-                                         f"MindCore branch {source['native_session_id']}")
+                                         f"MindSkiff branch {source['native_session_id']}")
         path = folder / DATABASE
         retention = "portable-row projection; no private Agent Host state copied to a different ID"
     elif provider == "cursor":
@@ -221,7 +221,7 @@ def branch(args, source, rows, run, project) -> dict:
     else:
         if not getattr(args, "allow_projection", False):
             raise ValueError(f"{provider} native branching is not lossless; pass --allow-projection to create a public-row projection")
-        title = f"MindCore branch {source['native_session_id']}"
+        title = f"MindSkiff branch {source['native_session_id']}"
         adapters = {"aider": AiderSession, "dsh": DshSession, "kimi": KimiSession, "agy": AgySession,
                     "grok": GrokSession, "gemini": GeminiSession, "void": VoidHistory, "zcode": ZCodeHistory,
                     "workbuddy": WorkBuddyHistory, "grok-app": GrokAppHistory}

@@ -14,7 +14,7 @@ from pathlib import Path
 from uuid import UUID
 
 from agent_matrix import CLIENTS, MANUAL_TARGETS, PROFILE_TARGETS, READ_ONLY, TEXT_PAIR_TARGETS, matrix, render
-from agent_runner import AgentError, MINDCORE_VERSION, Runner
+from agent_runner import AgentError, MINDSKIFF_VERSION, Runner
 from agy_session import AgySession
 from aider_session import AiderSession
 from claude_session import ClaudeSession
@@ -71,7 +71,7 @@ class Codex:
         self.reader.start()
         try:
             self.call('initialize', {
-                'clientInfo': {'name': 'mindcore', 'version': MINDCORE_VERSION},
+                'clientInfo': {'name': 'mindskiff', 'version': MINDSKIFF_VERSION},
                 'capabilities': {'experimentalApi': True, 'requestAttestation': False},
             })
             self.send({'method': 'initialized'})
@@ -1257,7 +1257,7 @@ class PortableMigration:
             identity = cls.history_digest([source['raw_sha256'], rows, str(project), args.branch_model])
             database = None if home else getattr(args, 'original_opencode_db', None)
             session, export = OpenCodeSession.import_rows(home, project, source['records'] + rows, identity,
-                f'MindCore branch {origin}', args.branch_model, run, args.opencode_cli, database)
+                f'MindSkiff branch {origin}', args.branch_model, run, args.opencode_cli, database)
             result = {'sessionId': session, 'export': str(export), 'retention': 'portable-row projection'}
         else:
             result = branch(args, source, rows, run, project)
@@ -1292,7 +1292,7 @@ class PortableMigration:
             go = codex_lineage.uses_go(next((line for line in stream if line.strip()), b'{}'))
         if not checkpoint.exists():
             imported = cls.import_codex(args, run, target, project, rows, identity,
-                                        f'MindCore · Codex 回迁副本 · {origin[:8]}',
+                                        f'MindSkiff · Codex 回迁副本 · {origin[:8]}',
                                         staging=folder / 'staging', go_provider=go)
             Archive.json(checkpoint, {'threadId': imported['threadId']})
         session = str(UUID(json.loads(checkpoint.read_bytes())['threadId']))
@@ -1647,8 +1647,8 @@ class Cli:
         from mindcore_mcp import TaskCLI
         import client_bundle
 
-        parser = argparse.ArgumentParser(description='迁移和回迁本地会话，调用 Agent，连接已打开的桌面会话')
-        parser.add_argument('--version', action='version', version=f'MindCore {MINDCORE_VERSION}')
+        parser = argparse.ArgumentParser(description='MindSkiff · 迁移和回迁本地会话，调用 Agent，连接已打开的桌面会话')
+        parser.add_argument('--version', action='version', version=f'MindSkiff {MINDSKIFF_VERSION}')
         commands = parser.add_subparsers(dest='action', required=True)
         capabilities = commands.add_parser('matrix', help='按来源和目标列出迁移与调用能力')
         capabilities.add_argument('--from', dest='source')
@@ -1765,7 +1765,7 @@ class Cli:
             try:
                 session = restore(args.snapshot, args.target_home)
             except (OSError, ValueError, KeyError, sqlite3.Error) as error:
-                print(f'MindCore：{error}', file=sys.stderr)
+                print(f'MindSkiff：{error}', file=sys.stderr)
                 return 1
             print(f'已在独立目录恢复 {label} 会话 {session} 的迁出快照，未合并对端新增内容')
             return 0
@@ -1774,7 +1774,7 @@ class Cli:
             try:
                 added = register(args.home, args.session, args.same_project_session, args.title)
             except (OSError, ValueError, sqlite3.Error) as error:
-                print(f'MindCore：{error}', file=sys.stderr)
+                print(f'MindSkiff：{error}', file=sys.stderr)
                 return 1
             print('已登记 WorkBuddy 会话索引' if added else '索引已存在，未改动')
             print('请在对应账号的桌面列表中核对会话，尚未验证窗口显示')
@@ -1811,7 +1811,7 @@ class Cli:
             args.codex_home = args.codex_home.resolve(strict=True)
             return Migration.migrate(args) if args.action == 'migrate' else Migration.repair(args)
         except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
-            print(f'MindCore：{error}', file=sys.stderr)
+            print(f'MindSkiff：{error}', file=sys.stderr)
             return 1
 
 

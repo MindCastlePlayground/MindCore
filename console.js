@@ -170,7 +170,7 @@ function renderMatrix() {
   if(rows.some(r=>r.host_replay))notes.push('<strong>Codex Desktop</strong> · 完整历史和仅摘要均通过桌面应用的线程接口续聊并回迁，尚未验证窗口重启。')
   if(rows.some(r=>r.host_return_replay))notes.push('<strong>经 Aider 回迁</strong> · 迁出前压缩后，原线程和新分支均能答出新增内容。新增内容进入模型上下文，未逐条显示为聊天消息。')
   if(rows.some(r=>r.host_copy_replay))notes.push('<strong>经 DSH 回迁</strong> · Codex Desktop 的公开历史副本可在宿主逐条读取问答，已验证续聊。')
-  if(rows.some(r=>r.host_live))notes.push('<strong>同一项目的 Codex 线程</strong> · 获授权后可由桌面应用投递至空闲线程。MindCore 负责收件。')
+  if(rows.some(r=>r.host_live))notes.push('<strong>同一项目的 Codex 线程</strong> · 获授权后可由桌面应用投递至空闲线程。MindSkiff 负责收件。')
   if(delegated.length)notes.push('<strong>委派后可见</strong> · '+delegated.map(r=>
     esc(r.target)+' '+esc(r.dispatch_desktop_replay.tested_version)).join('、')+
     '<br>这些接收端可在同一条会话中查看后台新建和续接的两轮对话。仅验证了接收端，发起方仍需接入插件或 MCP。')

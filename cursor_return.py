@@ -276,4 +276,4 @@ def prepare_import(home, project):
 def branch(home, source, rows, project, identity):
     origin = source["native_session_id"]
     return import_rows(home, project, source["records"] + rows, identity,
-                       "MindCore branch " + origin, origin=origin)
+                       "MindSkiff branch " + origin, origin=origin)

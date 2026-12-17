@@ -749,7 +749,7 @@ class Cli:
                     SessionFlow.write(args.output, SessionFlow.transfer(args.original, args.foreign_start, args.returned))
             return 0
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
-            print(f'MindCore：{error}', file=sys.stderr)
+            print(f'MindSkiff：{error}', file=sys.stderr)
             return 1
 
 

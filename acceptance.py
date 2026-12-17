@@ -1,4 +1,4 @@
-"""List and run the MindCore acceptance matrix using isolated synthetic data."""
+"""List and run the MindSkiff acceptance matrix using isolated synthetic data."""
 
 import argparse
 import json
