@@ -33,6 +33,10 @@ small,.note,.count,.empty {color:var(--muted); font-size:13px; font-weight:400}
 section {padding-bottom:44px}
 .grid,.stack,.cols,.route,.rail,.checks {display:grid}
 .grid {grid-template-columns:minmax(0,1.52fr) minmax(0,1fr); gap:22px; align-items:start}
+.grid:has(>form[hidden]) {grid-template-columns:minmax(0,1fr)}
+@media (min-width:901px) {
+  #transfer[hidden]+aside.stack {grid-template-columns:minmax(0,1fr) minmax(0,1.52fr)}
+}
 .stack {grid-template-columns:minmax(0,1fr); gap:18px}
 .panel {background:var(--paper); border:1px solid var(--line); border-radius:16px; padding:25px 28px; box-shadow:0 3px 12px #222a5305}
 .stack .stack {gap:12px}

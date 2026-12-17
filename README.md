@@ -1,4 +1,4 @@
-![MindCore](assets/banner.png)
+[![MindCore](assets/banner.png)](assets/logo.png)
 
 # MindCore
 

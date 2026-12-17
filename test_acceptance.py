@@ -90,7 +90,11 @@ def test_release_files():
     readme = (root / "README.md").read_text(encoding="utf-8")
     assert "(ACCEPTANCE.md)" in readme
     assert "(LOSSLESS-ACCEPTANCE.md)" in readme
-    assert "assets/logo.png" in readme
-    assert (root / "assets" / "logo.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    for name in ("logo", "banner", "console"):
+        path = f"assets/{name}.png"
+        assert f"({path})" in readme
+        assert (root / path).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert "(docs/guide.md)" in readme
+    assert (root / "docs" / "guide.md").is_file()
     assert (root / "ACCEPTANCE.md").is_file()
     assert (root / "LOSSLESS-ACCEPTANCE.md").is_file()
