@@ -1,0 +1,63 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mindcore-agent"
+dynamic = ["version"]
+description = "Move AI coding sessions between clients and dispatch background agents over MCP"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{name = "MindCore contributors"}]
+
+[project.urls]
+Homepage = "https://github.com/MindCastlePlayground/MindCore"
+Documentation = "https://github.com/MindCastlePlayground/MindCore/blob/main/docs/guide.md"
+Issues = "https://github.com/MindCastlePlayground/MindCore/issues"
+
+[project.scripts]
+mindcore = "mindcore_app:main"
+mindcore-mcp = "mindcore_app:mcp"
+
+[tool.hatch.version]
+path = "agent_runner.py"
+pattern = "(?m)^MINDCORE_VERSION = '(?P<version>[^']+)'"
+
+[tool.hatch.build]
+# Include runtime files explicitly. A checkout may contain local session backups.
+only-include = [
+  "agent_matrix.py", "agent_runner.py", "agy_session.py", "aider_runner.py", "aider_session.py",
+  "bridge", "claude_chat_export.py", "claude_runner.py", "claude_session.py", "client_bundle.py",
+  "codex_lineage.py", "codex_runner.py", "codex_turns.py", "compaction.py", "console_app.py",
+  "console.html", "console.js", "console.css", "assets/mark.svg",
+  "context_handoff.py", "cursor_archive.py", "cursor_history.py", "cursor_return.py",
+  "cursor_state.py", "cursor_turns.py", "discussion.py", "discussion_evidence.py",
+  "dsh_session.py", "gemini_session.py", "gemini_takeout.py", "go_provider.py",
+  "grok_agents_history.py", "grok_agents_return.py", "grok_app.py", "grok_app_runner.py",
+  "grok_bot_history.py", "grok_session.py", "job_wait.py", "kimi_go.py", "kimi_session.py",
+  "local_agents.py", "migration_resume.py", "mindcore.py", "mindcore_mcp.py", "native_models.py",
+  "opencode_session.py", "session_branch.py", "session_flow.py", "trae_history.py",
+  "void_history.py", "workbuddy_history.py", "workbuddy_index.py", "workbuddy_runner.py",
+  "zcode_history.py", "zcode_runner.py", "zcode_runtime.py", "zcode_store.py",
+]
+
+[tool.hatch.build.targets.wheel.sources]
+"" = "mindcore_app"
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/mindcore_app/__init__.py" = "__init__.py"
+"src/mindcore_app/__main__.py" = "__main__.py"
+
+[tool.hatch.build.targets.sdist.force-include]
+"src/mindcore_app" = "src/mindcore_app"
+"docs/guide.md" = "docs/guide.md"
+"tools/check_wheel.py" = "tools/check_wheel.py"
+"assets/banner.png" = "assets/banner.png"
+"assets/logo.png" = "assets/logo.png"
+"assets/console.png" = "assets/console.png"
+"tools/build_portable.py" = "tools/build_portable.py"
+"CONTRIBUTING.md" = "CONTRIBUTING.md"
+"ACCEPTANCE.md" = "ACCEPTANCE.md"
+"LOSSLESS-ACCEPTANCE.md" = "LOSSLESS-ACCEPTANCE.md"

@@ -17,19 +17,31 @@ function notify(text,error=false) {
   $('alert').hidden=!text
 }
 async function api(action,body) {
-  const r=await fetch('/'+action,{method:body?'POST':'GET',headers:{'X-MindCore':'__NONCE__','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})
+  let r
+  try {
+    r=await fetch('/'+action,{method:body?'POST':'GET',headers:{'X-MindCore':'__NONCE__','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})
+  } catch {
+    throw Error('无法连接中控台。请检查终端中的服务是否仍在运行，再刷新页面。')
+  }
   const json=await r.json()
   if(!r.ok)throw Error(json.message||'中控台连接已更新，请重新加载页面')
   return json
 }
+function showView() {
+  const empty=state&&!Object.keys(state.clients).length
+  $('noClients').hidden=!(empty&&['move','matrix','quota'].includes(active))
+  document.querySelectorAll('section').forEach(s=>s.hidden=!state||s.id!==active)
+  $('transfer').hidden=$('pool').hidden=!!empty
+  if(empty)$('matrix').hidden=true
+}
 function tab(id) {
   active=id
-  document.querySelectorAll('section').forEach(s=>s.hidden=s.id!==id)
+  showView()
   document.querySelectorAll('nav button').forEach(b=>{
-    b.setAttribute('aria-selected',String(b.dataset.tab===id))
+    b.setAttribute('aria-current',b.dataset.tab===id?'page':'false')
     if(b.dataset.tab===id)$('heading').textContent=b.textContent
   })
-  notify('')
+  if(state)notify('')
 }
 function estimate(overhead=0) {
   const w=+tf['context-window'].value, reserve=+tf['reserve-tokens'].value
@@ -216,12 +228,15 @@ function summaryInfo(s) {
 }
 function render() {
   const names=Object.keys(state.clients)
-  $('project').textContent=state.project
+  $('project').textContent=state.project.split(/[\\/]/).pop()||state.project
+  $('project').title=state.project
+  showView()
   if(!$('source').options.length){
     const opts=names.map(n=>'<option>'+esc(n)+'</option>').join('')
     for(const id of ['source','target','fromAgent'])$(id).innerHTML=opts
     if(names.includes('codex'))tf.source.value='codex'
-    if(names.includes('dsh'))tf.target.value='dsh'
+    tf.target.value=names.find(n=>n==='dsh'&&n!==tf.source.value)||
+      names.find(n=>n!==tf.source.value)||tf.source.value
     $('choices').innerHTML=names.map(n=>'<label><input type="checkbox" name="agents" value="'+esc(n)+'">'+esc(n)+'</label>').join('')
   }
   $('totals').innerHTML=['cli','desktop'].map(k=>'<div><div class="metric">'+names.filter(n=>state.clients[n].kind===k).length+'</div><small>'+(k==='cli'?'命令行':'桌面入口')+'</small></div>').join('')
@@ -236,16 +251,27 @@ function render() {
       '<p class="note mono">'+esc(r.contextFile||r.chatFile||r.id)+'</p>'+details+summaryInfo(r.summary)+
       (r.needsTakeout?'<p class="note">回迁时请用 --gemini-takeout 指定 MyActivity.json 并重启中控台。</p>':'')+
       '<div class="row"><small>'+time(r.when)+'</small><div class="actions">'+action+resume+'</div></div></div>'
-  }).join('')||empty('还没有流转记录。迁移后可在这里查看会话 ID 和回迁。')
+  }).join('')||'<div class="empty history-empty"><svg width="48" height="40" viewBox="0 0 48 40" fill="none" aria-hidden="true"><rect x="6" y="4" width="29" height="22" rx="5" fill="#d8ddff" stroke="#aaaef2" transform="rotate(-9 20 15)"/><rect x="13" y="11" width="31" height="23" rx="5" fill="white" stroke="#7372d3" stroke-width="1.5"/><path d="M20 20h17m-17 6h10" stroke="#7372d3" stroke-width="2" stroke-linecap="round"/><circle cx="40" cy="12" r="4" fill="#ff6a24"/></svg><strong>暂无流转记录</strong>迁移完成后，在这里查看新会话 ID、续聊或回迁。</div>'
   const events=state.ops.map(r=>[r.created,r.kind==='transfer'?'迁出':'回迁',r.source,r.target,r.outcome,r.receipt||r.project])
   for(const j of state.jobs)events.push([j.created,j.wake?'回调':j.caller?.startsWith('console-')?'续聊':'委派',j.caller,j.agent,statuses[j.status],j.job_id])
   $('events').innerHTML=events.length?tbl(['发起时间','操作','来源','接收方','状态','记录'],events.sort((a,b)=>b[0]-a[0]).map(r=>[time(r[0]),...r.slice(1)])):empty('还没有委派或中控台操作记录')
-  renderJobs();renderQuota();renderMatrix();preview()
+  renderJobs();renderQuota()
+  if(names.length){renderMatrix();preview()}
 }
 async function refresh(){
   $('refresh').disabled=true
-  try{state=await api('state');render()}catch(e){notify(e.message,true)}
-  finally{$('refresh').disabled=false}
+  $('loading').hidden=!!state
+  $('refresh').setAttribute('aria-busy','true')
+  try{state=await api('state');render();return true}
+  catch(e){
+    if(!state)$('project').textContent='读取失败'
+    notify(e.message,true)
+    return false
+  } finally{
+    $('loading').hidden=true
+    $('refresh').disabled=false
+    $('refresh').removeAttribute('aria-busy')
+  }
 }
 async function submit(event){
   event.preventDefault()
@@ -262,8 +288,8 @@ async function submit(event){
   busy=true;preview();notify(op==='quota'?'正在保存…':'正在核对会话与回执，请保留页面…')
   try{
     const result=await api(op,data)
-    await refresh()
-    notify(result.message+(result.receipt?' · '+result.receipt:''))
+    const updated=await refresh()
+    notify(result.message+(result.receipt?' · '+result.receipt:'')+(updated?'':'。记录刷新失败，请手动刷新。'),!updated)
   }catch(e){await refresh();notify(e.message,true)}
   finally{busy=false;preview()}
 }
@@ -399,5 +425,8 @@ $('pools').onclick=e=>{
   $('choices').querySelectorAll('input').forEach(i=>i.checked=p.agents.includes(i.value))
   qf.used.focus()
 }
-$('pattern').innerHTML=Array.from({length:19},(_,i)=>'<ellipse cx="110" cy="104" rx="'+(29+i*2.8)+'" ry="56" transform="rotate('+(i*5)+' 110 104)"/>').join('')
+$('pattern').innerHTML=Array.from({length:31},(_,i)=>{
+  const color=i<11?'#736ffe':i<20?'#b9fae5':'#ff7940'
+  return '<path stroke="'+color+'" d="M '+(44+i*6)+' -6 C '+(165+i*5)+' 80 '+(40+i*3)+' 100 '+(10+i*5)+' 200"/>'
+}).join('')
 tab('move');refresh()

@@ -1,5 +1,7 @@
 """Local, same-origin UI for one project and an existing MindCore job store."""
 
+import base64
+import errno
 import hashlib
 import json
 import math
@@ -585,7 +587,11 @@ def handler(console):
     key = secrets.token_urlsafe()
     template = (HERE / 'console.html').read_text(encoding='utf-8')
     script = (HERE / 'console.js').read_text(encoding='utf-8')
-    page = template.replace(' src="console.js">', '>' + script).replace('__NONCE__', key)
+    styles = (HERE / 'console.css').read_text(encoding='utf-8')
+    mark = base64.b64encode((HERE / 'assets' / 'mark.svg').read_bytes()).decode('ascii')
+    page = (template.replace('__MARK__', 'data:image/svg+xml;base64,' + mark)
+            .replace('__STYLES__', styles).replace(' src="console.js">', '>' + script)
+            .replace('__NONCE__', key))
 
     class Request(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -599,7 +605,8 @@ def handler(console):
             self.send_header('Content-Length', str(len(body)))
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Content-Security-Policy', f"default-src 'self'; script-src 'nonce-{key}'; "
-                             "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+                             "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                             "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
             self.end_headers()
             self.wfile.write(body)
 
@@ -617,7 +624,10 @@ def handler(console):
             if self.path == '/':
                 return self.respond(page, html=True)
             if self.path == '/state':
-                return self.respond(console.state())
+                try:
+                    return self.respond(console.state())
+                except (OSError, ValueError, sqlite3.Error):
+                    return self.respond({'message': '无法读取本机记录，请检查数据库与备份目录后刷新。'}, 500)
             self.respond({}, 404)
 
         def do_POST(self):
@@ -643,8 +653,20 @@ def serve(args):
     view = Console(Jobs(args.state or DEFAULT_STATE), args.project, args.backup_dir,
                    args.void_home, args.zcode_home, args.gemini_takeout, args.workbuddy_home, args.grok_app_home,
                    args.grok_ide_home, args.grok_agents_home, args.claude_desktop_home, args.grok_bot_cache)
-    with ThreadingHTTPServer(('127.0.0.1', args.port), handler(view)) as server:
-        print(f'http://127.0.0.1:{server.server_port}/', flush=True)
+    request_handler = handler(view)
+    try:
+        server = ThreadingHTTPServer(('127.0.0.1', args.port), request_handler)
+    except OSError as error:
+        if error.errno in (errno.EADDRINUSE, errno.EACCES) or getattr(error, 'winerror', None) in (10013, 10048):
+            raise ValueError(f'端口 {args.port} 已占用或无权监听，可用 --port 0 自动选择空闲端口') from None
+        raise
+    with server:
+        address = f'http://127.0.0.1:{server.server_port}/'
+        print(address, flush=True)
+        if args.open:
+            import webbrowser
+            if not webbrowser.open(address):
+                print('请在浏览器中打开上方地址。', file=sys.stderr)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

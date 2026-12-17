@@ -14,11 +14,11 @@ import discussion
 import job_wait
 from agent_matrix import matrix
 from agent_runner import Acp, AgentError, MINDCORE_VERSION, ProtocolClosed, Runner
-from bridge import DEFAULT_HOME, LIVE_TARGETS
+from bridge import DEFAULT_HOME, LIVE_TARGETS, STATE_DIR
 from claude_session import ClaudeSession
 from session_flow import SessionFlow
 
-DEFAULT_STATE = Path(__file__).resolve().parent / '.mindcore' / 'jobs.sqlite'
+DEFAULT_STATE = STATE_DIR / 'jobs.sqlite'
 
 
 class Jobs:
@@ -29,11 +29,15 @@ class Jobs:
     REVIEW = 'awaiting_permission'
 
     def __init__(self, path):
-        self.limit = int(os.environ.get('MINDCORE_MAX_JOBS', '4'))
+        try:
+            self.limit = int(os.environ.get('MINDCORE_MAX_JOBS', '4'))
+        except ValueError:
+            raise ValueError('MINDCORE_MAX_JOBS 须为 1 到 64 之间的整数') from None
         if not 1 <= self.limit <= 64:
             raise ValueError('MINDCORE_MAX_JOBS 须在 1 到 64 之间')
         self.path = path.resolve()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Inherit the Windows user profile ACL, including any restricted process tokens.
+        self.path.parent.mkdir(mode=0o777 if os.name == 'nt' else 0o700, parents=True, exist_ok=True)
         with self.connect() as database:
             database.execute('''CREATE TABLE IF NOT EXISTS jobs (
                 job_id TEXT PRIMARY KEY, caller TEXT, cwd TEXT NOT NULL,
@@ -934,11 +938,21 @@ class Cli:
         worker = actions.add_parser('worker', help=argparse.SUPPRESS)
         worker.add_argument('job_id', type=UUID)
         args = parser.parse_args()
-        store = Jobs(args.state)
+        try:
+            store = Jobs(args.state)
+            if args.action == 'serve':
+                roots = Cli.roots(args.root, args.codex_project)
+                evidence = [f.resolve(strict=True) for f in args.evidence_file]
+                if any(not path.is_dir() for path in roots):
+                    parser.error('--root 必须指向已存在的项目目录')
+                if any(not path.is_file() for path in evidence):
+                    parser.error('--evidence-file 必须指向已存在的文件')
+                server = Server(store, args.config, roots, compact_tools=args.compact_tools,
+                                evidence_files=evidence)
+        except (AgentError, ValueError, OSError, sqlite3.Error) as error:
+            parser.error(str(error))
         if args.action == 'serve':
-            return Server(store, args.config, Cli.roots(args.root, args.codex_project),
-                          compact_tools=args.compact_tools,
-                          evidence_files=[f.resolve(strict=True) for f in args.evidence_file]).serve()
+            return server.serve()
         job_id = str(args.job_id)
         status, job = store.claim(job_id)
         while status == Jobs.PENDING:

@@ -2,11 +2,10 @@
 
 from contextlib import closing
 from datetime import date
-from pathlib import Path
 import sqlite3
 import unicodedata
 
-from bridge import LIVE_TARGETS
+from bridge import LIVE_TARGETS, STATE_DIR
 from context_handoff import TARGETS as CONTEXT_TARGETS, overhead
 from agent_runner import Runner
 from discussion import SUPPORTED as DISCUSSION_AGENTS
@@ -62,7 +61,7 @@ DESKTOP_RUNTIME = {'codex-desktop': 'codex', 'claude-desktop': 'claude-code',
 
 # Synthetic histories, real background jobs. Never infer GUI visibility from a reply.
 GO_KIMI = 'opencode-go/kimi-k3'
-RECEIPT_DB = Path(__file__).resolve().parent / '.mindcore' / 'receipt-matrix.sqlite'
+RECEIPT_DB = STATE_DIR / 'receipt-matrix.sqlite'
 EXACT_REPLAYS = {
     ('grok-ide', 'kimi-code'): ('none', None, GO_KIMI),
     ('grok-agents', 'agy'): ('none', None, 'native'),

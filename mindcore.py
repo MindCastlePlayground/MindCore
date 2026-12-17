@@ -1669,6 +1669,7 @@ class Cli:
         console.add_argument('--project', type=Path, default=Path.cwd())
         console.add_argument('--backup-dir', type=Path, default=Path('.mindcore/migrations'))
         console.add_argument('--port', type=int, default=8767)
+        console.add_argument('--open', action='store_true', help='启动后在默认浏览器打开本机中控台')
         console.add_argument('--claude-desktop-home', type=Path, help='为 local_ 会话 ID 指定包含 claude-code-sessions 的 Claude Desktop 数据目录')
         console.add_argument('--void-home', type=Path, help='启用 Void 写入，指定关闭窗口后的独立用户数据目录')
         console.add_argument('--zcode-home', type=Path, help='启用 ZCode 写入，指定关闭窗口后的独立 .zcode 目录')
@@ -1741,7 +1742,14 @@ class Cli:
             return client_bundle.execute(args)
         if args.action == 'console':
             from console_app import serve
-            return serve(args)
+            if not 0 <= args.port <= 65535:
+                console.error('--port 须在 0 到 65535 之间，填 0 可自动选择空闲端口')
+            if not args.project.is_dir():
+                console.error('--project 必须指向已存在的项目目录')
+            try:
+                return serve(args)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                console.error(str(error))
         if args.action == 'inventory':
             from local_agents import inventory
             for key, info in inventory().items():

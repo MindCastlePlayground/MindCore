@@ -213,7 +213,7 @@ python -B -u test_receipt_replay.py --run-billable --source grok-agents --target
 
 ### Grok Bot 0.71.2 单人聊天缓存
 
-**2026-12-13** · [迁出方法](README.md#grok-bot-cache)。本机侧栏索引为版本 4，消息文件为版本 1。不同聊天出现重复的消息 ID。先用侧栏 ID 找唯一单人聊天，再同时匹配 `newestEntryId`、`lastActivityAt` 与消息文件末条的 `id`、`timestampMs`。按递增的 `seq` 读取，允许间隔，不推断缓存包含全部历史。
+**2026-12-13** · [迁出方法](docs/guide.md#grok-bot-cache)。本机侧栏索引为版本 4，消息文件为版本 1。不同聊天出现重复的消息 ID。先用侧栏 ID 找唯一单人聊天，再同时匹配 `newestEntryId`、`lastActivityAt` 与消息文件末条的 `id`、`timestampMs`。按递增的 `seq` 读取，允许间隔，不推断缓存包含全部历史。
 
 把本机结构中的 ID、时间和文字替换为合成值后，两份均定位到唯一的文件。一份读出 8 条用户文字、32 条助手文字，另 15 条记录只归档。另一份只有欢迎消息和组件，缺少用户提问，被拒绝迁出。未向模型传输私人聊天。原生缓存写入、云端完整性和桌面续聊均无验证结论。
 
@@ -263,7 +263,7 @@ python -B -u test_receipt_replay.py --run-billable --source grok-agents --target
 
 ### 新聊天的背景材料与 Gemini 增量回迁
 
-**2026-12-13** · [操作说明](README.md#manual-context)。22 个可读来源分别生成发给 `gemini-app`、`grok-bot`、`trae-solo` 的材料。66/66 的问答顺序、正文和摘要与来源投影一致。回执有文件指纹和首问，未生成原生会话 ID。这一组不计入 440 个存储方向。
+**2026-12-13** · [操作说明](docs/guide.md#manual-context)。22 个可读来源分别生成发给 `gemini-app`、`grok-bot`、`trae-solo` 的材料。66/66 的问答顺序、正文和摘要与来源投影一致。回执有文件指纹和首问，未生成原生会话 ID。这一组不计入 440 个存储方向。
 
 | 范围 | 验证结果 |
 | --- | --- |
