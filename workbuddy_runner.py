@@ -8,12 +8,8 @@ import subprocess
 from uuid import uuid4
 
 from agent_runner import AgentError, Runner
+from claude_runner import StreamSession
 from workbuddy_history import WorkBuddyHistory
-
-
-# Only add the prompt inside Node, so process listings never contain conversation text.
-_STDIN = ('const fs=require("node:fs");process.argv.push("-p",fs.readFileSync(0,"utf8"));'
-          'require("node:module").runMain();')
 
 
 def _entrypoint():
@@ -74,9 +70,7 @@ def _invoke(job, store):
     model = job.get("model")
     if not model or model.startswith(Runner.GO_PREFIX) or not re.fullmatch(r"[\w][\w./:-]*", model):
         raise AgentError("WorkBuddy 需要独立 models.json 中的模型 ID，请勿用 Go 前缀替换本地模型")
-    config = json.loads((home / "models.json").read_bytes())
-    if sum(item.get("id") == model for item in config["models"]) != 1 or model not in config["availableModels"]:
-        raise AgentError("WorkBuddy 独立配置中未启用指定模型或模型 ID 重复")
+    models({**job, "profile": {"home": str(home)}})
     project = Path(job["cwd"]).resolve(strict=True)
     resume = job.get("resume_session")
     session = resume or str(uuid4())
@@ -86,35 +80,24 @@ def _invoke(job, store):
         if (source.resolve() != project or
                 WorkBuddyHistory.path(home, session).parent.name != WorkBuddyHistory.slug(project)):
             raise AgentError("WorkBuddy 续接会话不属于当前项目")
-    args = [Runner.executable("node"), "-e", _STDIN, str(_entrypoint()), "--model", model,
-            "--tools", "", "--output-format", "json", "--resume" if resume else "--session-id", session]
+    args = [Runner.executable("node"), str(_entrypoint()), "--model", model, "--print",
+            "--tools", "", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--include-partial-messages", "--resume" if resume else "--session-id", session]
     prompt = Runner.prompt(job)
-    # Keep the attempted native ID discoverable if the process exits after persisting a turn.
     store.session(job["job_id"], session)
-    with subprocess.Popen(args, env=_environment(home), cwd=project, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
-        request = prompt.encode("utf-8")
-        try:
-            while True:
-                try:
-                    output, _ = proc.communicate(request, timeout=0.6)
-                    break
-                except subprocess.TimeoutExpired:
-                    request = None
-                    if store.tick(job["job_id"]):
-                        proc.terminate()
-                        return None, None
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-    if proc.returncode:
-        raise AgentError(f"WorkBuddy 随包运行时退出码 {proc.returncode}，请检查独立配置和模型")
-    result = json.loads(output)[-1]
+    process = subprocess.Popen(args, env=_environment(home), cwd=project, stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8",
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    stream = StreamSession(job, store)
+    result = stream.exchange(process, session_id=session)
+    if result is None:
+        return None, None
     if (result.get("type") != "result" or result.get("subtype") != "success" or result.get("is_error")
             or result.get("session_id") != session):
         raise AgentError("WorkBuddy 未返回指定会话的成功结果")
-    reply = result.get("result")
+    # On resume 5.4.4 can send the full assistant message and an empty result.
+    # The same text must also be present in the newly appended native record.
+    reply = result.get("result") or stream.partial
     if not isinstance(reply, str) or not reply.strip():
         raise AgentError("WorkBuddy 未返回有效正文")
     raw, source, _ = WorkBuddyHistory.source(home, session)
@@ -129,7 +112,42 @@ def _invoke(job, store):
     usage = result.get("usage")
     if isinstance(usage, dict):
         job["usage"] = {k: v for k, v in usage.items() if isinstance(v, int)}
+    if hasattr(store, "selection"):
+        store.selection(job["job_id"], messages[1]["providerData"]["model"], None)
     return session, reply
+
+
+def models(job):
+    """Read the isolated WorkBuddy catalog without creating or changing files."""
+    try:
+        home = Path(job["profile"]["home"]).expanduser().resolve()
+        config = json.loads((home / "models.json").read_bytes())
+        definitions, enabled = config["models"], config["availableModels"]
+        if not isinstance(definitions, list) or not isinstance(enabled, list):
+            raise ValueError
+        options = []
+        for item in definitions:
+            if not isinstance(item, dict):
+                continue
+            model_id = item.get("id")
+            if (isinstance(model_id, str) and not model_id.startswith(Runner.GO_PREFIX) and enabled.count(model_id) == 1
+                    and sum(isinstance(row, dict) and row.get("id") == model_id for row in definitions) == 1
+                    and re.fullmatch(r"[\w][\w./:-]*", model_id)):
+                label = item.get("name")
+                options.append({"value": model_id, "name": label if isinstance(label, str) and label else model_id})
+        current = job.get("model")
+        available = {item["value"] for item in options}
+        if current is not None and current not in available:
+            raise AgentError("WorkBuddy 指定模型未在独立配置中唯一启用")
+        if not options:
+            raise AgentError("WorkBuddy 独立配置没有可用模型")
+        if current is None and len(options) == 1:
+            current = options[0]["value"]
+        selector = {"category": "model", "type": "select", "currentValue": current, "options": options}
+        return {"agent": job["agent"], "cwd": job["cwd"], "source": "profile", "model": selector,
+                "thought_level": None, "model_id": current, "effort": None}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise AgentError("无法读取 WorkBuddy 独立模型目录") from exc
 
 
 def run(job, store):

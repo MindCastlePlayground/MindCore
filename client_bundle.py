@@ -55,7 +55,13 @@ description: 按需将明确的本地 CLI 或桌面会话任务委派给 MindCor
 
 `--mode new` 创建任务；`resume` 必须指定原生 `--session` 或 MindCore `--resume-job-id`；`live` 向已打开并受支持的会话投递。先运行 `{prefix} matrix --local` 确认本机支持范围。对拒绝、超时或不支持的操作如实报告；禁止静默替换 Agent、模型、模式、会话或数据源。
 
+用 `{prefix} threads --to codex --cwd <项目绝对路径>` 查原生会话。Codex 的 `call --mode fork` 可按会话或任务 ID 分叉。用 `{prefix} job steer <任务ID> --turn-id <轮次ID> --text <追加内容>` 追加指令，核对 `job status` 中的 `steering` 是否为 `accepted`。
+
+纯文本讨论用 `call --to agy --mode discuss --caller <主控标识> --text <问题>`，也可指定 `codex` 或 `codex-desktop`。只在用户授权时用 `--evidence <文件>` 共享指定文本。每轮沿用对应执行端的 `--resume-job-id`，只补新增证据或观点。用 `job wait <任务ID>` 等到完成或需要审批，需一次收件确认时加 `--caller <主控标识> --ack`。
+
 同一主控的收件和续接沿用相同标识。子任务加 `--parent-job-id` 关联直接上级。Aider 只按历史文件标识续接，必须指定 `--model opencode-go/<模型>`。
+
+用 `{prefix} models --to <agent> --cwd <项目绝对路径>` 查询执行端模型。指定 `--model` 可查该模型的档位，支持时在 `call` 中传 `--model` 和 `--effort`。agy 接受带档位的 CLI 别名，Claude Code 的别名指向见 `resolvedModel`。可在 `models` 中加 `--provider opencode-go` 查询支持该服务的执行端。用 `job status` 的 `model_id`、`effort` 核对会话确认值，空值表示未确认。
 {desktop}
 ## 查询与收件
 

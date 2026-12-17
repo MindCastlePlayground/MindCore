@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 import pytest
 
-from agent_runner import AgentError, NativeCli, Runner
+from agent_runner import AgentError, Runner
+from codex_runner import TaskServer
 from claude_session import ClaudeSession
 from compaction import Compaction, TextTurn, cost, measure, pieces
 from mindcore import Cli
@@ -33,23 +34,21 @@ def test_codex_temp_summary_uses_only_optional_overrides(tmp_path, agent):
     config.write_text(contents, encoding='utf-8-sig')
     profile = dict(Runner.DEFAULTS[agent], store_paths={'CODEX_HOME': str(tmp_path)})
     job = dict(job_id='compaction', profile=profile, agent=agent, model='selected', text_only=True)
-    cli = NativeCli(job, None)
-    flags = cli.args()
-    assert flags[:5] == ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral']
-    assert flags[5:8] == ['--json', '--model', 'selected']
-    assert flags[8:] == ['--disable', 'apps', '--disable', 'plugins', '--disable', 'memories',
+    job['cwd'] = str(tmp_path)
+    task = TaskServer(job, None)
+    flags = task.options
+    assert flags == ['--disable', 'apps', '--disable', 'plugins', '--disable', 'memories',
                          '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'multi_agent',
-                         '-c', 'mcp_servers.optional-1.enabled=false', '-']
+                         '-c', 'mcp_servers.optional-1.enabled=false']
     assert config.read_text(encoding='utf-8-sig') == contents
     config.write_text('malformed = placeholder', encoding='utf-8')
     with pytest.raises(AgentError, match='config.toml') as error:
-        cli.args()
+        TaskServer(job, None)
     assert 'placeholder' not in str(error.value)
     job['text_only'] = False
     for sid in (None, 'existing'):
         job['resume_session'] = sid
-        assert cli.args() == ['exec', '--sandbox', 'workspace-write', *(['resume', sid] if sid else []),
-                              '--json', '--model', 'selected', '-']
+        assert TaskServer(job, None).options == []
 
 
 @pytest.mark.parametrize('target', ['codex', 'codex-desktop', 'claude-code', 'claude-desktop'])
@@ -681,3 +680,22 @@ def test_claude_return_archive_failure_does_not_write_source(tmp_path, capsys):
             assert Cli.main() != 0
     assert 'archive write failed' in capsys.readouterr().err
     assert source_path.read_bytes() == before
+
+
+@pytest.mark.parametrize('missing', ['ephemeral', 'sandbox', 'approvalPolicy', None])
+def test_summary_thread_must_confirm_isolation(tmp_path, missing):
+    from unittest.mock import Mock
+    job = dict(job_id='compaction', profile=dict(Runner.DEFAULTS['codex'], store_paths={'CODEX_HOME': str(tmp_path)}),
+               cwd=str(tmp_path), text_only=True, agent='codex')
+    task = TaskServer(job, Mock())
+    response = {'cwd': str(tmp_path), 'thread': {'id': 'summary', 'ephemeral': True},
+                'model': 'selected', 'sandbox': {'type': 'readOnly'}, 'approvalPolicy': 'never'}
+    task.call = Mock(return_value=response)
+    if missing:
+        (response['thread'] if missing == 'ephemeral' else response).pop(missing)
+        with pytest.raises(AgentError, match='临时只读'):
+            task.open_thread()
+    else:
+        task.open_thread()
+    task.call.assert_called_once_with('thread/start', {'cwd': str(tmp_path), 'sandbox': 'read-only',
+                                                       'ephemeral': True, 'approvalPolicy': 'never'})

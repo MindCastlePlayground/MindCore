@@ -44,6 +44,7 @@ def run_rpc(state, root, calls, config=None):
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                timeout=15, encoding='utf-8', check=True)
     responses = [json.loads(line) for line in completed.stdout.splitlines()]
+    responses.sort(key=lambda response: response['id'])
     assert [response['id'] for response in responses] == [request['id'] for request in requests]
     return [response['result'] for response in responses]
 
@@ -125,7 +126,11 @@ def test_stdio_dispatch_outlives_client_and_resumes_native_id(tmp_path):
     cli.write_text(
         "import json, sys, time\n"
         "from pathlib import Path\n"
-        "sys.stdin.read()\n"
+        "hello = json.loads(sys.stdin.readline())\n"
+        "assert hello['type'] == 'control_request' and hello['request']['subtype'] == 'initialize'\n"
+        "print(json.dumps({'type': 'control_response', 'response': {'subtype': 'success', "
+        "'request_id': hello['request_id'], 'response': {}}}), flush=True)\n"
+        "assert json.loads(sys.stdin.readline())['type'] == 'user'\n"
         "deadline = time.monotonic() + 12\n"
         "while not Path('complete').exists():\n"
         "    if time.monotonic() >= deadline:\n"
@@ -134,7 +139,8 @@ def test_stdio_dispatch_outlives_client_and_resumes_native_id(tmp_path):
         "args = sys.argv\n"
         "resumed = '--resume' in args\n"
         "session = args[args.index('--resume') + 1] if resumed else 'fixture-native-id'\n"
-        "print(json.dumps({'subtype': 'success', 'session_id': session, 'result': 'resumed' if resumed else 'first reply'}))\n",
+        "print(json.dumps({'type': 'result', 'subtype': 'success', 'session_id': session, "
+        "'result': 'resumed' if resumed else 'first reply'}), flush=True)\n",
         encoding='utf-8',
     )
     config.write_text(json.dumps({'agents': {'claude-code': {
@@ -148,8 +154,10 @@ def test_stdio_dispatch_outlives_client_and_resumes_native_id(tmp_path):
     # The first serving process has exited. The detached worker can now
     # finish, and the new connection must find its job under the same ID.
     (tmp_path / 'complete').touch()
-    status, delivered = run_rpc(state, tmp_path, [
+    status, = run_rpc(state, tmp_path, [
         ('status', {'job_id': first_id, 'wait_seconds': 10}),
+    ], config)
+    delivered, = run_rpc(state, tmp_path, [
         ('inbox', {'caller': 'fixture-caller'}),
     ], config)
     assert (payload(status)['status'], payload(status)['session_id']) == ('completed', 'fixture-native-id')

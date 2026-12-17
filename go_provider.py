@@ -9,6 +9,105 @@ import urllib.request
 
 BASE_URL = "https://opencode.ai/inference/go/v1"
 _USER_AGENT = "MindCore/1.0 (OpenCode Go client)"
+_MODEL_ID = re.compile(r"[A-Za-z0-9._-]{1,128}\Z")
+
+
+def models(job):
+    """Return the OpenCode Go model catalog in MindCore's agent model shape."""
+    agent = job.get("agent")
+    cwd = job.get("cwd")
+    if not isinstance(agent, str) or not agent or not isinstance(cwd, str) or not cwd:
+        raise ValueError("agent and cwd are required for model discovery")
+    # These clients use Chat Completions; Codex clients use Responses. OpenCode
+    # consumes the provider's native catalog and can expose either protocol.
+    protocols = {
+        "codex": {"responses"}, "codex-desktop": {"responses"},
+        "aider": {"chat-completions"}, "kimi-code": {"chat-completions"},
+        "kimi-desktop": {"chat-completions"},
+        "opencode": None, "opencode-desktop": None,
+    }
+    if agent not in protocols:
+        raise ValueError("unsupported agent for OpenCode Go model discovery")
+    requested_model = job.get("model")
+    if requested_model is not None:
+        if not isinstance(requested_model, str) or not requested_model.startswith("opencode-go/"):
+            raise ValueError("model must use opencode-go/<model-id>")
+        model_id = requested_model[len("opencode-go/"):]
+        if not _MODEL_ID.fullmatch(model_id):
+            raise ValueError("invalid OpenCode Go model ID")
+    else:
+        model_id = None
+    requested_effort = job.get("effort")
+    if requested_effort is not None and (not isinstance(requested_effort, str) or not requested_effort):
+        raise ValueError("effort must be a non-empty string")
+
+    request = urllib.request.Request(
+        BASE_URL + "/models", method="GET",
+        headers={"Authorization": "Bearer " + api_key(), "Accept": "application/json",
+                 "User-Agent": _USER_AGENT, "x-opencode-session": "mindcore-model-catalog"},
+    )
+    try:
+        opener = urllib.request.build_opener(_NoRedirect())
+        with opener.open(request, timeout=30) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"OpenCode Go returned HTTP {exc.code}") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        kind = "timeout" if isinstance(exc, TimeoutError) else "connection failure"
+        raise RuntimeError(f"OpenCode Go {kind}") from None
+    except (UnicodeError, json.JSONDecodeError):
+        raise RuntimeError("OpenCode Go returned invalid JSON") from None
+    entries = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise RuntimeError("OpenCode Go model catalog has an unsupported shape")
+    allowed = protocols[agent]
+    catalog = {}
+    for item in entries:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not _MODEL_ID.fullmatch(item["id"]):
+            raise RuntimeError("OpenCode Go model catalog has an unsupported shape")
+        api = item.get("api")
+        if not isinstance(api, dict):
+            raise RuntimeError("OpenCode Go model catalog has an unsupported shape")
+        if allowed is not None and not any(proto in api for proto in allowed):
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not name:
+            name = item["id"]
+        capabilities = item.get("capabilities")
+        reasoning = capabilities.get("reasoning") if isinstance(capabilities, dict) else None
+        efforts = reasoning.get("effort", []) if isinstance(reasoning, dict) else []
+        if not isinstance(efforts, list) or any(not isinstance(level, str) for level in efforts):
+            raise RuntimeError("OpenCode Go model catalog has an unsupported shape")
+        if isinstance(reasoning, dict) and reasoning.get("supported") is False:
+            efforts = []
+        catalog[item["id"]] = (name, efforts)
+    if not catalog:
+        raise RuntimeError("OpenCode Go model catalog is empty for this agent")
+    if model_id is not None and model_id not in catalog:
+        raise ValueError("requested model is not available to this agent")
+    if requested_effort is not None:
+        if model_id is None:
+            raise ValueError("effort requires a requested model")
+        # Kimi's Go catalog does not establish ACP effort support; its ACP
+        # catalog remains authoritative.
+        if agent in {"kimi-code", "kimi-desktop"}:
+            raise ValueError("OpenCode Go catalog cannot confirm Kimi effort support")
+        if requested_effort not in catalog[model_id][1]:
+            raise ValueError("requested effort is not available for this model")
+    result = {
+        "agent": agent, "cwd": cwd, "source": "opencode-go",
+        "model": {"type": "select", "category": "model",
+                  "currentValue": requested_model,
+                  "options": [{"value": "opencode-go/" + key, "name": value[0]}
+                              for key, value in catalog.items()]},
+        "thought_level": None, "model_id": None, "effort": None,
+    }
+    if agent not in {"kimi-code", "kimi-desktop"}:
+        options = catalog[model_id][1] if model_id is not None else []
+        result["thought_level"] = {"type": "select", "category": "thought_level",
+                                   "currentValue": requested_effort,
+                                   "options": [{"value": level, "name": level} for level in options]}
+    return result
 
 
 class RateLimited(RuntimeError):

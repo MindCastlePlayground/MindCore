@@ -2,6 +2,8 @@
 
 import json
 import sqlite3
+import sys
+from textwrap import dedent
 from pathlib import Path
 from unittest.mock import patch
 
@@ -57,18 +59,48 @@ def configure(home, selection=SELECTION):
     }), encoding="utf-8")
 
 
-def test_completed_turn_checks_the_actual_returned_session(tmp_path):
-    task = job(tmp_path, tmp_path, resume_session="migrated")
-    events = [{"type": "turn.completed", "sessionId": "migrated"},
-              {"type": "result", "sessionId": "migrated", "response": "ok"}]
-    with patch("zcode_runtime.command", return_value=("node", "zcode.cjs")), \
-            patch("zcode_runtime.environment", return_value={}), \
-            patch("subprocess.Popen") as start, patch.object(zcode_runner, "validate") as validate:
-        proc = start.return_value.__enter__.return_value
-        proc.returncode = 0
-        proc.communicate.return_value = (b"\n".join(json.dumps(e).encode() for e in events), None)
-        assert zcode_runner._invoke(task, Store(), tmp_path) == ("migrated", "ok")
-        validate.assert_called_once_with(task, tmp_path)
+@pytest.mark.parametrize("resume", [None, "migrated"])
+def test_completed_turn_checks_the_actual_returned_session(tmp_path, resume):
+    task = job(tmp_path, tmp_path, resume_session=resume)
+    task.update(text_only=True, bound_effort="high")
+    script = tmp_path / "peer.py"
+    script.write_text(dedent(r"""
+        from pathlib import Path
+        import sys, json
+        def send(**obj):
+            print(json.dumps(obj), flush=True)
+        assert sys.argv[1:] == ["app-server", "--surface", "desktop"]
+        for line in sys.stdin:
+            req = json.loads(line)
+            assert "jsonrpc" not in req
+            method, params = req["method"], req["params"]
+            if method in ("session/create", "session/resume"):
+                assert set(params["toolAllowlist"]).issubset(params["toolDenylist"])
+                assert not params["mcpServers"] and params["thoughtLevel"] == "high"
+                sid = params.get("sessionId", "created")
+                model = {"providerId": "mindcore", "modelId": "kimi-k3", "options": {"reasoningLevel": "high"}}
+                result = {"session": {"sessionId": sid, "workspace": {"workspacePath": str(Path.cwd())}},
+                          "settings": {"model": {"current": model}}}
+            elif method == "session/subscribe":
+                assert params["sessionId"] == sid
+                result = {"sessionId": sid}
+            elif method == "session/send":
+                assert params["sessionId"] == sid and params["modelSelection"] == model
+                for turn, key in (("other", "old"), ("current", params["inputId"])):
+                    for kind in ("turn.started", "turn.completed"):
+                        send(method="session/event", params={"sessionId": sid, "turnId": turn, "type": kind,
+                             "payload": {"inputId": key, "resultType": "success", "response": turn}})
+                result = {"sessionId": sid, "accepted": True}
+            else:
+                raise AssertionError(method)
+            send(id=req["id"], result=result)
+    """), encoding="utf-8")
+    session = resume or "created"
+    with patch("zcode_runtime.command", return_value=(sys.executable, str(script))), \
+            patch("zcode_runtime.environment", return_value=None), \
+            patch.object(zcode_runner, "validate", return_value=(MODEL, "high")) as validate:
+        assert zcode_runner._invoke(task, Store(), tmp_path) == (session, "current")
+        validate.assert_called_once_with({**task, "resume_session": session}, tmp_path)
 
 
 def test_new_dispatch_requires_matching_explicit_model(tmp_path):

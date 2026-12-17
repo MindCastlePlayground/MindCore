@@ -9,6 +9,7 @@ import unicodedata
 from bridge import LIVE_TARGETS
 from context_handoff import TARGETS as CONTEXT_TARGETS, overhead
 from agent_runner import Runner
+from discussion import SUPPORTED as DISCUSSION_AGENTS
 from session_flow import SessionFlow
 from local_agents import inventory
 
@@ -302,7 +303,9 @@ def matrix(source=None, target=None, *, local=False):
                     'collector': 'mindcore', 'sends_automatically': False,
                 } if src == dst == 'codex-desktop' else None,
                 'dialogue': paired_desktops,
+                'discuss': runnable and dst in DISCUSSION_AGENTS,
                 'transport': transport,
+                **Runner.capabilities(transport),
                 'inbox': runnable or dst in LIVE_TARGETS,
                 'source_by_id': bool(source_storage) and src not in FILE_ONLY,
                 'source_by_file': bool(source_storage) and src != 'grok-bot',

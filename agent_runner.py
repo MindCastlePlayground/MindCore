@@ -1,12 +1,10 @@
 import json
 import os
 import queue
-import re
 import shutil
 import subprocess
 import threading
 import time
-import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -21,8 +19,18 @@ class AgentError(RuntimeError):
     pass
 
 
+class ProtocolClosed(AgentError):
+    """The native peer closed the transport, not a rejected request."""
+
+
 class Runner:
     GO_PREFIX = 'opencode-go/'
+    MODEL_SUPPORT = {
+        # Catalog source and method of controlling effort, subject to per-model options.
+        'acp': ('acp', 'selector'), 'codex': ('codex-app-server', 'app-server'),
+        'claude': ('claude-code', 'stream-json'), 'workbuddy': ('profile', None),
+        'zcode': ('profile', 'bound'), 'aider': ('opencode-go', 'provider'),
+    }
     GO_URL = 'https://opencode.ai/inference/go/v1'
     CODEX_GO = ['-c', 'model_provider="mindcore_go"',
                 '-c', 'model_providers.mindcore_go.name="OpenCode Go"',
@@ -74,6 +82,9 @@ class Runner:
 
     @classmethod
     def prompt(cls, job):
+        if job.get('mode') == 'discuss':
+            return ('Text discussion only. Reason independently from the supplied evidence. '
+                    'Do not use tools, read files or delegate.\n\n' + job['prompt'])
         # A migrated conversation continues in the user's voice, even on later turns.
         if job.get('migration') or job.get('wake_notification') or job.get('text_only'):
             return job['prompt']
@@ -194,8 +205,7 @@ class Runner:
                 raise AgentError('Windows 包装器仅支持 ACP 和普通启动参数，请指定实际可执行文件')
         env = cls.environment(profile)
         return subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=(subprocess.PIPE if profile['transport'] in
-                                                               ('codex', 'claude') else subprocess.DEVNULL),
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                                 encoding='utf-8', errors='strict', bufsize=1)
 
@@ -229,9 +239,63 @@ class Runner:
         return env
 
     @classmethod
+    def capabilities(cls, transport):
+        catalog, effort = cls.MODEL_SUPPORT.get(transport, (None, None))
+        protocol = {'codex': 'app-server', 'claude': 'stream-json', 'acp': 'acp',
+                    'grok-app': 'session-api', 'aider': 'history-file',
+                    'workbuddy': 'stream-json', 'zcode': 'app-server'}.get(transport)
+        return {'model_catalog': catalog, 'effort_mode': effort, 'protocol': protocol,
+                'steer': transport == 'codex', 'fork': transport == 'codex',
+                'review_permission': transport in ('acp', 'codex', 'claude')}
+
+    @classmethod
+    def validate_selection(cls, transport, model, effort):
+        if effort is not None and (not cls.capabilities(transport)['effort_mode']
+                                   or not isinstance(effort, str) or not effort.strip()):
+            raise AgentError(f'{transport} 不支持该 effort，请用 models 查询可用档位')
+        if model and transport == 'grok-app':
+            from grok_app_runner import GrokAppRunError
+            raise GrokAppRunError('Grok App 沿用应用内模型，不接受 model')
+
+    @staticmethod
+    def go_models(job):
+        from go_provider import models
+        try:
+            return models(job)
+        except (ValueError, RuntimeError) as error:
+            raise AgentError(str(error)) from None
+
+    @classmethod
+    def models(cls, args, settings):
+        name, transport = args['agent'], settings['transport']
+        cls.validate_selection(transport, args.get('model'), args.get('effort'))
+        if args.get('provider') not in (None, 'opencode-go'):
+            raise AgentError('provider 只接受 opencode-go，省略时使用执行端原生目录')
+        if (args.get('provider') or transport == 'aider'
+                or (args.get('model') or '').startswith(cls.GO_PREFIX)):
+            return cls.go_models(args)
+        job = {**args, 'profile': cls.profile(name, settings)}
+        if transport == 'acp':
+            return Acp(job).models()
+        if transport in ('codex', 'claude'):
+            from native_models import models
+        elif transport == 'workbuddy':
+            from workbuddy_runner import models
+        elif transport == 'zcode':
+            from zcode_runner import models
+        else:
+            raise AgentError(f'{name} 由宿主选择模型，未提供模型目录')
+        return models(job)
+
+    @classmethod
     def run(cls, job, store):
         profile = job['profile']
         transport = profile['transport']
+        cls.validate_selection(transport, job.get('model'), job.get('effort'))
+        model = job.get('model') or ''
+        if job.get('effort') and (transport == 'aider' or
+                                  (transport == 'codex' and model.startswith(cls.GO_PREFIX))):
+            cls.go_models(job)
         if transport == 'live':
             return cls.run_live(job, store)
         if transport == 'codex-app':
@@ -247,9 +311,11 @@ class Runner:
             from grok_app_runner import run
             return run(job, store, home=profile.get('home'))
         if transport == 'aider':
-            from aider_runner import run
-            return run(job, store)
-        model = job.get('model') or ''
+            from aider_runner import AiderRunError, run
+            try:
+                return run(job, store)
+            except AiderRunError as error:
+                raise AgentError(str(error)) from None
         if model.startswith(cls.GO_PREFIX):
             bare = model[len(cls.GO_PREFIX):]
             if not bare or '/' in bare or any(c.isspace() for c in bare):
@@ -263,14 +329,19 @@ class Runner:
                     raise AgentError(str(error)) from None
             if job['agent'] in ('codex', 'codex-desktop') and transport == 'codex':
                 profile = {**profile, 'args': [*profile.get('args', []), *cls.CODEX_GO]}
+                job.setdefault('metrics', {})
                 job = {**job, 'model': bare}
             elif job['agent'] not in ('opencode', 'opencode-desktop') or transport != 'acp':
                 raise AgentError('此运行时未接入 OpenCode Go')
             job = {**job, 'profile': {**profile, 'go_model': model}}
         if transport == 'acp':
             return Acp(job, store).run()
-        if transport in {'claude', 'codex'}:
-            return NativeCli(job, store).run()
+        if transport == 'codex':
+            from codex_runner import run
+            return run(job, store)
+        if transport == 'claude':
+            from claude_runner import run
+            return run(job, store)
         raise AgentError(f'未知的 Agent transport {transport}')
 
     @staticmethod
@@ -292,8 +363,9 @@ class Runner:
 
 
 class Protocol:
-    def __init__(self, process):
+    def __init__(self, process, *, jsonrpc=True):
         self.process = process
+        self.jsonrpc = jsonrpc
         self.events = queue.Queue()
         self.sequence = 0
         self.reader = threading.Thread(target=self.read, daemon=True)
@@ -309,11 +381,16 @@ class Protocol:
         except (ValueError, OSError):
             self.events.put(AgentError('Agent 返回了无效的 JSON-RPC 消息'))
         finally:
-            self.events.put(EOFError('Agent 已断开连接'))
+            self.events.put(ProtocolClosed('Agent 已断开连接'))
 
     def send(self, **message):
-        self.process.stdin.write(json.dumps({'jsonrpc': '2.0', **message}) + '\n')
-        self.process.stdin.flush()
+        if self.jsonrpc:
+            message = {'jsonrpc': '2.0', **message}
+        try:
+            self.process.stdin.write(json.dumps(message) + '\n')
+            self.process.stdin.flush()
+        except OSError:
+            raise ProtocolClosed('Agent 已断开连接') from None
 
     def request(self, method, params):
         self.sequence += 1
@@ -325,6 +402,8 @@ class Protocol:
             event = self.events.get(timeout=timeout)
         except queue.Empty:
             return None
+        if isinstance(event, ProtocolClosed):
+            raise event
         if isinstance(event, Exception):
             raise AgentError(str(event))
         return event
@@ -354,6 +433,9 @@ class Acp:
         self.session = None
         self.fragments = []
         self.cancelled = False
+        self.progress = None
+        self.prompt_started = False
+        self.last_update = 0
 
     @classmethod
     def prepare(cls, profile, cwd, session, model, timeout):
@@ -366,6 +448,7 @@ class Acp:
     @contextmanager
     def connected(self):
         profile = self.job['profile']
+        self.started = time.monotonic()
         process = Runner.launch(profile, profile.get('args', []), self.job['cwd'])
         self.protocol = Protocol(process)
         try:
@@ -378,6 +461,9 @@ class Acp:
                                        'clientInfo': {'name': 'mindcore', 'version': MINDCORE_VERSION}}, timeout)
         if init['protocolVersion'] != 1:
             raise AgentError('Agent 未接受 ACP v1')
+        ready = time.monotonic()
+        if self.store is not None:
+            self.job['metrics'] = {'startup_ms': round((ready - self.started) * 1000), 'reused': False}
         profile = self.job['profile']
         params = {'cwd': self.job['cwd'], 'mcpServers': profile.get('mcp_servers', [])}
         previous = self.job.get('resume_session')
@@ -391,42 +477,148 @@ class Acp:
             if not supported:
                 raise AgentError(f'ACP Agent 未声明 {resume_method}')
             session_data = self.call(resume_method, {**params, 'sessionId': previous}, timeout)
+            if session_data and session_data.get('sessionId', previous) != previous:
+                raise AgentError('ACP 返回的续接会话 ID 不符')
+            if self.store is not None:
+                self.job['metrics']['resume_ms'] = round((time.monotonic() - ready) * 1000)
             self.session = previous
         else:
             session_data = self.call('session/new', params, timeout)
             self.session = session_data['sessionId']
         return session_data
 
-    def set_model(self, session_data, model, timeout):
-        option = next((entry for entry in (session_data.get('configOptions') or [])
-                       if entry.get('category') == 'model'), None)
+    @staticmethod
+    def selector(data, category):
+        return next((entry for entry in data.get('configOptions') or []
+                     if entry.get('category', entry.get('id')) == category
+                     and entry.get('type', 'select') == 'select'), None)
+
+    @staticmethod
+    def values(option):
+        # ACP selectors can contain groups instead of a flat list of values.
+        return {choice['value'] for item in option.get('options') or []
+                for choice in item.get('options') or [item] if 'value' in choice}
+
+    @classmethod
+    def model_option(cls, data):
+        option = cls.selector(data, 'model')
         if option:
-            result = self.call('session/set_config_option', {'sessionId': self.session, 'configId': option['id'],
-                                                             'value': model}, timeout)
-            current = next((o.get('currentValue') for o in result.get('configOptions', [])
+            return option
+        legacy = data.get('models') or {}
+        if legacy.get('availableModels'):
+            return {'category': 'model', 'type': 'select', 'currentValue': legacy.get('currentModelId'),
+                    'options': [{'value': item['modelId'], 'name': item.get('name', item['modelId'])}
+                                for item in legacy['availableModels']]}
+
+    def set_option(self, option, value, timeout):
+        return self.call('session/set_config_option', {
+            'sessionId': self.session, 'configId': option['id'], 'value': value}, timeout) or {}
+
+    def set_model(self, session_data, model, timeout):
+        option = self.selector(session_data, 'model')
+        if option:
+            result = self.set_option(option, model, timeout)
+            current = next((o.get('currentValue') for o in result.get('configOptions') or []
                             if o.get('id') == option['id']), None)
             if current and current != model:
                 raise AgentError('ACP 返回的实际模型与指定模型不符')
-        else:
-            self.call('session/set_model', {'sessionId': self.session, 'modelId': model}, timeout)
+            return result
+        return self.call('session/set_model', {'sessionId': self.session, 'modelId': model}, timeout) or {}
+
+    @staticmethod
+    def resolve_agy_model(requested, effort, available):
+        # Exact native IDs win even when they happen to end in a level name.
+        if requested and requested not in available:
+            native, _, suffix = requested.rpartition('-')
+            if native in available and suffix in {'low', 'medium', 'high', 'xhigh', 'max'}:
+                if effort is not None and suffix != effort:
+                    raise AgentError(f'模型别名的档位 {suffix} 与 effort {effort} 冲突')
+                return native, suffix
+        return requested, effort
+
+    def configure(self, data, *, catalog=False):
+        data = data or {}
+        requested, effort = self.job.get('model'), self.job.get('effort')
+        agy = self.job.get('agent') == 'agy'
+        if not (agy or catalog or effort is not None or (requested and self.selector(data, 'model'))):
+            # Legacy session/set_model may succeed without returning a selector.
+            if requested:
+                data = self.set_model(data, requested, 30)
+            return self.model_option(data), self.selector(data, 'thought_level')
+
+        model = self.model_option(data)
+        if not model:
+            raise AgentError('ACP 会话未提供模型目录，无法核对模型')
+        available = self.values(model)
+        target = requested if requested is not None else model.get('currentValue')
+        if agy and requested:
+            target, effort = self.resolve_agy_model(target, effort, available)
+        if not target or (target not in available and (agy or catalog or effort is not None)):
+            raise AgentError(f'当前 ACP 会话没有可用的模型 {target}，请用 models 查询')
+        if model.get('currentValue') != target:
+            data = self.set_model(data, target, 30)
+
+        # Changing model can replace the thought_level selector and its choices.
+        thinking = self.selector(data, 'thought_level')
+        if effort is not None:
+            if not thinking or effort not in self.values(thinking):
+                raise AgentError(f'模型 {target} 不支持 effort {effort}，请用 models 查询该模型的档位')
+            if thinking.get('currentValue') != effort:
+                data = self.set_option(thinking, effort, 30)
+                thinking = self.selector(data, 'thought_level')
+
+        model = self.model_option(data)
+        if not model or model.get('currentValue') != target:
+            raise AgentError(f'ACP 未确认实际模型 {target}')
+        if effort is not None and (not thinking or thinking.get('currentValue') != effort):
+            raise AgentError(f'ACP 未确认实际推理档位 {effort}')
+        return model, thinking
+
+    def models(self):
+        with self.connected():
+            model, thinking = self.configure(self.open_session(30), catalog=True)
+            return {'agent': self.job['agent'], 'cwd': self.job['cwd'], 'source': 'acp',
+                    'model': model, 'thought_level': thinking,
+                    'model_id': model['currentValue'], 'effort': thinking.get('currentValue') if thinking else None}
 
     def run(self):
         with self.connected():
-            session_data = self.open_session(60)
-            self.store.session(self.identity, self.session)
-            self.fragments.clear()
-            model = self.job.get('model')
-            if model:
-                self.set_model(session_data, model, 30)
-            result = self.call('session/prompt', {'sessionId': self.session, 'prompt': [
-                {'type': 'text', 'text': Runner.prompt(self.job)},
-            ]})
-            reason = result['stopReason']
-            if reason == 'cancelled':
-                return 'cancelled', ''.join(self.fragments), reason
-            if reason != 'end_turn':
-                return 'failed', ''.join(self.fragments), reason
-            return 'completed', ''.join(self.fragments), reason
+            return self.turn()
+
+    def turn(self, previous_model=None):
+        if previous_model is None:
+            data = self.open_session(60)
+        else:
+            # Obtain fresh selectors even if the requested model has not changed.
+            self.job['metrics'] = {'startup_ms': 0, 'resume_ms': 0, 'reused': True}
+            data = self.set_option(previous_model, previous_model['currentValue'], 30)
+        self.store.session(self.identity, self.session)
+        model, thinking = self.configure(data)
+        self.selected = model
+        if model and hasattr(self.store, 'selection'):
+            self.store.selection(self.identity, model.get('currentValue'),
+                                 thinking.get('currentValue') if thinking else None)
+        if self.store.tick(self.identity):
+            return self.abort_start()
+        self.progress = {}
+        self.prompt_started = True
+        result = self.call('session/prompt', {'sessionId': self.session, 'prompt': [
+            {'type': 'text', 'text': Runner.prompt(self.job)},
+        ]})
+        if isinstance(result.get('usage'), dict):
+            self.usage(result['usage'])
+        if self.progress and hasattr(self.store, 'progress'):
+            self.store.progress(self.identity, self.progress)
+        reason = result['stopReason']
+        status = {'cancelled': 'cancelled', 'end_turn': 'completed'}.get(reason, 'failed')
+        return status, ''.join(self.fragments), reason
+
+    def usage(self, update):
+        fields = ('used', 'size', 'inputTokens', 'outputTokens', 'totalTokens', 'cachedReadTokens',
+                  'cachedWriteTokens', 'cachedInputTokens', 'thoughtTokens')
+        usage = {k: update[k] for k in fields if type(update.get(k)) is int}
+        if usage:
+            self.progress.setdefault('usage', {}).update(usage)
 
     def call(self, method, params, timeout=None):
         request = self.protocol.request(method, params)
@@ -459,17 +651,33 @@ class Acp:
     def update(self, event):
         method = event['method']
         params = event.get('params', {})
-        if method == 'session/update' and params.get('sessionId') == self.session:
+        if method == 'session/update' and params.get('sessionId') == self.session and self.progress is not None:
             update = params['update']
             content = update.get('content', {})
-            if update['sessionUpdate'] == 'agent_message_chunk' and content.get('type') == 'text':
+            kind = update['sessionUpdate']
+            if kind == 'agent_message_chunk' and content.get('type') == 'text':
                 self.fragments.append(content['text'])
+                self.progress['text'] = (self.progress.get('text', '') + content['text'])[-16000:]
+            elif kind in ('tool_call', 'tool_call_update'):
+                item = self.progress.get('item', {})
+                if item.get('toolCallId') != update.get('toolCallId'):
+                    item = {}
+                item.update({k: update[k] for k in ('toolCallId', 'kind', 'status') if k in update})
+                self.progress['item'] = item
+            elif kind == 'plan':
+                self.progress['plan'] = [{k: row[k] for k in ('content', 'priority', 'status') if k in row}
+                                         for row in update['entries']]
+            elif kind == 'usage_update':
+                self.usage(update)
+            if self.progress and hasattr(self.store, 'progress') and time.monotonic() - self.last_update >= .2:
+                self.store.progress(self.identity, self.progress)
+                self.last_update = time.monotonic()
         if 'id' not in event:
             return
         if method != 'session/request_permission' or params.get('sessionId') != self.session:
             self.protocol.send(id=event['id'], error={'code': -32601, 'message': 'Unsupported client request'})
             return
-        if self.store is None:
+        if self.store is None or self.job.get('mode') == 'discuss':
             self.protocol.send(id=event['id'], result={'outcome': {'outcome': 'cancelled'}})
             return
         request = str(event['id'])
@@ -485,110 +693,21 @@ class Acp:
         self.store.permission(self.identity, None, None)
 
 
-class NativeCli:
-    def __init__(self, job, store):
-        self.job, self.store = job, store
-        self.identity = job['job_id']
-
-    def codex_summary_flags(self):
-        # Only the disposable summary reads untrusted history. Keep the selected
-        # account, provider, rules and mandatory servers in the original profile.
-        flags = []
-        for feature in ('apps', 'plugins', 'memories', 'shell_tool', 'unified_exec', 'multi_agent'):
-            flags.extend(('--disable', feature))
-        home = Runner.environment(self.job['profile']).get('CODEX_HOME')
-        config = (Path(home) if home else Path.home() / '.codex') / 'config.toml'
-        try:
-            servers = tomllib.loads(config.read_text(encoding='utf-8-sig')).get('mcp_servers', {})
-        except FileNotFoundError:
-            return flags
-        except (OSError, ValueError):
-            raise AgentError('无法读取 Codex 摘要配置，请检查 config.toml') from None
-        if not isinstance(servers, dict):
-            raise AgentError('Codex 配置的 mcp_servers 应为表')
-        for name, server in servers.items():
-            if (isinstance(server, dict) and server.get('enabled', True) and not server.get('required')
-                    and re.fullmatch(r'[A-Za-z0-9_-]+', name)):
-                flags.extend(('-c', f'mcp_servers.{name}.enabled=false'))
-        return flags
-
-    def args(self):
-        session, model = self.job.get('resume_session'), self.job.get('model')
-        text_only = self.job.get('text_only')
-        if self.job['profile']['transport'] == 'claude':
-            return ['--print', '--output-format', 'json', '--model', model or 'claude-opus-5-5',
-                    *(['--tools', '', '--no-session-persistence'] if text_only else []),
-                    '--effort', 'medium', *(['--resume', session] if session else [])]
-        access = ['read-only', '--skip-git-repo-check', '--ephemeral'] if text_only else ['workspace-write']
-        return ['exec', '--sandbox', *access, *(['resume', session] if session else []),
-                '--json', *(['--model', model] if model else []),
-                *(self.codex_summary_flags() if text_only and not session else []), '-']
-
-    @staticmethod
-    def failure(output, errors):
-        # Provider and CLI errors can contain prompts and auth metadata. Retain only a category.
-        text = (output + '\n' + (errors or '')).lower()
-        for category, words in (
-            ('context_limit', ('context_length_exceeded', 'context window exceeded', 'too many input tokens')),
-            ('quota', ('rate_limit', 'usage limit', 'quota', 'credit balance', '429 too many')),
-            ('authentication', ('unauthorized', 'not logged in', 'please log in', 'authentication_error', '401 ')),
-            ('provider_locked', ('model provider from',)),
-            ('model', ('unsupported model', 'model not found', 'model_not_found', 'unknown model', '400 {"type"')),
-            ('connection', ('failed to connect', 'error sending request', 'connection refused')),
-            ('permissions', ('permission denied', 'access is denied', 'os error 5')),
-            ('session', ('session not found', 'no conversation found', 'no rollout found')),
-            ('arguments', ('unexpected argument', 'invalid value', 'unrecognized subcommand')),
-            ('configuration', ('error loading config', 'error parsing', 'invalid configuration')),
-        ):
-            if any(word in text for word in words):
-                return category
-        return 'unknown'
-
-    def run(self):
-        profile = self.job['profile']
-        process = Runner.launch(profile, [*profile.get('args', []), *self.args()], self.job['cwd'])
-        results = queue.Queue(maxsize=1)
-
-        def communicate():
-            try:
-                results.put(process.communicate(Runner.prompt(self.job)))
-            except (OSError, UnicodeError) as error:
-                results.put(error)
-
-        threading.Thread(target=communicate, daemon=True).start()
-        while True:
-            try:
-                output = results.get(timeout=0.5)
-                break
-            except queue.Empty:
-                if self.store.tick(self.identity):
-                    process.terminate()
-                    process.wait(timeout=10)
-                    return 'cancelled', '', 'CLI interrupted'
-        if isinstance(output, Exception):
-            raise AgentError('无法读取 CLI 回复')
-        output, errors = output
-        session, reply, complete = None, '', False
-        if profile['transport'] == 'claude':
-            event = json.loads(output) if output.strip() else {}
-            session, reply = event.get('session_id'), event.get('result', '')
-            complete = event.get('subtype') == 'success' and not event.get('is_error')
-            self.job['usage'] = event.get('usage', {})
-        else:
-            for line in output.splitlines():
-                event = json.loads(line)
-                match event.get('type'):
-                    case 'thread.started':
-                        session = event.get('thread_id')
-                    case 'item.completed' if event['item'].get('type') == 'agent_message':
-                        reply = event['item']['text']
-                    case 'turn.completed' | 'turn.failed':
-                        complete = event['type'] == 'turn.completed'
-                        self.job['usage'] = event.get('usage', {})
-        if session:
-            if self.job.get('resume_session') and self.job['resume_session'] != session:
-                raise AgentError('CLI 返回了不同的会话 ID，续接失败')
-            self.store.session(self.identity, session)
-        return ('completed' if process.returncode == 0 and complete and session else 'failed',
-                reply, 'CLI turn completed' if complete else
-                f'CLI exit {process.returncode}, {self.failure(output, errors)}')
+def failure(output, errors):
+    # Provider and CLI errors can contain prompts and auth metadata. Retain only a category.
+    text = (output + '\n' + (errors or '')).lower()
+    for category, words in (
+        ('context_limit', ('context_length_exceeded', 'context window exceeded', 'too many input tokens')),
+        ('quota', ('rate_limit', 'usage limit', 'quota', 'credit balance', '429 too many')),
+        ('authentication', ('unauthorized', 'not logged in', 'please log in', 'authentication_error', '401 ')),
+        ('provider_locked', ('model provider from',)),
+        ('model', ('unsupported model', 'model not found', 'model_not_found', 'unknown model', '400 {"type"')),
+        ('connection', ('failed to connect', 'error sending request', 'connection refused')),
+        ('permissions', ('permission denied', 'access is denied', 'os error 5')),
+        ('session', ('session not found', 'no conversation found', 'no rollout found')),
+        ('arguments', ('unexpected argument', 'invalid value', 'unrecognized subcommand')),
+        ('configuration', ('error loading config', 'error parsing', 'invalid configuration')),
+    ):
+        if any(word in text for word in words):
+            return category
+    return 'unknown'

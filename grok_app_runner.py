@@ -247,6 +247,9 @@ def run(job, store, home=None):
                     rows = GrokAppHistory.messages(home, session_id)
                     answer = _turn_reply(rows, baseline, prompt)
                     if answer:
+                        model = state.get('modelId') or GrokAppHistory.entry(home, session_id).get('modelId')
+                        if isinstance(model, str) and model and hasattr(store, 'selection'):
+                            store.selection(identity, model, None)
                         return 'completed', answer, 'Grok App local session API turn completed'
             except GrokAppRunError:
                 raise

@@ -368,7 +368,7 @@ python mindcore.py transfer --from dsh --session $sid --to zcode --target-home $
 
 **在 ZCode 桌面找回迁入的对话。** 本机安装的 3.14.5 只验过随包运行时 0.16.9，服务端要求桌面至少为 3.15.1。另用 [4.2.0](https://zcode.z.ai/cn/docs/install) 独立副本实测，打开与迁入时相同的用户配置，在「新项目」里选择迁入时的项目目录。已有项目可直接展开。首次登记后若列表仍空，退出并重开桌面。在项目下按原会话标题打开，核对历史和模型后再提问。完整历史和仅摘要都通过[续聊、重启和返回原 DSH 会话](ACCEPTANCE.md#zcode-window)。
 
-后台委派用 `MINDCORE_ZCODE_HOME` 或服务配置 `agents.zcode.home` 指定独立的 `.zcode`，以 `plan` 模式执行。新任务显式填写匹配该配置默认值的 `provider/model`。续接时指定同项目与原模型，按任务 ID 续接可沿用上次模型。原生压缩需在对应端指定独立目录及 `--compact-model provider/model`。使用 Go 压缩时单独指定 `--compact-provider opencode-go` 和 Go 模型名。ZCode 的 Go 续聊回环仅用于合成验收。参见 [ZCode 运行隔离](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/13-automation.md)和[配置说明](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/03-config.md)。
+后台委派用 `MINDCORE_ZCODE_HOME` 或服务配置 `agents.zcode.home` 指定独立的 `.zcode`。通过 ZCode App Server 新建会话时请求 `plan`。0.16.9 仍可能回报 `build`，所以新建和续接都单独限制工具，只允许 `Read`、`Glob`、`Grep`，临时摘要还会禁用这三项。新任务显式填写匹配该配置默认值的 `provider/model`。续接时指定同项目与原模型，按任务 ID 续接可沿用上次模型。原生压缩需在对应端指定独立目录及 `--compact-model provider/model`。使用 Go 压缩时单独指定 `--compact-provider opencode-go` 和 Go 模型名。ZCode 的 Go 续聊回环仅用于合成验收。参见 [ZCode 运行隔离](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/13-automation.md)和[配置说明](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/03-config.md)。
 
 **Void 续聊前检查模型窗口。** 本机版本对未识别的自定义模型默认使用 4096 的上下文窗口，同时预留 4096 给输出。即使窗口里能看到整段摘要，模型实际收到的历史也可能被截断。在 Void 的模型列表中打开对应模型的 Advanced Settings，按模型能力设置 `contextWindow` 和 `reservedOutputTokenSpace`。MindCore 的 `--context-window` 只约束迁入材料，不会改动客户端设置。若迁入内容只有摘要，Void 历史菜单会显示 `""`。第一次提问后，菜单显示真实问题。
 
@@ -559,7 +559,103 @@ command = "python"
 args = ["C:/work/MindCore/mindcore_mcp.py", "--state", "C:/work/MindCore/.mindcore/jobs.sqlite", "serve", "--root", "C:/work/project"]
 ```
 
-在 `serve` 后加 `--compact-tools`，只公开 `matrix`、`dispatch`、`status`、`review_permission`、`cancel`、`inbox`、`ack`。可用 `matrix(local=true, source=…, target=…)` 按需查询单条路径。完整模式另有 `agents` 和 `wake`。
+在 `serve` 后加 `--compact-tools`，只公开 `matrix`、`models`、`threads`、`dispatch`、`wait`、`status`、`steer`、`review_permission`、`cancel`、`inbox`、`ack`。可用 `matrix(local=true, source=…, target=…)` 按需查询单条路径。完整模式另有 `agents` 和 `wake`。
+
+**项目授权。** 每个固定项目单独指定一次 `--root`。Codex 从项目目录启动服务时，可在 `serve` 后加 `--codex-project`。启动时只额外加入当前目录，且该目录须在 Codex 用户配置的 `projects` 中明确标为 `trusted`。用户主目录、盘根和 Windows 下的 `%LOCALAPPDATA%\OpenAI\Codex` 客户端目录不会自动加入。其他受信项目仍须在对应项目启动服务或显式授权。两种参数都省略时沿用服务启动目录。更改配置后重新连接服务。
+
+### 查询和指定 Agent 模型
+
+`models` 查询当前执行端的模型目录，不发送提示词或创建后台任务。只有一个授权根目录时，可以直接调用 `models(agent="codex")`。如需指定项目，传项目绝对路径 `cwd`。授权项目返回 `scope="project"`。传入未授权目录，或未指定目录且没有唯一授权根时，服务在独立空目录查询，返回 `scope="isolated"` 和 `cwd=null`。此时不会加载目标项目配置，模型列表可能与项目内不同。项目任务、会话列表及交接文件仍须通过原有目录校验。返回的 `source` 标明目录来源，`model.options` 列出候选模型，`thought_level.options` 列出所选模型的推理档位。可指定 `model` 查询另一模型，或同时指定 `effort` 验证组合。没有档位选择器时，`thought_level` 可以为 `null`。
+
+`matrix` 和完整模式的 `agents` 返回 `model_catalog` 和 `effort_mode`，描述执行端如何查询和选档。具体可用值以对应项目的 `models` 为准。
+
+| 执行端 | 模型目录及档位 |
+| --- | --- |
+| agy、DSH、OpenCode、Kimi Code、Grok CLI、Gemini CLI，包括对应的 ACP 桌面入口 | 打开新 ACP 会话读取选项。只有提供 `thought_level` 的模型可选档。切换模型后重新读取选项，发送提示词前核对选择器。旧版仅支持 `session/set_model` 时，未回报的值留空。 |
+| Codex、Codex Desktop | 通过 App Server 的 `model/list` 和 `config/read` 查询。新建、续接、分叉时核对返回的模型与档位，再用同一连接发送 `turn/start`。收到 `model/rerouted` 时记录变更后的模型，保留回复并标记任务失败。 |
+| Claude Code、Claude Desktop | 读取 Claude Code 初始化目录，`resolvedModel` 显示别名指向的模型。默认使用 `claude-opus-5-5` 和 `medium`，可显式指定支持的档位。结果只提供一个模型的用量时可确认模型。 |
+| Aider | 查询 OpenCode Go 的 Chat Completions 模型。必须指定 `opencode-go/<模型 ID>`，显式选档时校验目录并传入 `reasoning_effort`。历史文件无法确认服务端最终选档。 |
+| WorkBuddy、ZCode | 从独立配置读取。WorkBuddy 须指定唯一启用的模型 ID。ZCode 须指定绑定的 `provider/model`，`effort` 只能核对默认配置或续接会话的 `reasoningLevel`。 |
+| Grok App、所有 `live` 投递 | 由宿主控制模型和档位，不接受覆盖。Grok App 没有可查询的模型目录，任务完成时可读取宿主提供的 `modelId`。 |
+
+```javascript
+const cwd = "C:/work/project"
+await mcp__mindcore__models({agent: "agy", cwd, model: "gemini-4-hydrogen"})
+const job = await mcp__mindcore__dispatch({
+  agent: "agy", mode: "new", cwd, model: "gemini-4-hydrogen",
+  effort: "high", prompt: "检查 README 的启动步骤"
+})
+await mcp__mindcore__status({job_id: job.job_id, wait_seconds: 15})
+```
+
+也可在项目目录用 CLI 调用。
+
+```powershell
+mindcore models --to agy --model gemini-4-hydrogen --effort high
+mindcore call --to agy --mode new --model gemini-4-hydrogen-high --text '检查 README 的启动步骤'
+mindcore models --to codex
+mindcore models --to claude-code --model claude-opus-5-5 --effort medium
+mindcore models --to codex-desktop --provider opencode-go
+mindcore models --to aider --model opencode-go/kimi-k3
+```
+
+- agy 优先匹配 ACP 原生 ID。仅在没有同名原生 ID 时，才把 CLI 别名末尾的 `-low`、`-medium`、`-high`、`-xhigh`、`-max` 解析为档位。别名与显式 `effort` 冲突时任务失败。
+- Codex、OpenCode、Kimi 和对应桌面入口可在 `models` 传 `provider="opencode-go"`，按协议筛选提供商目录。查询或派发特定 Go 模型时用 `model="opencode-go/<模型 ID>"`。Go 目录表示提供商能力，OpenCode 和 Kimi 的实际可选档位还取决于 ACP 会话。
+- `model.currentValue`、`thought_level.currentValue` 表示查询选项。原生 CLI 和 Go 的目录查询不会执行任务，顶层 `model_id`、`effort` 留空。指定档位的任务会在发送提示词前检查支持情况。CLI 结果报告的模型或档位与明确请求不符时任务失败，已生成的回复仍可读取。
+- `status` 和 `inbox` 中的 `model`、`requested_effort` 记录请求参数，`model_id`、`effort` 记录会话确认值。旧任务或未确认的值为 `null`。按 `resume_job_id` 续接时，省略模型与档位会继承上次的请求。可单独改档位，重新指定模型时按新请求选档。
+- 调用方的 `callers` 路由可独立指定唤起时的 `model` 和 `effort`。原位唤起沿用已绑定会话的设置。
+
+### 跨项目讨论和连续收件
+
+Codex、Codex Desktop 的 App Server 和 agy 的 ACP 支持 `mode="discuss"`。用 `matrix` 的 `discuss` 字段检查目标。每个参与方分别保留最近的 `job_id`，下一轮只补新材料和需要评议的发言。讨论使用独立空目录，忽略 `cwd`，不接收项目交接、桌面投递或工具审批授权。Codex 使用只读线程并禁用执行、联网搜索和 MCP，agy 使用独立的原生存储和拒绝文件、命令、网络工具及 MCP 的权限配置。
+
+```javascript
+const caller = "review-notifications"
+const first = await mcp__mindcore__dispatch({
+  agent: "agy", mode: "discuss", caller,
+  model: "gemini-4-neon", effort: "high",
+  prompt: "从超时日志提出一个可证伪的假设。",
+  evidence: ["C:/shared/events.log"]
+})
+const result = await mcp__mindcore__wait({job_id: first.job_id, caller, ack: true})
+if (result.status === "completed") {
+  const next = await mcp__mindcore__dispatch({
+    agent: "agy", caller, resume_job_id: first.job_id,
+    prompt: "结合新的业务约定修订结论。",
+    evidence: ["C:/shared/README.md"]
+  })
+  await mcp__mindcore__wait({job_id: next.job_id, caller, ack: true})
+}
+```
+
+- **共享证据**。仅发送 `evidence` 点名的 UTF-8 普通文件，单个最多 256 KiB，每轮合计最多 1 MiB。不接受目录、链接和二进制文件。授权根外的材料须由服务端逐个添加，例如 `serve --root C:/work/project --evidence-file C:/shared/events.log --evidence-file C:/shared/README.md`。文件授权不包含同目录其他文件。也可直接在 `prompt` 中提供文本。派发时生成快照，正文会进入任务库和执行端会话，分享前请去除敏感信息。两端结果中 `evidence` 的文件名、字节数和 SHA-256 可用于核对材料是否一致。
+- **续接**。同一执行端沿用同一 `caller`，优先传上一轮的 `resume_job_id`。仅传 `resume_session` 时会查找已知的最近任务。讨论只接受同一调用方已有的讨论会话。普通项目任务还须匹配工作目录。每轮有独立任务号，`parent_job_id` 指向上一轮，`root_job_id` 指向首轮。讨论默认沿用已确认的模型和档位，每轮在发送前复核。显式切换模型时可重新选档。
+- **保留进程**。agy 讨论默认空闲保留 90 秒，普通 agy 项目任务默认不保留。可用 `keep_alive_seconds` 设置 0 到 300 秒，0 表示本轮结束后关闭。进程已退出时按原生 ID 恢复。提示词可能已送达时不自动重发。Codex 每轮重新连接 App Server 并恢复原线程。用 `metrics.reused` 区分进程复用，`startup_ms` 和 `resume_ms` 分别记录启动与恢复耗时。首轮没有恢复步骤。执行端上报的缓存读数见 `progress.usage.cachedReadTokens` 或 `cached_input_tokens`。字段缺失表示未知，进程复用和会话连续性都不能证明缓存命中。
+- **等待**。`wait` 等到任务结束或需要审批，`timeout` 可限制等待秒数，超时返回当前状态。审批后用同一个任务号继续等待。同一连接可并行等待最多 16 个请求，并继续查询、审批或取消任务。客户端取消等待不会取消后台任务。客户端自身超时后可按原任务号重连。结束后的正文只在 `reply`，进度里保留用量等信息。传 `caller` 和 `ack=true` 可在返回终态时一并确认收件，仍可通过 `status` 读取。需要收到结果再确认时，保留单独的 `ack`。
+
+命令行可用 `mindcore call --to agy --mode discuss --caller review --text "独立分析" --evidence C:/shared/events.log --keep-alive-seconds 90`。直接运行 CLI 时每个 `--evidence` 明确授权一个文件。续接用 `--resume-job-id <上轮任务ID>`，收件用 `mindcore job wait <任务ID> --caller review --ack`。
+
+### 原生协议与执行中的任务
+
+`matrix` 的 `protocol`、`fork`、`steer` 和 `review_permission` 表示各执行端的调度能力。Codex 与 Codex Desktop 的后台任务每轮各自启动一个 `codex app-server --listen stdio://`，由后台进程维持连接。临时摘要另开只读、临时线程。已打开的桌面会话仍走宿主授权的 `live` 入口。
+
+```powershell
+mindcore threads --to codex --cwd C:/work/project
+mindcore threads --to codex --cwd C:/work/project --session <会话ID>
+mindcore call --to codex --cwd C:/work/project --mode fork --session <会话ID> --text '在新分支里检查测试'
+mindcore job status <任务ID>
+mindcore job steer <任务ID> --turn-id <轮次ID> --text '优先检查失败用例'
+mindcore job review_permission <任务ID> --request-id <请求ID> --approve
+mindcore job cancel <任务ID>
+```
+
+- MCP 的 `threads(agent="codex", cwd=…)` 只列出该项目的原生会话元数据。用 `cursor` 传入上一页的 `nextCursor`，或用 `session_id` 读取单条。分叉用 `dispatch(mode="fork", resume_session=…)`，也可指定同一调用方的 `resume_job_id`。新会话 ID 见 `status.session_id`。
+- 运行中的 `status` 可返回 `turn_id` 和 `progress`。不同协议可提供正文片段、工具状态、计划和用量。正文片段最多保留最近 16,000 个字符，完整答复见结束后的 `reply`。模型和档位来自执行端确认，无法据此独立核验供应商内部计算过程。
+- `steer(job_id=…, turn_id=…, prompt=…)` 只向 MindCore 正在运行的 Codex 轮次追加指令。用返回的 `id` 核对 `status.steering`。排队为 `queued`，发送中为 `sent`，服务端确认收到为 `accepted`，拒绝或未发送为 `rejected`。已发送但连接中断且无法确认时标记为 `unknown`，不会自动重发。取消通过 `turn/interrupt` 发出，以最终状态为准。
+- `awaiting_permission` 时先核对 `permission_request`，再用 `review_permission(job_id=…, request_id=…, approve=true/false)` 作答。Codex 的命令和文件修改按请求审批，额外权限申请的授权范围是本轮。未经支持的交互请求不会自动批准。
+- Claude Code 和 Claude Desktop 通过双向 `stream-json` 处理输入、增量输出、工具审批和中断。WorkBuddy 也用双向 `stream-json`，保留禁用工具和历史核对。ZCode 用自己的 App Server 订阅并关联本轮事件。ACP 入口使用原生会话、权限请求和取消。Grok App 使用 Session API，Aider 按历史文件续接。
+
+### 任务续接与收件
 
 - 调用 `dispatch` 时传 `agent`、`cwd`、`prompt`，保存返回的 `job_id`。断开连接后后台任务继续运行。重新连接后用 `status` 查看执行结果。需要继续同一个执行方会话时，用新的 `dispatch` 传 `resume_job_id`。续接沿用原任务明确指定的模型，也可以传新的 `model`。
 - 传 `caller` 可在客户端重连后使用 `inbox` 收取已结束的任务。处理完用 `ack` 确认。

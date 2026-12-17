@@ -59,16 +59,22 @@ def _safe_env(profile, key, isolated_home):
     return env
 
 
-def _model_settings(model_id, session_id):
+def _model_settings(model_id, session_id, effort=None):
     model = "openai/" + model_id
     go_session = "aider-" + __import__("hashlib").sha256(session_id.encode("utf-8")).hexdigest()[:32]
     # JSON strings are valid YAML scalars. This file contains no credentials.
     quote = lambda value: json.dumps(value, ensure_ascii=False)
-    return (f"- name: {quote(model)}\n"
+    settings = (f"- name: {quote(model)}\n"
             "  extra_params:\n"
             "    extra_headers:\n"
             f"      User-Agent: {quote('aider/0.86.2')}\n"
             f"      x-opencode-session: {quote(go_session)}\n")
+    if effort is not None:
+        if not isinstance(effort, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", effort):
+            raise AiderRunError("invalid reasoning effort")
+        # LiteLLM filters top-level reasoning_effort for unregistered OpenAI-compatible models.
+        settings += f"    extra_body:\n      reasoning_effort: {quote(effort)}\n"
+    return settings
 
 
 def _windows_job(process):
@@ -193,7 +199,7 @@ def run(job, store):
         if not isinstance(prompt, str) or not prompt:
             raise AiderRunError("Aider prompt must be non-empty text")
         prompt_file.write_text(prompt, encoding="utf-8")
-        settings_file.write_text(_model_settings(model_id, session), encoding="utf-8")
+        settings_file.write_text(_model_settings(model_id, session, job.get("effort")), encoding="utf-8")
         config_file.write_text("{}\n", encoding="utf-8")
         env_file.write_text("", encoding="utf-8")
         argv = [

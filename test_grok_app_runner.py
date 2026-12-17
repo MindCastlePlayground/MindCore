@@ -24,6 +24,9 @@ def test_turn_app_serializes_false_defaults_without_mutating_prefix():
 
 
 class Store:
+    def selection(self, identity, model, effort):
+        self.selection_result = (identity, model, effort)
+
     def session(self, identity, value):
         self.saved = value
 
@@ -107,7 +110,7 @@ class GrokRunnerTests(unittest.TestCase):
         d.mkdir(exist_ok=True)
         (d / 'messages.json').write_text(json.dumps(self.messages), encoding='utf-8')
         (self.home / 'sessions_index.json').write_text(json.dumps([
-            {'id': self.sid, 'projectId': self.project_id, 'title': 'synthetic'}
+            {'id': self.sid, 'projectId': self.project_id, 'title': 'synthetic', 'modelId': 'app-model'}
         ]), encoding='utf-8')
 
     def _job(self, **updates):
@@ -118,7 +121,9 @@ class GrokRunnerTests(unittest.TestCase):
         return job
 
     def test_new_session_uses_full_messages_not_preview(self):
-        reply = grok_app_runner.run(self._job(), Store(), self.home)
+        store = Store()
+        reply = grok_app_runner.run(self._job(), store, self.home)
+        self.assertEqual(store.selection_result, ('job-synthetic', 'app-model', None))
         self.assertIsNone(self.title)
         self.assertEqual(reply[0], 'completed')
         self.assertEqual(reply[1], 'FULL_SYNTHETIC_ANSWER_' + 'x' * 2300)

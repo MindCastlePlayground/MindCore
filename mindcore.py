@@ -48,7 +48,8 @@ class Codex:
     SOURCE = 'claude'
     SESSIONS = 'SESSIONS'
 
-    def __init__(self, home, timeout, profile=None):
+    def __init__(self, home, timeout, profile=None, cwd=None):
+        self.cwd = cwd
         self.cli = profile['command'] if profile else shutil.which('codex.exe') or shutil.which('codex')
         if not self.cli:
             raise ValueError('找不到 Codex CLI')
@@ -61,7 +62,7 @@ class Codex:
 
     def __enter__(self):
         self.process = subprocess.Popen(
-            [self.cli, *self.options, 'app-server', '--listen', 'stdio://'], env=self.env,
+            [self.cli, *self.options, 'app-server', '--listen', 'stdio://'], env=self.env, cwd=self.cwd,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             text=True, encoding='utf-8', errors='strict', bufsize=1,
@@ -1779,7 +1780,7 @@ class Cli:
             return 0
         if args.action == 'bridge':
             return bridge.execute(args)
-        if args.action in ('call', 'job'):
+        if args.action in ('models', 'threads', 'call', 'job'):
             return TaskCLI.execute(args)
         if args.action == 'return':
             if args.codex_visible_copy and (args.destination != 'new' or args.branch_model):
