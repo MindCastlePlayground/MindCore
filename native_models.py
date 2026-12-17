@@ -7,7 +7,7 @@ from agent_runner import AgentError, Runner
 
 
 def _codex(job):
-    from mindcore import Codex, RpcError
+    from mindskiff import Codex, RpcError
     try:
         with Codex(None, 30, profile=job['profile'], cwd=job['cwd']) as rpc:
             rows, _ = rpc.pages('model/list', {}, lambda row: row['id'])

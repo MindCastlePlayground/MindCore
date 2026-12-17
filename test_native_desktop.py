@@ -66,12 +66,12 @@ def profile(root, home, target, server):
             f'api_key = "{server.local}"\nbase_url = "{base}"\n[models.mc]\nprovider = "local"\n'
             f'model = {json.dumps(server.model)}\nmax_context_size = 32768\n', encoding="utf-8")
     else:
-        env.update(DSH_HOME=str(home), DSH_TELEMETRY_DISABLED="1", MINDCORE_DSH_TEST_KEY=server.local)
+        env.update(DSH_HOME=str(home), DSH_TELEMETRY_DISABLED="1", MINDSKIFF_DSH_TEST_KEY=server.local)
         (home / "cordis.patch.yml").write_text(f"""- id: llm-pi-ai
   config:
     providers:
       mindcore-fixture:
-        apiKeyEnv: MINDCORE_DSH_TEST_KEY
+        apiKeyEnv: MINDSKIFF_DSH_TEST_KEY
         api: openai-completions
         baseURL: {base}
         models:
@@ -156,7 +156,7 @@ def check_delegation(target, exe, model):
     from test_zcode_replay import Gateway, QUESTION, dispatch_pair
 
     kimi = target == "kimi-desktop"
-    base = ROOT / ".mindcore"
+    base = ROOT / ".mindskiff"
     base.mkdir(exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix=target + "-jobs-", dir=base))
     print(root, flush=True)
@@ -172,7 +172,7 @@ def check_delegation(target, exe, model):
         keys = {"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP",
                 "NO_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "KIMI_CODE_HOME", "KIMI_DISABLE_TELEMETRY",
                 "KIMI_CODE_MODEL_CATALOG_REFRESH_ON_START", "DSH_HOME", "DSH_TELEMETRY_DISABLED",
-                "MINDCORE_DSH_TEST_KEY"}
+                "MINDSKIFF_DSH_TEST_KEY"}
         opencode = target == "opencode-desktop"
         if opencode:
             from opencode_session import OpenCodeSession
@@ -230,7 +230,7 @@ def check_delegation(target, exe, model):
 def run(target, exe, model, summary):
     kimi = target == "kimi-desktop"
     origin, writer = ("dsh", DshSession) if kimi else ("kimi-code", KimiSession)
-    base = ROOT / ".mindcore"
+    base = ROOT / ".mindskiff"
     base.mkdir(exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix=target + "-ui-", dir=base))
     print(root, flush=True)
@@ -241,7 +241,7 @@ def run(target, exe, model, summary):
     expected = history + [("user", PROMPT), ("assistant", marker)]
 
     def cli(*args):
-        subprocess.run([sys.executable, "-B", ROOT / "mindcore.py", *args, "--backup-dir", root / "migrations"],
+        subprocess.run([sys.executable, "-B", ROOT / "mindskiff.py", *args, "--backup-dir", root / "migrations"],
                        check=True, cwd=project, timeout=180)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Chat) as server:

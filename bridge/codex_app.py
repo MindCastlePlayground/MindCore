@@ -20,7 +20,7 @@ def _thread(value):
 
 def prepare(session, cwd, previous):
     """Bind the read_thread checkpoint to the local, existing project and rollout."""
-    from mindcore import PortableMigration
+    from mindskiff import PortableMigration
 
     sender = _thread(os.environ.get('CODEX_THREAD_ID'))
     target = _thread(session)

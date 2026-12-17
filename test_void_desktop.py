@@ -164,7 +164,7 @@ def reopen(page, question, summary_only=False, restarted=False):
 def run(exe, model, summary_only=False):
     if (exe.parent / "data").exists():
         raise ValueError("portable Void may ignore the isolated data directory")
-    base = ROOT / ".mindcore"
+    base = ROOT / ".mindskiff"
     base.mkdir(exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="void-ui-", dir=base))
     print(root, flush=True)
@@ -180,7 +180,7 @@ def run(exe, model, summary_only=False):
     baseline = source.read_bytes()
 
     def cli(*args):
-        subprocess.run([sys.executable, "-B", ROOT / "mindcore.py", *args, "--backup-dir", root / "migrations"],
+        subprocess.run([sys.executable, "-B", ROOT / "mindskiff.py", *args, "--backup-dir", root / "migrations"],
                        check=True, cwd=project, timeout=120)
 
     extra = (["--compact", "after", "--compact-provider", "opencode-go", "--compact-model", model,

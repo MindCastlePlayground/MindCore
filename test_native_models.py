@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from agent_runner import Acp, AgentError, Runner
-from mindcore_mcp import Server
+from mindskiff_mcp import Server
 from claude_runner import ClaudeRunner
 from test_mcp_reconnect import payload, run_rpc
 

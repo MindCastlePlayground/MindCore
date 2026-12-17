@@ -14,7 +14,7 @@ from agy_session import AgySession
 from claude_session import ClaudeSession
 from dsh_session import DshSession
 from kimi_session import KimiSession
-from mindcore import PortableMigration
+from mindskiff import PortableMigration
 
 
 BASE = [

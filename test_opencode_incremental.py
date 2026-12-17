@@ -62,7 +62,7 @@ def test_other_process_writes_while_backing_up(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "before.json").read_bytes()) == original
 
 
-@pytest.mark.skipif(os.getenv("MINDCORE_TEST_OPENCODE") != "1", reason="requires OpenCode 2.x CLI")
+@pytest.mark.skipif(os.getenv("MINDSKIFF_TEST_OPENCODE") != "1", reason="requires OpenCode 2.x CLI")
 def test_native_queue_persists_only_pending_batches(tmp_path):
     cli = OpenCode.executable(desktop=True)
     project = tmp_path / "project"

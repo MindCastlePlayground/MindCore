@@ -204,7 +204,7 @@ class GrokAgentsHistory:
         if native_hint is not None and native_hint != session_id:
             raise ValueError("Grok Agents Window session ID mismatch")
 
-        with tempfile.TemporaryDirectory(prefix="mindcore-grok-agents-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="mindskiff-grok-agents-") as temporary:
             database_path = Path(temporary) / "session.sqlite"
             database_path.write_bytes(database_raw)
             if "wal" in payloads:

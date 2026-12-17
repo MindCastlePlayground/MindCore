@@ -16,8 +16,8 @@ from contextlib import contextmanager
 from agent_runner import Runner
 from claude_session import ClaudeSession
 from live_acceptance import ROOT, cli, emit
-from mindcore import PortableMigration
-from mindcore_mcp import Jobs
+from mindskiff import PortableMigration
+from mindskiff_mcp import Jobs
 from session_flow import SessionFlow
 from test_readonly_replay import prepare
 
@@ -59,11 +59,11 @@ def queued(root, project, migration, agent, model, previous, config=None, extra_
         args += ['--config', config]
     state = root / 'jobs.sqlite'
     decoy = root / 'unrelated'
-    env = dict(os.environ, AGY_HOME=str(decoy), MINDCORE_AIDER_HOME=str(decoy),
+    env = dict(os.environ, AGY_HOME=str(decoy), MINDSKIFF_AIDER_HOME=str(decoy),
                KIMI_CODE_HOME=str(decoy), OPENCODE_DB=str(decoy / 'db.sqlite'), CODEX_HOME=str(decoy))
     if extra_env is not None:
         env = extra_env
-    proc = subprocess.run([sys.executable, '-B', str(ROOT / 'mindcore.py'), 'call', '--mode', 'resume',
+    proc = subprocess.run([sys.executable, '-B', str(ROOT / 'mindskiff.py'), 'call', '--mode', 'resume',
                            '--state', str(state), '--caller', CALLER, '--to', agent, '--text', QUESTION,
                            *map(str, args)], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                           capture_output=True, timeout=120)

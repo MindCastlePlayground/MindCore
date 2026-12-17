@@ -185,7 +185,7 @@ class GrokAgentsHistoryTests(unittest.TestCase):
 
     def test_multi_root_requires_explicit_primary_and_preserves_other_paths(self):
         from argparse import Namespace
-        from mindcore import PortableMigration
+        from mindskiff import PortableMigration
         from session_flow import SessionFlow
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

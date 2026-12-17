@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from agent_runner import AgentError
-from mindcore_mcp import Jobs, Server
+from mindskiff_mcp import Jobs, Server
 from test_agy_mcp import _fixture, _read_trace, _compact_rpc
 from test_codex_runner import app_server, dispatch, runtime, records, wait_for
 from test_mcp_reconnect import ROOT, payload
@@ -164,7 +164,7 @@ def test_cli_discuss_and_wait(tmp_path):
 
     def cli(*args):
         return json.loads(subprocess.check_output(
-            [sys.executable, '-B', str(ROOT / 'mindcore.py'), *map(str, args)],
+            [sys.executable, '-B', str(ROOT / 'mindskiff.py'), *map(str, args)],
             cwd=ROOT, encoding='utf-8', timeout=15, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)))
 
     started = cli('call', '--to', 'agy', '--mode', 'discuss', '--state', state, '--config', config,

@@ -99,7 +99,7 @@ def run_case(work_root: Path, scenario: str, go_model: str):
         raise AssertionError("seeded DSH source did not parse as the expected native session")
     expected_source_rows = source_projection["records"]
 
-    transfer = [sys.executable, str(ROOT / "mindcore.py"), "transfer",
+    transfer = [sys.executable, str(ROOT / "mindskiff.py"), "transfer",
                 "--from", "dsh", "--session", source_id, "--source-home", str(source_home),
                 "--project", str(project), "--to", "claude-code", "--target-home", str(target_home),
                 "--backup-dir", str(operations), "--timeout", "180"]
@@ -160,7 +160,7 @@ def run_case(work_root: Path, scenario: str, go_model: str):
         if _shape(delta) != expected_delta:
             raise AssertionError("CLI continuation delta differs from the exact question/answer pair")
 
-        return_command = [sys.executable, str(ROOT / "mindcore.py"), "return", "--migration",
+        return_command = [sys.executable, str(ROOT / "mindskiff.py"), "return", "--migration",
                           str(receipt_path.parent), "--backup-dir", str(operations), "--timeout", "180"]
         _run(return_command, project, _isolated_env(source_home, codex_home))
         returned_bytes = source_path.read_bytes()
@@ -205,7 +205,7 @@ def main():
                         help="retain synthetic sessions and receipts beneath this directory")
     args = parser.parse_args()
     results = []
-    root = args.evidence_root or ROOT / ".mindcore" / "claude-return-replay" / uuid.uuid4().hex
+    root = args.evidence_root or ROOT / ".mindskiff" / "claude-return-replay" / uuid.uuid4().hex
     root.mkdir(parents=True, exist_ok=False)
     scenarios = ("full", "summary") if args.scenario == "both" else (args.scenario,)
     for scenario in scenarios:
@@ -214,20 +214,20 @@ def main():
     return 0
 
 
-@unittest.skipUnless(shutil.which("claude") and os.environ.get("MINDCORE_RUN_CLAUDE_GO_REPLAY") == "1",
-                     "set MINDCORE_RUN_CLAUDE_GO_REPLAY=1 to opt into real Go usage")
+@unittest.skipUnless(shutil.which("claude") and os.environ.get("MINDSKIFF_RUN_CLAUDE_GO_REPLAY") == "1",
+                     "set MINDSKIFF_RUN_CLAUDE_GO_REPLAY=1 to opt into real Go usage")
 class TestClaudeReturnReplay(unittest.TestCase):
     def test_full_history_cli_delta_returns_to_original_dsh_id(self):
-        with tempfile.TemporaryDirectory(prefix="mindcore-claude-return-full-") as directory:
-            result = run_case(Path(directory) / "full", "full", os.environ.get("MINDCORE_GO_MODEL", "kimi-k3"))
+        with tempfile.TemporaryDirectory(prefix="mindskiff-claude-return-full-") as directory:
+            result = run_case(Path(directory) / "full", "full", os.environ.get("MINDSKIFF_GO_MODEL", "kimi-k3"))
         self.assertTrue(result["source_id_preserved"])
         self.assertTrue(result["original_byte_prefix_preserved"])
         self.assertTrue(result["second_return_idempotent"])
 
     def test_summary_only_cli_delta_returns_to_original_dsh_id(self):
-        with tempfile.TemporaryDirectory(prefix="mindcore-claude-return-summary-") as directory:
+        with tempfile.TemporaryDirectory(prefix="mindskiff-claude-return-summary-") as directory:
             result = run_case(Path(directory) / "summary", "summary",
-                              os.environ.get("MINDCORE_GO_MODEL", "kimi-k3"))
+                              os.environ.get("MINDSKIFF_GO_MODEL", "kimi-k3"))
         self.assertTrue(result["source_id_preserved"])
         self.assertTrue(result["original_byte_prefix_preserved"])
         self.assertTrue(result["second_return_idempotent"])

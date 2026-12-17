@@ -19,7 +19,7 @@ function notify(text,error=false) {
 async function api(action,body) {
   let r
   try {
-    r=await fetch('/'+action,{method:body?'POST':'GET',headers:{'X-MindCore':'__NONCE__','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})
+    r=await fetch('/'+action,{method:body?'POST':'GET',headers:{'X-MindSkiff':'__NONCE__','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})
   } catch {
     throw Error('无法连接中控台。请检查终端中的服务是否仍在运行，再刷新页面。')
   }

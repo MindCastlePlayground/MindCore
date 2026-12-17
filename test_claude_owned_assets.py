@@ -91,7 +91,7 @@ def test_desktop_code_index_roundtrip(tmp_path, selector):
             retry = ClaudeSession.import_rows(cli_home, project, rows, "desktop-index", "fixture")
             assert retry == (session, transcript)
             from argparse import Namespace
-            from mindcore import Migration
+            from mindskiff import Migration
             options = Namespace(project=project, source_dir=None, claude_home=cli_home, session=None)
             assert Migration.source_files(options)[2] == [transcript]
     baseline = transcript.read_bytes()
@@ -107,7 +107,7 @@ def test_desktop_code_index_roundtrip(tmp_path, selector):
     sources = (["--source-file", str(index)] if selector == "file" else
                ["--session", local_id, "--source-home", str(desktop_home)])
     env = safe_env(tmp_path / "codex")
-    cli = [sys.executable, str(ROOT / "mindcore.py")]
+    cli = [sys.executable, str(ROOT / "mindskiff.py")]
     result = run_cli([*cli, "transfer", "--from", "claude-desktop", *sources,
                       "--claude-home", str(cli_home), "--to", "claude-code",
                       "--target-home", str(tmp_path / "target"), "--backup-dir", str(tmp_path / "operations")],

@@ -24,7 +24,7 @@ from compaction import summary_usage
 from agy_session import AgySession
 from claude_session import ClaudeSession
 from dsh_session import DshSession
-from mindcore import PortableMigration
+from mindskiff import PortableMigration
 from session_flow import SessionFlow
 
 
@@ -72,7 +72,7 @@ def _cli_env(root):
         "CLAUDE_CONFIG_DIR": str(root / "claude-config"),
         "DSH_HOME": str(root / "dsh-home"),
         "AGY_HOME": str(root / "agy-cli-home"),
-        "MINDCORE_AIDER_HOME": str(root / "aider-home"),
+        "MINDSKIFF_AIDER_HOME": str(root / "aider-home"),
         "GROK_HOME": str(root / "grok-home"),
         "GEMINI_CLI_HOME": str(root / "gemini-home"),
         "CODEX_HOME": str(root / "codex-home"),
@@ -82,7 +82,7 @@ def _cli_env(root):
 
 def _run_cli(root, project, env, *args):
     result = subprocess.run(
-        [sys.executable, "-B", str(ROOT / "mindcore.py"), *map(str, args)],
+        [sys.executable, "-B", str(ROOT / "mindskiff.py"), *map(str, args)],
         cwd=project, env=env, capture_output=True, text=True, timeout=TIMEOUT,
         check=False,
     )
@@ -141,7 +141,7 @@ def _check_grok_prompts(target, receipt, expected):
 
 def _ask(prompt):
     try:
-        return go_provider.complete(prompt, model=MODEL, session_id="mindcore-material:" + uuid.uuid4().hex,
+        return go_provider.complete(prompt, model=MODEL, session_id="mindskiff-material:" + uuid.uuid4().hex,
                                     max_tokens=1536, timeout=TIMEOUT)
     except RuntimeError as error:
         message = str(error)
@@ -344,7 +344,7 @@ def run_material_checks(targets=TARGETS, compact="none"):
     if compact != "none" and (len(targets) != 1 or targets[0] not in (*TEXT_PAIR_TARGETS, "trae-ide", *context_handoff.TARGETS)
                              or compact not in ("before", "after")):
         raise ValueError("compact material check requires a single Grok Build or manual handoff target")
-    base = ROOT / ".mindcore" / "live" / "go-material"
+    base = ROOT / ".mindskiff" / "live" / "go-material"
     base.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="run-", dir=base) as temporary:
         root = Path(temporary)

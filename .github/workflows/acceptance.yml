@@ -42,12 +42,12 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install pytest==8.4.2
-      - run: python acceptance.py --output .mindcore/acceptance/quick/matrix.json
+      - run: python acceptance.py --output .mindskiff/acceptance/quick/matrix.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mindskiff-acceptance-quick
-          path: .mindcore/acceptance/quick/
+          path: .mindskiff/acceptance/quick/
           include-hidden-files: true
   native:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -67,7 +67,7 @@ jobs:
       - name: Install pinned runtime releases
         shell: pwsh
         run: |
-          $toolsDir = Join-Path $env:RUNNER_TEMP mindcore-runtimes
+          $toolsDir = Join-Path $env:RUNNER_TEMP mindskiff-runtimes
           New-Item -ItemType Directory -Path $toolsDir | Out-Null
           $codex = 'https://github.com/openai/codex/releases/download/rust-v0.167.1/codex-x86_64-pc-windows-msvc.exe'
           Invoke-WebRequest $codex -OutFile (Join-Path $toolsDir codex.exe)
@@ -89,17 +89,17 @@ jobs:
           npm install --ignore-scripts --no-audit --no-fund --prefix $gemini '@google/gemini-cli@0.71.1'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $entry = Join-Path $gemini 'node_modules/@google/gemini-cli/bundle/gemini.js'
-          "MINDCORE_GEMINI_ENTRYPOINT=$entry" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - run: python acceptance.py --profile native --output .mindcore/acceptance/native/matrix.json
+          "MINDSKIFF_GEMINI_ENTRYPOINT=$entry" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - run: python acceptance.py --profile native --output .mindskiff/acceptance/native/matrix.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mindskiff-acceptance-native
           path: |
-            .mindcore/acceptance/native/
-            .mindcore/transfer-matrix/**/matrix.json
-            .mindcore/transfer-matrix/**/transfer.json
-            .mindcore/transfer-matrix/**/repeat-transfer.json
-            .mindcore/transfer-matrix/**/return.json
-            .mindcore/transfer-matrix/**/target.json
+            .mindskiff/acceptance/native/
+            .mindskiff/transfer-matrix/**/matrix.json
+            .mindskiff/transfer-matrix/**/transfer.json
+            .mindskiff/transfer-matrix/**/repeat-transfer.json
+            .mindskiff/transfer-matrix/**/return.json
+            .mindskiff/transfer-matrix/**/target.json
           include-hidden-files: true

@@ -33,8 +33,8 @@ def _executable(profile):
 
 def _home(profile):
     env = profile.get("env", {})
-    value = env.get("MINDCORE_AIDER_HOME") or os.environ.get("MINDCORE_AIDER_HOME")
-    return Path(value).expanduser() if value else Path.home() / ".mindcore" / "aider"
+    value = env.get("MINDSKIFF_AIDER_HOME") or os.environ.get("MINDSKIFF_AIDER_HOME")
+    return Path(value).expanduser() if value else Path.home() / ".mindskiff" / "aider"
 
 
 def _safe_env(profile, key, isolated_home):
@@ -189,7 +189,7 @@ def run(job, store):
         restore = False
 
     # Keep transient prompt and provider settings out of the repo and user config.
-    with tempfile.TemporaryDirectory(prefix="mindcore-aider-") as transient:
+    with tempfile.TemporaryDirectory(prefix="mindskiff-aider-") as transient:
         transient = Path(transient)
         prompt_file = transient / "prompt.txt"
         settings_file = transient / "model-settings.yaml"

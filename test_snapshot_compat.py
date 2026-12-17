@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from mindcore import PortableMigration
+from mindskiff import PortableMigration
 from session_flow import SessionFlow
 
 

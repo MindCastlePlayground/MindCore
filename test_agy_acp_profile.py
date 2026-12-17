@@ -11,8 +11,8 @@ from agy_session import AgySession
 
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("MINDCORE_TEST_AGY") != "1",
-    reason="set MINDCORE_TEST_AGY=1 to run the installed Antigravity ACP integration test",
+    os.environ.get("MINDSKIFF_TEST_AGY") != "1",
+    reason="set MINDSKIFF_TEST_AGY=1 to run the installed Antigravity ACP integration test",
 )
 
 

@@ -1,7 +1,7 @@
 """Run an isolated, offline transfer compatibility matrix.
 
 All generated source sessions, target homes, operation staging, logs, and result
-files live beneath .mindcore/transfer-matrix. No source or target session from a
+files live beneath .mindskiff/transfer-matrix. No source or target session from a
 user's normal home is read or modified. No model turns are requested.
 
 Run with: python test_transfer_matrix.py [--workers N] [--limit N]
@@ -31,7 +31,7 @@ from gemini_session import GeminiSession
 from grok_session import GrokSession
 from grok_app import GrokAppHistory
 from kimi_session import KimiSession
-from mindcore import Codex, PortableMigration
+from mindskiff import Codex, PortableMigration
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
 from void_history import VoidHistory
@@ -39,7 +39,7 @@ from test_zcode_store_fixture import init_zcode_home
 
 
 ROOT = Path(__file__).resolve().parent
-ARTIFACT_ROOT = ROOT / ".mindcore" / "transfer-matrix"
+ARTIFACT_ROOT = ROOT / ".mindskiff" / "transfer-matrix"
 SOURCE_ALIASES = (
     "claude-code", "claude-desktop", "codex", "codex-desktop",
     "opencode", "opencode-desktop", "dsh", "dsh-desktop",
@@ -126,7 +126,7 @@ def run_cli(command, cwd, env, log_path, timeout=300):
 def seed_codex(codex_seed_root, project, claude_home, claude_id):
     codex_seed_target = codex_seed_root / "target-home"
     codex_seed_target.mkdir(parents=True, exist_ok=True)
-    seed_command = [sys.executable, str(ROOT / "mindcore.py"), "transfer",
+    seed_command = [sys.executable, str(ROOT / "mindskiff.py"), "transfer",
                     "--from", "claude-code", "--session", claude_id,
                     "--source-home", str(claude_home), "--project", str(project),
                     "--to", "codex", "--target-home", str(codex_seed_target),
@@ -382,7 +382,7 @@ def verify_case(case, run_root, homes, source_ids, source_archives, expected_row
         source_home = isolated_source
     args = source_options(source_alias, source_home, source_ids[source_alias], project, opencode_cli,
                           use_file=(source_alias == "workbuddy"))
-    command = [sys.executable, str(ROOT / "mindcore.py"), "transfer", *args,
+    command = [sys.executable, str(ROOT / "mindskiff.py"), "transfer", *args,
                "--to", target_alias, "--target-home", str(target_home),
                "--codex-home", str(codex_home), "--backup-dir", str(backup), "--timeout", str(timeout)]
     if target_alias in {"opencode", "opencode-desktop"}:

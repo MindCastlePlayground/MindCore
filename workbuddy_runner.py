@@ -13,7 +13,7 @@ from workbuddy_history import WorkBuddyHistory
 
 
 def _entrypoint():
-    override = os.environ.get("MINDCORE_WORKBUDDY_ENTRYPOINT")
+    override = os.environ.get("MINDSKIFF_WORKBUDDY_ENTRYPOINT")
     if override:
         return Path(override).expanduser().resolve(strict=True)
     if os.name == "nt":
@@ -37,13 +37,13 @@ def _entrypoint():
                             continue
             except OSError:
                 continue
-    raise AgentError("找不到 WorkBuddy 随包运行时，请指定 MINDCORE_WORKBUDDY_ENTRYPOINT")
+    raise AgentError("找不到 WorkBuddy 随包运行时，请指定 MINDSKIFF_WORKBUDDY_ENTRYPOINT")
 
 
 def profile(settings):
-    location = settings.get("home") or os.environ.get("MINDCORE_WORKBUDDY_HOME")
+    location = settings.get("home") or os.environ.get("MINDSKIFF_WORKBUDDY_HOME")
     if not location:
-        raise AgentError("WorkBuddy 后台任务需要配置独立的 MINDCORE_WORKBUDDY_HOME 或 agents.workbuddy.home")
+        raise AgentError("WorkBuddy 后台任务需要配置独立的 MINDSKIFF_WORKBUDDY_HOME 或 agents.workbuddy.home")
     home = Path(location).expanduser().resolve()
     if home.name != ".workbuddy" or home.parent == Path.home().resolve():
         raise AgentError("WorkBuddy 后台任务需要独立用户目录中的 .workbuddy")
@@ -53,7 +53,7 @@ def profile(settings):
 def _environment(home):
     base = home.parent
     allowed = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE", "OS",
-               "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "MINDCORE_WORKBUDDY_API_KEY"}
+               "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "MINDSKIFF_WORKBUDDY_API_KEY"}
     env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
     for folder in ("AppData/Local", "AppData/Roaming", "tmp"):
         (base / folder).mkdir(exist_ok=True, parents=True)

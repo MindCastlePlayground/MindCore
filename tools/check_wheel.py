@@ -1,6 +1,7 @@
 """Check an installed MindSkiff wheel offline. Run with Python 3.11+ and venv support."""
 
 import argparse
+import configparser
 import json
 import os
 import queue
@@ -81,7 +82,7 @@ class Page(HTMLParser):
 def check_console(python, cwd, env):
     # Handle a single real request, so the command exits without killing a launcher tree.
     probe = """from http.server import ThreadingHTTPServer
-from mindcore_app import main
+from mindskiff_app import main
 ThreadingHTTPServer.daemon_threads = False
 ThreadingHTTPServer.serve_forever = ThreadingHTTPServer.handle_request
 ThreadingHTTPServer.timeout = 30
@@ -117,7 +118,7 @@ def check_errors(cli, mcp, cwd, env):
         failure([cli, 'console', '--port', str(occupied.getsockname()[1])], cwd, env, '--port 0')
 
     for value in ('invalid', '0'):
-        failure([mcp, 'serve'], cwd, {**env, 'MINDCORE_MAX_JOBS': value}, 'MINDCORE_MAX_JOBS')
+        failure([mcp, 'serve'], cwd, {**env, 'MINDSKIFF_MAX_JOBS': value}, 'MINDSKIFF_MAX_JOBS')
     file = cwd / 'file.txt'
     file.touch()
     failure([mcp, 'serve', '--root', str(file)], cwd, env, '--root')
@@ -149,11 +150,19 @@ def release_version():
 def check(wheel, temp, version):
     with zipfile.ZipFile(wheel) as archive:
         for license_file in ('Manrope-OFL.txt', 'NotoSansSC-OFL.txt'):
-            require(f'mindcore_app/assets/fonts/{license_file}' in archive.namelist(),
+            require(f'mindskiff_app/assets/fonts/{license_file}' in archive.namelist(),
                     f'missing font license {license_file}')
         metadata = [name for name in archive.namelist() if name.endswith('.dist-info/METADATA')]
         require(len(metadata) == 1, 'expected one wheel metadata file')
         info = BytesParser().parsebytes(archive.read(metadata[0]))
+        dist_info = metadata[0].removesuffix('METADATA')
+        require(all(name.startswith(('mindskiff_app/', dist_info)) for name in archive.namelist()),
+                'unexpected top-level package in wheel')
+        entries = configparser.ConfigParser()
+        entries.read_string(archive.read(dist_info + 'entry_points.txt').decode('utf-8'))
+        require(dict(entries['console_scripts']) == {
+            'mindskiff': 'mindskiff_app:main', 'mindskiff-mcp': 'mindskiff_app:mcp',
+        }, 'unexpected console scripts')
     require(info['Name'].lower().replace('_', '-') == 'mindskiff-agent', 'unexpected package name')
     require(info['Version'] == version, 'wheel metadata differs from the source version')
 
@@ -167,10 +176,9 @@ def check(wheel, temp, version):
     python = scripts / ('python.exe' if os.name == 'nt' else 'python')
     run([str(python), '-m', 'pip', 'install', '--no-index', '--no-deps', str(wheel)], cwd, env)
     suffix = '.exe' if os.name == 'nt' else ''
-    entries = [str(scripts / (name + suffix)) for name in ('mindskiff', 'mindskiff-mcp', 'mindcore', 'mindcore-mcp')]
-    cli, mcp = entries[:2]
+    cli, mcp = (str(scripts / (name + suffix)) for name in ('mindskiff', 'mindskiff-mcp'))
     print('Checking CLI, MCP and console', flush=True)
-    for entry in entries:
+    for entry in (cli, mcp):
         require(run([entry, '--version'], cwd, env).strip() == f'MindSkiff {version}', 'version mismatch')
     rows = json.loads(run([cli, 'matrix', '--from', 'codex', '--to', 'claude-code', '--json'], cwd, env))
     require(isinstance(rows, list) and len(rows) == 1 and rows[0]['source'] == 'codex'
@@ -191,7 +199,7 @@ def check(wheel, temp, version):
             and init['serverInfo']['version'] == version
             and 'tools' in init['capabilities'], 'invalid MCP initialization')
     require({'matrix', 'dispatch', 'status'} <= {tool['name'] for tool in tools['tools']}, 'MCP tools missing')
-    require((home / '.mindcore' / 'jobs.sqlite').is_file(), 'default state database missing')
+    require((home / '.mindskiff' / 'jobs.sqlite').is_file(), 'default state database missing')
     check_console(python, cwd, env)
     check_errors(cli, mcp, cwd, env)
 

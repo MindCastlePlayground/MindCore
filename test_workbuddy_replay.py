@@ -67,8 +67,8 @@ def replay(root, home, project, server, marker, summary_only):
 
 
 def run(args):
-    (ROOT / ".mindcore").mkdir(exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix="workbuddy-replay-", dir=ROOT / ".mindcore"))
+    (ROOT / ".mindskiff").mkdir(exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="workbuddy-replay-", dir=ROOT / ".mindskiff"))
     print("Isolated test", root, flush=True)
     project = root / "project"
     project.mkdir()
@@ -82,13 +82,13 @@ def run(args):
         server.session = "workbuddy-" + secrets.token_hex(12)
         server.model = args.go_model
         model = {"id": server.model, "name": "MindCore", "vendor": "openai", "provider": "openai",
-                 "apiKey": "$" + "{MINDCORE_WORKBUDDY_API_KEY}", "supportsToolCall": False,
+                 "apiKey": "$" + "{MINDSKIFF_WORKBUDDY_API_KEY}", "supportsToolCall": False,
                  "url": f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
                  "maxInputTokens": 32768, "maxOutputTokens": 1024}
         (home / "models.json").write_text(json.dumps({"models": [model], "availableModels": [server.model]}))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            with patch.dict(os.environ, MINDCORE_WORKBUDDY_API_KEY=server.local_token):
+            with patch.dict(os.environ, MINDSKIFF_WORKBUDDY_API_KEY=server.local_token):
                 if args.dispatch:
                     dispatch_pair(root, project, home, server, marker, agent="workbuddy")
                 else:

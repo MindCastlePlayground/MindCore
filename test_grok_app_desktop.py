@@ -54,15 +54,15 @@ def isolated_env(root: Path, app_home: Path) -> dict[str, str]:
 
 def _rows(*, compact: bool) -> list[dict]:
     rows = [
-        SessionFlow.row("synthetic-user-1", "user", "Synthetic Grok App migration: first marker MINDCORE_GROK_APP_ALPHA."),
+        SessionFlow.row("synthetic-user-1", "user", "Synthetic Grok App migration: first marker MINDSKIFF_GROK_APP_ALPHA."),
         SessionFlow.row("synthetic-assistant-1", "assistant", "Synthetic reply: ALPHA was the first marker."),
     ]
     if compact:
         rows.append({"id": "synthetic-compact-1", "kind": "compact", "role": None,
-                     "text": "Synthetic compressed context: retain marker MINDCORE_GROK_APP_ALPHA."})
+                     "text": "Synthetic compressed context: retain marker MINDSKIFF_GROK_APP_ALPHA."})
         rows.extend([
             SessionFlow.row("synthetic-user-2", "user", "After compaction, recall the marker."),
-            SessionFlow.row("synthetic-assistant-2", "assistant", "MINDCORE_GROK_APP_ALPHA"),
+            SessionFlow.row("synthetic-assistant-2", "assistant", "MINDSKIFF_GROK_APP_ALPHA"),
         ])
     return rows
 
@@ -73,7 +73,7 @@ def prepare(root: Path, *, compact: bool) -> tuple[str, Path]:
         raise ValueError(f"test root must be new or empty: {root}")
     root.mkdir(parents=True, exist_ok=True)
     app_home = root / "app-data"
-    project = root / "MINDCORE_GROK_APP_PROJECT"
+    project = root / "MINDSKIFF_GROK_APP_PROJECT"
     project.mkdir()
     env = isolated_env(root, app_home)
     identity = "mindcore-grok-app-test:" + uuid4().hex
@@ -134,7 +134,7 @@ def verify(exe: Path, root: Path) -> None:
     root = root.resolve(strict=True)
     info = json.loads((root / "test-info.json").read_text(encoding="utf-8"))
     app_home = Path(info["appHome"]).resolve(strict=True)
-    if app_home != root / "app-data" or Path(info["project"]).resolve() != root / "MINDCORE_GROK_APP_PROJECT":
+    if app_home != root / "app-data" or Path(info["project"]).resolve() != root / "MINDSKIFF_GROK_APP_PROJECT":
         raise ValueError("test metadata points outside the isolated root")
     env = isolated_env(root, app_home)
     # The upstream v0.2.50 CLI documents --sessions as a disk-index read when
@@ -177,7 +177,7 @@ def main() -> None:
     check.add_argument("--exe", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "prepare":
-        base = ROOT / ".mindcore"
+        base = ROOT / ".mindskiff"
         base.mkdir(exist_ok=True)
         root = args.root or Path(tempfile.mkdtemp(prefix="grok-app-ui-", dir=base))
         prepare(root, compact=args.compact)

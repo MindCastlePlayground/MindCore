@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 from agent_matrix import CLIENTS, CONTEXT_TARGETS, MANUAL_TARGETS, READ_ONLY, matrix, render
 from agent_runner import Runner
-from mindcore import PortableMigration
+from mindskiff import PortableMigration
 from session_flow import SessionFlow
 
 

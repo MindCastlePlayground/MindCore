@@ -2,9 +2,11 @@
 
 <a id="local-20261213"></a>
 
+> 历史验收中的旧产品名、环境变量和 `.mindcore/` 证据路径按当时记录保留。当前操作示例使用 MindSkiff 名称。
+
 ## 2026-12-13 本机验收 · MindCore 0.2.0
 
-**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合含同端复制。324 个方向支持正文和压缩段，再有 76 个涉及 Grok Build IDE 或 Agents Window 的往返方向按完整问答验证。满足回迁条件时，360 个直接追加，40 个进入 OpenCode 原会话队列。另有 60 个方向可单向迁出。合计 460 个方向已用合成历史验证存储读写。另有 23 个方向可生成 TRAE IDE 手动导入文件。余下 93 个方向中，[69 个可生成新聊天的背景材料](#manual-context)，24 个缺少 TRAE SOLO 来源读取路径。两种手动方式均不计入原生读写。两种压缩时机共 [920/920 个存储组合通过](#compact-matrix)。在线压缩和摘要续答共用 128 次 Go 请求，组内只复用完全相同的输入。用 `python mindcore.py matrix --local --json` 查具体方向和条件。以下分别记录存储、模型答复、桌面显示和委派。
+**本机识别 8 个 CLI 和 16 个桌面入口。** 576 个有向组合含同端复制。324 个方向支持正文和压缩段，再有 76 个涉及 Grok Build IDE 或 Agents Window 的往返方向按完整问答验证。满足回迁条件时，360 个直接追加，40 个进入 OpenCode 原会话队列。另有 60 个方向可单向迁出。合计 460 个方向已用合成历史验证存储读写。另有 23 个方向可生成 TRAE IDE 手动导入文件。余下 93 个方向中，[69 个可生成新聊天的背景材料](#manual-context)，24 个缺少 TRAE SOLO 来源读取路径。两种手动方式均不计入原生读写。两种压缩时机共 [920/920 个存储组合通过](#compact-matrix)。在线压缩和摘要续答共用 128 次 Go 请求，组内只复用完全相同的输入。用 `python mindskiff.py matrix --local --json` 查具体方向和条件。以下分别记录存储、模型答复、桌面显示和委派。
 
 | 范围 | 已通过 | 边界 |
 | --- | --- | --- |
@@ -424,9 +426,9 @@ python -B test_receipt_replay.py --run-billable --source agy-desktop --target ag
 python -B live_acceptance.py agy --transfer --agy-desktop-store --compact after --compact-provider agy-acp --long --timeout 120
 ```
 
-- **选对库。** 本机 `agy acp --help` 提供 `--gemini-dir` 和 `--app-data-dir`。后者只接受相对路径。将绝对父目录与末级目录名分别传入这两个参数。只设置 `AGY_HOME` 时，原厂进程仍可能读取默认库。在两份隔离库放入相同 ID 和不同随机值，CLI 与桌面格式各测一次。原厂 `session/load` 均只读到所选库的值。打开 `MINDCORE_TEST_AGY=1` 运行 `test_agy_acp_profile.py` 可复测，两例都不发出模型请求。
+- **选对库。** 本机 `agy acp --help` 提供 `--gemini-dir` 和 `--app-data-dir`。后者只接受相对路径。将绝对父目录与末级目录名分别传入这两个参数。只设置 `AGY_HOME` 时，原厂进程仍可能读取默认库。在两份隔离库放入相同 ID 和不同随机值，CLI 与桌面格式各测一次。原厂 `session/load` 均只读到所选库的值。打开 `MINDSKIFF_TEST_AGY=1` 运行 `test_agy_acp_profile.py` 可复测，两例都不发出模型请求。
 - **摘要加最后一轮。** DSH 迁到独立桌面库，原文估值 3,191，目标可用 2,048，实际导入估值 577。ACP 加载事件只回放最后一轮问答，未展示摘要。原厂模型仍答出只在摘要里的口令。目标从 3 条变成 5 条，DSH 从 4 条变成 6 条，重试后文件不变。生成摘要消耗 Go 982 个 token。首次检查误把“事件中没有摘要”判为失败，在提问前停止，另消耗 961 个 Go token。
-- **超窗后仅凭摘要续聊。** Claude Code 合成历史估值 38,284，目标可用 12,288。先暂存，再分 4 块并合并 1 次，最大单次输入 10,708 字节，低于预算 10,752。最终只写入估值 694 的一条摘要。Go 报告 9,334 个 token。原厂模型答对随机口令，回原 Claude 会话只追加一轮。另用 `mindcore.py call --mode resume --to agy` 指向该独立库，后台在同一 ID 再次答对，第二批回迁只追加新一轮。
+- **超窗后仅凭摘要续聊。** Claude Code 合成历史估值 38,284，目标可用 12,288。先暂存，再分 4 块并合并 1 次，最大单次输入 10,708 字节，低于预算 10,752。最终只写入估值 694 的一条摘要。Go 报告 9,334 个 token。原厂模型答对随机口令，回原 Claude 会话只追加一轮。另用 `mindskiff.py call --mode resume --to agy` 指向该独立库，后台在同一 ID 再次答对，第二批回迁只追加新一轮。
 - **按任务 ID 跨进程续聊。** 将 `AGY_HOME` 改为另一个目录，用 `--resume-job-id` 续接上一次后台任务，原厂模型仍在原库的同一 ID 答对口令。原库从 5 条变成 7 条，另一个目录未被创建。第三批回迁只追加一问一答。三批回迁分别重试后，原文件字节均保持不变。另以离线测试核对清空环境变量、配置文件指定冲突目录、旧任务保留原生目录参数的行为。
 
 复测超长输入用 `python -B live_acceptance.py agy --transfer --agy-desktop-store --long --compact after --compact-provider opencode-go --compact-model kimi-k3 --timeout 120`。本机记录在 `.mindcore/live/agy-v3gga78f`。本节与[压缩矩阵](#compact-matrix)合计发出 91 次 Go 请求，含首次检查中止前的摘要，共报告 68,838 个 token。本节的四次原厂续答单独计费，原厂 token 数未取得。
@@ -588,7 +590,7 @@ python -B test_zcode_replay.py --run-go --go-model kimi-k3
 python -B test_zcode_replay.py --run-go --go-model kimi-k3 --summary-only
 python -B test_zcode_replay.py --run-go --go-model kimi-k3 --dispatch
 # Windows 中文 ZCode 4.2.0，需 Playwright、pywin32 和已登记的 zcode://。先退出 ZCode。
-# 将 MINDCORE_ZCODE_ENTRYPOINT 指向测试版本的 resources\glm\zcode.cjs。
+# 将 MINDSKIFF_ZCODE_ENTRYPOINT 指向测试版本的 resources\glm\zcode.cjs。
 python -B test_zcode_replay.py --run-go --go-model kimi-k3 --desktop
 python -B test_zcode_replay.py --run-go --go-model kimi-k3 --desktop --summary-only
 python -B test_zcode_replay.py --run-go --go-model kimi-k3 --desktop --dispatch
@@ -637,7 +639,7 @@ python -B test_void_desktop.py --exe 'D:\Code\ide\VoidEditor\VoidEditor\Void.exe
 
 ### 运行持续验收矩阵
 
-安装 Python 3.12 及 pytest。快速验收只用合成数据和隔离的任务库。原生存储验收额外需要 Codex CLI、OpenCode 2.x 和 `zstd`。使用 Node.js 并将 `MINDCORE_GEMINI_ENTRYPOINT` 设为已安装 Gemini CLI 的 `bundle/gemini.js`，可额外执行 Gemini 回环续聊。定时原生验收会安装并运行固定版本。
+安装 Python 3.12 及 pytest。快速验收只用合成数据和隔离的任务库。原生存储验收额外需要 Codex CLI、OpenCode 2.x 和 `zstd`。使用 Node.js 并将 `MINDSKIFF_GEMINI_ENTRYPOINT` 设为已安装 Gemini CLI 的 `bundle/gemini.js`，可额外执行 Gemini 回环续聊。定时原生验收会安装并运行固定版本。
 
 通过 Windows 后台任务运行时，可以用 `pythonw.exe` 启动同一入口并重定向标准输出和错误输出。MindCore 以无控制台方式启动自己管理的原生 CLI 子进程。
 
@@ -650,7 +652,7 @@ python acceptance.py --profile native --source codex --target claude-code
 python acceptance.py --profile native --require-complete
 ```
 
-`--list` 生成完整用例清单。`--source` 和 `--target` 筛选方向，保留共享用例。`--output` 指定机器可读的 JSON 路径。默认保存在 `.mindcore/acceptance/`，包含稳定用例 ID、断言、执行方式、状态、版本与证据位置。报告的 `routes` 列出每条路线的源端格式 `sourceStorage`、目标端格式 `targetStorage`、实际回迁用的 `roundtripAliases`，以及有序步骤 `steps`，每一步包含操作及预期结果。原生断言还记录适用的合成会话 ID 和回执。
+`--list` 生成完整用例清单。`--source` 和 `--target` 筛选方向，保留共享用例。`--output` 指定机器可读的 JSON 路径。默认保存在 `.mindskiff/acceptance/`，包含稳定用例 ID、断言、执行方式、状态、版本与证据位置。报告的 `routes` 列出每条路线的源端格式 `sourceStorage`、目标端格式 `targetStorage`、实际回迁用的 `roundtripAliases`，以及有序步骤 `steps`，每一步包含操作及预期结果。原生断言还记录适用的合成会话 ID 和回执。
 
 | 执行方式 | 当前可自动运行的检查 | 运行时机 |
 | --- | --- | --- |

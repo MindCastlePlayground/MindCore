@@ -12,8 +12,7 @@ from bridge import LIVE_TARGETS
 from opencode_session import OpenCodeSession
 
 
-MINDSKIFF_VERSION = '0.4.0rc1'
-MINDCORE_VERSION = MINDSKIFF_VERSION
+MINDSKIFF_VERSION = '0.4.0'
 
 
 class AgentError(RuntimeError):
@@ -115,7 +114,7 @@ class Runner:
                     'XDG_CACHE_HOME', 'OPENCODE_CONFIG_DIR', 'OPENCODE_DB', 'OPENCODE_DATA_DIR')}
         variables = {'codex': 'CODEX_HOME', 'claude': 'CLAUDE_CONFIG_DIR', 'dsh': 'DSH_HOME',
                      'grok': 'GROK_HOME', 'kimi': 'KIMI_CODE_HOME', 'gemini': 'GEMINI_CLI_HOME',
-                     'aider': 'MINDCORE_AIDER_HOME'}
+                     'aider': 'MINDSKIFF_AIDER_HOME'}
         if kind == 'gemini' and home.name != '.gemini':
             raise AgentError('Gemini CLI 只读取用户目录下的 .gemini，请把会话目录指定为 <独立目录>/.gemini')
         directory = home.parent if kind == 'gemini' else home

@@ -12,11 +12,11 @@ def _bootstrap():
 
 def main():
     _bootstrap()
-    from mindcore import Cli
+    from mindskiff import Cli
     return Cli.main()
 
 
 def mcp():
     _bootstrap()
-    from mindcore_mcp import Cli
+    from mindskiff_mcp import Cli
     return Cli.main()

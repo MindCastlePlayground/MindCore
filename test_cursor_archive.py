@@ -16,7 +16,7 @@ import test_cursor_history
 from cursor_archive import ASSET, restore, state_report
 from cursor_history import CursorHistory
 from cursor_state import collect
-from mindcore import Cli
+from mindskiff import Cli
 from session_flow import SessionFlow
 
 
@@ -81,7 +81,7 @@ class CursorArchiveTests(unittest.TestCase):
     def test_cli_rebuilds_only_this_chat_and_preserves_ids_bytes_and_blob_types(self):
         baseline = self.db.read_bytes()
         before, *_ = CursorHistory.source(self.home, self.session)
-        args = ["mindcore.py", "transfer", "--from", "grok-ide", "--session", self.session,
+        args = ["mindskiff.py", "transfer", "--from", "grok-ide", "--session", self.session,
                 "--source-home", str(self.home), "--project", str(self.root),
                 "--to", "aider", "--target-home", str(self.root / "aider"), "--backup-dir", str(self.root)]
         with patch.object(sys, "argv", args):
@@ -97,7 +97,7 @@ class CursorArchiveTests(unittest.TestCase):
         asset = snapshot.parent / "assets" / ASSET
         self.assertNotIn(b"UNRELATED", asset.read_bytes())
         target = self.root / "restored"
-        with patch.object(sys, "argv", ["mindcore.py", "restore-grok-ide", "--snapshot", str(snapshot),
+        with patch.object(sys, "argv", ["mindskiff.py", "restore-grok-ide", "--snapshot", str(snapshot),
                                         "--target-home", str(target)]):
             self.assertEqual(Cli.main(), 0)
         self.assertEqual(CursorHistory.source(target, self.session)[0], before)

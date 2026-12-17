@@ -64,9 +64,9 @@ def gateway(root: Path, home: Path, target: str):
             f'api_key = "{token}"\napi_backend = "chat_completions"\ncontext_window = 32768\n',
             encoding="utf-8")
     elif target == "workbuddy":
-        env["MINDCORE_WORKBUDDY_API_KEY"] = token
+        env["MINDSKIFF_WORKBUDDY_API_KEY"] = token
         definition = {"id": upstream_model, "name": "MindCore Test", "vendor": "openai", "provider": "openai",
-                      "apiKey": "${MINDCORE_WORKBUDDY_API_KEY}", "supportsToolCall": False,
+                      "apiKey": "${MINDSKIFF_WORKBUDDY_API_KEY}", "supportsToolCall": False,
                       "url": base + "/chat/completions", "maxInputTokens": 32768, "maxOutputTokens": 1024}
         (home / "models.json").write_text(json.dumps(
             {"models": [definition], "availableModels": [upstream_model]}), encoding="utf-8")
@@ -81,10 +81,10 @@ def gateway(root: Path, home: Path, target: str):
             "modelConfigRules": {"providerModelRules": [], "manualProviderModelRules": []},
             "defaultModelSelection": {"providerId": "mindcore", "modelId": upstream_model}}}), encoding="utf-8")
     else:
-        env.update(DSH_HOME=str(home), DSH_TELEMETRY_DISABLED="1", MINDCORE_DSH_TEST_KEY=token)
+        env.update(DSH_HOME=str(home), DSH_TELEMETRY_DISABLED="1", MINDSKIFF_DSH_TEST_KEY=token)
         (home / "cordis.patch.yml").write_text(
             "- id: llm-pi-ai\n  config:\n    providers:\n      mindcore-fixture:\n"
-            "        apiKeyEnv: MINDCORE_DSH_TEST_KEY\n        api: openai-completions\n"
+            "        apiKeyEnv: MINDSKIFF_DSH_TEST_KEY\n        api: openai-completions\n"
             f"        baseURL: {base}\n        models:\n          - id: {upstream_model}\n"
             "            name: MindCore Test\n            contextWindow: 32768\n"
             "- id: agent-default-model\n  config:\n    provider: mindcore-fixture\n"
@@ -96,7 +96,7 @@ def gateway(root: Path, home: Path, target: str):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with patch.dict(os.environ, {k: v for k, v in env.items() if k == "MINDCORE_WORKBUDDY_API_KEY"}):
+        with patch.dict(os.environ, {k: v for k, v in env.items() if k == "MINDSKIFF_WORKBUDDY_API_KEY"}):
             yield server, model, config
     finally:
         server.shutdown()

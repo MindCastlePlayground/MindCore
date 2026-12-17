@@ -56,7 +56,7 @@ def register(home, session, reference, title=None):
         connection.execute(
             "INSERT INTO sessions (id,cwd,user_id,project_id,title,status,created_at,updated_at,"
             "last_activity_at,is_playground) VALUES (?,?,?,?,?,'Completed',?,?,?,0)",
-            (session, cwd, owner, project_id, title or "MindCore " + session[:8],
+            (session, cwd, owner, project_id, title or "MindSkiff " + session[:8],
              min(messages[0]["timestamp"], now), now, now))
         connection.commit()
         return True

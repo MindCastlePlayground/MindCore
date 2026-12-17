@@ -22,7 +22,7 @@ def validate_agent(name, profile):
 def workspace(key):
     # The workspace never contains shared files. Recreate it after OS temp cleanup.
     root = Path(tempfile.gettempdir()).resolve()
-    cwd = root / ('mindcore-text-' + str(UUID(key)))
+    cwd = root / ('mindskiff-text-' + str(UUID(key)))
     cwd.mkdir(mode=0o700, exist_ok=True)
     if cwd.resolve() != cwd or any(cwd.iterdir()):
         raise AgentError('讨论工作目录必须是独立空目录')
@@ -58,7 +58,7 @@ def agy_profile(profile, home):
 
 
 def catalog(args, settings):
-    with tempfile.TemporaryDirectory(prefix='mindcore-models-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='mindskiff-models-') as tmp:
         cwd = Path(tmp) / 'workspace'
         cwd.mkdir()
         if args['agent'] == 'agy' and settings.get('transport') == 'acp':

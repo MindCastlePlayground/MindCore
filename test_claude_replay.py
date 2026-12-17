@@ -261,7 +261,7 @@ def run_replay(work_root: Path, go_model=None):
 class TestClaudeReplay(unittest.TestCase):
     @unittest.skipUnless(shutil.which("claude"), "Claude Code CLI is not installed")
     def test_reopens_imported_session_through_loopback_gateway(self):
-        with tempfile.TemporaryDirectory(prefix="mindcore-claude-replay-") as directory:
+        with tempfile.TemporaryDirectory(prefix="mindskiff-claude-replay-") as directory:
             result = run_replay(Path(directory))
         self.assertTrue(result["session_id_matches"])
         self.assertTrue(result["synthetic_marker_seen"])
@@ -277,7 +277,7 @@ def main():
                         help="OpenCode Go 模型 ID，仅与 --run-go 同用")
     args = parser.parse_args()
     if args.run_go:
-        with tempfile.TemporaryDirectory(prefix="mindcore-claude-replay-") as directory:
+        with tempfile.TemporaryDirectory(prefix="mindskiff-claude-replay-") as directory:
             result = run_replay(Path(directory), go_model=args.go_model)
         print(json.dumps(result, ensure_ascii=False))
         return 0

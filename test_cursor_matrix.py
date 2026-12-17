@@ -53,7 +53,7 @@ def exercise(root, alias, cli, endpoint="grok-ide"):
 
     def command(label, *args):
         destination = case / label
-        call = [sys.executable, "-B", str(ROOT / "mindcore.py"), *map(str, args),
+        call = [sys.executable, "-B", str(ROOT / "mindskiff.py"), *map(str, args),
                 "--backup-dir", str(destination)]
         result = run_cli(call, project, safe_env(case / "codex"), case / f"{label}.json")
         if result["returncode"]:
@@ -103,7 +103,7 @@ if __name__ == "__main__":
     clients = inventory()
     targets = args.target or [a for a in TARGET_ALIASES if a in clients]
     cli = OpenCodeSession.executable(None, desktop=True) if any(STORAGE[a] == "opencode" for a in targets) else None
-    base = ROOT / ".mindcore"
+    base = ROOT / ".mindskiff"
     base.mkdir(exist_ok=True)
     root = Path(tempfile.mkdtemp(dir=base, prefix="gbi-matrix-"))
     print(root.name, len(targets), "targets", flush=True)

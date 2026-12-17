@@ -35,8 +35,8 @@ def preserve_protocol(exe):
 def window(root, home, project):
     from playwright.sync_api import Error, sync_playwright
 
-    if os.name != "nt" or not os.environ.get("MINDCORE_ZCODE_ENTRYPOINT"):
-        raise ValueError("Set MINDCORE_ZCODE_ENTRYPOINT to the 4.2.0 test package on Windows")
+    if os.name != "nt" or not os.environ.get("MINDSKIFF_ZCODE_ENTRYPOINT"):
+        raise ValueError("Set MINDSKIFF_ZCODE_ENTRYPOINT to the 4.2.0 test package on Windows")
     exe = zcode_runtime.entrypoint().parents[2] / "ZCode.exe"
     active = subprocess.check_output(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command",

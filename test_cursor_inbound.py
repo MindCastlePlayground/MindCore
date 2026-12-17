@@ -183,7 +183,7 @@ def _check_branch(case, alias, origin, cli, migration, additional, return_option
     branch = None
     for label in ("branch", "branch-repeat"):
         dest = case / label
-        command = [sys.executable, "-B", ROOT / "mindcore.py", "return", "--destination", "new",
+        command = [sys.executable, "-B", ROOT / "mindskiff.py", "return", "--destination", "new",
                    "--migration", migration, "--allow-projection", "--branch-home", home,
                    "--backup-dir", dest, *options, *return_options]
         _command(command, project, case / "codex-home", case / f"{label}.json")
@@ -195,7 +195,7 @@ def _check_branch(case, alias, origin, cli, migration, additional, return_option
         branch = session
     # Re-export through the public path to resolve inherited Codex history.
     export = case / "branch-export"
-    command = [sys.executable, "-B", ROOT / "mindcore.py", "transfer",
+    command = [sys.executable, "-B", ROOT / "mindskiff.py", "transfer",
                *source_options(alias, home, branch, project, cli), "--to", "dsh",
                "--target-home", export / "dsh", "--backup-dir", export]
     _command(command, project, case / "codex-home", case / "branch-export.json")
@@ -250,7 +250,7 @@ def _transfer_case(root, alias, origin, opencode_cli, return_enabled, endpoint="
 
     def transfer(label):
         backup = operation_root / label
-        command = [sys.executable, "-B", str(ROOT / "mindcore.py"), "transfer", "--from", alias,
+        command = [sys.executable, "-B", str(ROOT / "mindskiff.py"), "transfer", "--from", alias,
                    *origin["address"], "--to", target_endpoint,
                    *(["--manual-chat-file"] if manual else ["--target-home", str(target_home)]),
                    "--project", str(origin["project"]), "--backup-dir", str(backup),
@@ -327,7 +327,7 @@ def _transfer_case(root, alias, origin, opencode_cli, return_enabled, endpoint="
         for label in ("return", "return-repeat"):
             return_root = case / label
             return_root.mkdir()
-            command = [sys.executable, "-B", str(ROOT / "mindcore.py"), "return",
+            command = [sys.executable, "-B", str(ROOT / "mindskiff.py"), "return",
                        "--migration", str(migration), "--backup-dir", str(return_root),
                        "--timeout", "60", *return_options]
             _command(command, origin["project"], codex_home, case / f"{label}.json")
@@ -387,7 +387,7 @@ def main():
     if not 1 <= args.workers <= 3:
         parser.error("--workers must be between 1 and 3")
 
-    artifact_root = ROOT / ".mindcore"
+    artifact_root = ROOT / ".mindskiff"
     artifact_root.mkdir(exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="gbi-inbound-", dir=artifact_root))
     project = root / "project"

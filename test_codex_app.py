@@ -8,8 +8,8 @@ import pytest
 
 from agent_runner import AgentError, Runner
 from bridge.codex_app import Reply, prepare
-from mindcore import PortableMigration
-from mindcore_mcp import Jobs, Server
+from mindskiff import PortableMigration
+from mindskiff_mcp import Jobs, Server
 
 
 def event(kind, **fields):
@@ -49,10 +49,10 @@ def client(tmp_path, monkeypatch):
 
 
 def register(server, args):
-    with patch('mindcore_mcp.subprocess.Popen') as worker:
+    with patch('mindskiff_mcp.subprocess.Popen') as worker:
         response = server.invoke('dispatch', args)
         worker.assert_called_once()
-    assert response['host_action'] == 'send_message_to_thread' and not response['sent_by_mindcore']
+    assert response['host_action'] == 'send_message_to_thread' and not response['sent_by_mindskiff']
     state, job = server.store.claim(response['job_id'])
     assert state == 'running'
     return job
@@ -87,7 +87,7 @@ def test_host_live_collects_only_delegated_final_answer(client):
 ])
 def test_rejects_stale_or_incompatible_registration(client, change):
     server, args, _, _ = client
-    with patch('mindcore_mcp.subprocess.Popen') as worker, pytest.raises(AgentError):
+    with patch('mindskiff_mcp.subprocess.Popen') as worker, pytest.raises(AgentError):
         server.invoke('dispatch', {**args, **change})
     worker.assert_not_called()
 

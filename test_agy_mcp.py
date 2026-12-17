@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from agent_runner import Acp, AgentError
-from mindcore_mcp import Cli, Jobs, Server
+from mindskiff_mcp import Cli, Jobs, Server
 from test_mcp_reconnect import payload, run_rpc
 
 
@@ -96,7 +96,7 @@ def _read_trace(path):
 def _compact_rpc(state, root, methods, config):
     requests = [{'jsonrpc': '2.0', 'id': i, 'method': method, 'params': params}
                 for i, (method, params) in enumerate(methods, 1)]
-    command = [sys.executable, str(ROOT / 'mindcore_mcp.py'), '--state', str(state),
+    command = [sys.executable, str(ROOT / 'mindskiff_mcp.py'), '--state', str(state),
                'serve', '--root', str(root), '--config', str(config), '--compact-tools']
     completed = subprocess.run(command, input=''.join(json.dumps(q) + '\n' for q in requests),
                                capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
@@ -179,7 +179,7 @@ def test_agy_cli_models_new_and_resume_can_change_effort(tmp_path):
 
     def cli(*arguments):
         completed = subprocess.run(
-            [sys.executable, '-B', str(ROOT / 'mindcore.py'), *map(str, arguments)],
+            [sys.executable, '-B', str(ROOT / 'mindskiff.py'), *map(str, arguments)],
             cwd=ROOT, capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             timeout=30, encoding='utf-8', check=True,
         )

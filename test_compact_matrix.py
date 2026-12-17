@@ -27,8 +27,8 @@ from claude_session import ClaudeSession
 from compaction import Compaction, chat_summary_overhead, cost, digest, summary_usage
 from compact_matrix_fixtures import isolate, seed
 from go_material import MODEL, build_prompt, check_response
-from mindcore import Cli, PortableMigration
-from mindcore_mcp import Server
+from mindskiff import Cli, PortableMigration
+from mindskiff_mcp import Server
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
 from test_cursor_archive import native_fixture
@@ -158,7 +158,7 @@ def test_wrong_continuation_never_enters_replay():
 
 def invoke(*args):
     output = StringIO()
-    with patch.object(sys, "argv", ["mindcore.py", *map(str, args)]), redirect_stdout(output), redirect_stderr(output):
+    with patch.object(sys, "argv", ["mindskiff.py", *map(str, args)]), redirect_stdout(output), redirect_stderr(output):
         result = Cli.main()
     if result:
         # No model response, CLI diagnostic or user path is copied into the report.

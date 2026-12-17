@@ -10,7 +10,7 @@ from agent_runner import AgentError, Runner
 from codex_runner import TaskServer
 from claude_session import ClaudeSession
 from compaction import Compaction, TextTurn, cost, measure, pieces
-from mindcore import Cli
+from mindskiff import Cli
 from session_flow import SessionFlow
 
 
@@ -80,7 +80,7 @@ def test_native_marker_budget_includes_opening_and_multiple_checkpoints(tmp_path
 @pytest.mark.parametrize('target', ['grok-ide', 'grok-agents', 'trae-ide'])
 @pytest.mark.parametrize('mode', ['before', 'after'])
 def test_bot_opening_and_consecutive_replies_reach_paired_stores(tmp_path, target, mode):
-    from mindcore import PortableMigration
+    from mindskiff import PortableMigration
     from test_bot_turns import ROWS, write_bot_cache
     from test_compact_matrix import invoke, target_profile
 
@@ -463,7 +463,7 @@ def test_missing_required_text_in_cached_summary_prevents_publication(tmp_path, 
     sid, source = ClaudeSession.import_rows(home, tmp_path, [SessionFlow.row('u', 'user', 'CaseID-104')],
                                             'case-104', 'test')
     original = source.read_bytes()
-    argv = ['mindcore.py', 'transfer', '--from', 'claude-code', '--session', sid,
+    argv = ['mindskiff.py', 'transfer', '--from', 'claude-code', '--session', sid,
             '--source-home', str(home), '--to', 'claude-code', '--target-home', str(target),
             '--project', str(tmp_path), '--backup-dir', str(runs), '--compact', 'after',
             '--compact-require', 'CaseID-104']
@@ -504,7 +504,7 @@ def test_invalid_opencode_model_stops_before_compaction(tmp_path, capsys, target
     home, destination = tmp_path / 'source', tmp_path / 'target'
     sid, _ = ClaudeSession.import_rows(home, tmp_path, [SessionFlow.row('u', 'user', 'Hello')],
                                        'opencode-preflight', 'test')
-    argv = ['mindcore.py', 'transfer', '--from', 'claude-code', '--session', sid,
+    argv = ['mindskiff.py', 'transfer', '--from', 'claude-code', '--session', sid,
             '--source-home', str(home), '--to', target, '--target-home', str(destination),
             '--project', str(tmp_path), '--backup-dir', str(tmp_path / 'backups'), '--model', model,
             '--compact', mode, '--compact-provider', 'opencode-go', '--compact-model', 'kimi-k3']
@@ -522,7 +522,7 @@ def test_zcode_oversize_does_not_create_target_or_bill(tmp_path, capsys):
     home, target = tmp_path / 'source', tmp_path / 'profile' / '.zcode'
     sid, _ = ClaudeSession.import_rows(home, tmp_path, [SessionFlow.row('u', 'user', 'long' * 4000)],
                                        'big', 'test')
-    argv = ['mindcore.py', 'transfer', '--from', 'claude-code', '--session', sid,
+    argv = ['mindskiff.py', 'transfer', '--from', 'claude-code', '--session', sid,
             '--source-home', str(home), '--to', 'zcode', '--target-home', str(target),
             '--project', str(tmp_path), '--context-window', '1024', '--reserve-tokens', '256',
             '--backup-dir', str(tmp_path / 'backups')]
@@ -534,7 +534,7 @@ def test_zcode_oversize_does_not_create_target_or_bill(tmp_path, capsys):
 
 
 def cli(*args):
-    with patch.object(sys, 'argv', ['mindcore.py', *map(str, args)]):
+    with patch.object(sys, 'argv', ['mindskiff.py', *map(str, args)]):
         assert Cli.main() == 0
 
 
@@ -581,7 +581,7 @@ def test_roundtrip_smaller_new_prefix_and_original_bytes(tmp_path, mode, capsys)
     cli('return', '--migration', migration, '--backup-dir', tmp_path)
     assert path.read_bytes() == extended
     path.write_bytes(after.replace(b'returned question', b'local edit'))
-    with patch.object(sys, 'argv', ['mindcore.py', 'return', '--migration', str(migration),
+    with patch.object(sys, 'argv', ['mindskiff.py', 'return', '--migration', str(migration),
                                     '--backup-dir', str(tmp_path)]):
         assert Cli.main() != 0
     assert '其他新增内容' in capsys.readouterr().err
@@ -675,7 +675,7 @@ def test_claude_return_archive_failure_does_not_write_source(tmp_path, capsys):
             session, project, tip)))
     before = source_path.read_bytes()
     with patch.object(SessionFlow, 'capture_raw', side_effect=OSError('archive write failed')):
-        with patch.object(sys, 'argv', ['mindcore.py', 'return', '--migration', str(migration),
+        with patch.object(sys, 'argv', ['mindskiff.py', 'return', '--migration', str(migration),
                                         '--backup-dir', str(tmp_path), '--original-file', str(source_path)]):
             assert Cli.main() != 0
     assert 'archive write failed' in capsys.readouterr().err

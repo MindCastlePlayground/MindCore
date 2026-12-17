@@ -69,7 +69,7 @@ def run_target(target: str, root: Path, opencode_cli: Path | None) -> dict:
     codex_home.mkdir()
     backup = root / "operations"
 
-    command = [sys.executable, str(Path(__file__).with_name("mindcore.py")), "transfer",
+    command = [sys.executable, str(Path(__file__).with_name("mindskiff.py")), "transfer",
                "--from", "grok-bot", "--session", sid, "--source-home", str(source_home),
                "--project", str(project), "--to", target, "--codex-home", str(codex_home),
                "--backup-dir", str(backup), "--title", "Synthetic Grok Bot turns"]
@@ -111,7 +111,7 @@ def main() -> int:
     args = parser.parse_args()
     selected = [args.target] if args.target else list(TARGETS)
     results = []
-    with tempfile.TemporaryDirectory(prefix="mindcore-bot-turns-") as temp:
+    with tempfile.TemporaryDirectory(prefix="mindskiff-bot-turns-") as temp:
         for target in selected:
             try:
                 opencode_cli = None

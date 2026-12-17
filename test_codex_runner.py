@@ -1,4 +1,4 @@
-"""Offline app-server protocol tests through the real MindCore worker."""
+"""Offline app-server protocol tests through the real MindSkiff worker."""
 
 import json
 import sys
@@ -8,7 +8,7 @@ from textwrap import dedent
 
 import pytest
 
-from mindcore_mcp import Jobs, Server
+from mindskiff_mcp import Jobs, Server
 from agent_runner import Runner
 
 

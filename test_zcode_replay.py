@@ -112,7 +112,7 @@ def _event_values(line):
 
 
 def dispatch_pair(root, project, home, gateway, marker, *, agent="zcode", acp_env=None):
-    from mindcore_mcp import Jobs, Server
+    from mindskiff_mcp import Jobs, Server
 
     config = root / "settings.json"
     if agent == "opencode-desktop":
@@ -182,8 +182,8 @@ def resume_cli(home, project, session, marker):
 
 
 def run(*, model="kimi-k3", summary_only=False, dispatch=False, desktop=False):
-    (ROOT / ".mindcore").mkdir(exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix="zcode-replay-", dir=ROOT / ".mindcore"))
+    (ROOT / ".mindskiff").mkdir(exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="zcode-replay-", dir=ROOT / ".mindskiff"))
     print(f"Isolated fixture: {root}", flush=True)
     project = root / "project"
     project.mkdir()
@@ -203,7 +203,7 @@ def run(*, model="kimi-k3", summary_only=False, dispatch=False, desktop=False):
 
     migration_root = root / "migrations"
     transfer = subprocess.run(
-        [sys.executable, "-B", str(ROOT / "mindcore.py"), "transfer", "--from", "dsh",
+        [sys.executable, "-B", str(ROOT / "mindskiff.py"), "transfer", "--from", "dsh",
          "--session", sid, "--source-home", str(dsh_home), "--to", "zcode",
          "--target-home", str(home), "--project", str(project), "--model", "mindcore/kimi-k3",
          "--backup-dir", str(migration_root), *extra],
@@ -279,7 +279,7 @@ def run(*, model="kimi-k3", summary_only=False, dispatch=False, desktop=False):
 
     def return_rows():
         result = subprocess.run(
-            [sys.executable, "-B", str(ROOT / "mindcore.py"), "return", "--migration", str(migration.parent),
+            [sys.executable, "-B", str(ROOT / "mindskiff.py"), "return", "--migration", str(migration.parent),
              "--backup-dir", str(root / "return-backups")],
             cwd=project, capture_output=True, text=True, timeout=120, check=False)
         if result.returncode:

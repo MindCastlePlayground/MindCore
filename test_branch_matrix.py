@@ -2,7 +2,7 @@
 
 Run with: python -B test_branch_matrix.py --all --workers 5
 All synthetic stores, CLI receipts, logs, and summaries are written under
-.mindcore/branch-matrix. No user session or credential is read by the harness.
+.mindskiff/branch-matrix. No user session or credential is read by the harness.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from test_transfer_matrix import (
 from test_zcode_store_fixture import init_zcode_home
 
 
-BRANCH_ROOT = ROOT / ".mindcore" / "branch-matrix"
+BRANCH_ROOT = ROOT / ".mindskiff" / "branch-matrix"
 EXPORT_TARGET = "dsh"
 
 
@@ -57,7 +57,7 @@ def execute_case(alias, target, run_root, homes, ids, project, cli, rows, timeou
     target_home = case_root / "target"
     if target == "zcode":
         init_zcode_home(target_home)
-    command = [sys.executable, str(ROOT / "mindcore.py"), "transfer",
+    command = [sys.executable, str(ROOT / "mindskiff.py"), "transfer",
                *source_options(alias, home, session, project, cli), "--to", target,
                "--target-home", str(target_home), "--codex-home", str(case_root / "codex-home"),
                "--backup-dir", str(case_root / "transfer-ops"), "--timeout", str(timeout)]
@@ -86,7 +86,7 @@ def execute_case(alias, target, run_root, homes, ids, project, cli, rows, timeou
 
     def return_once(label):
         op_root = case_root / label
-        command = [sys.executable, str(ROOT / "mindcore.py"), "return", "--destination", "new",
+        command = [sys.executable, str(ROOT / "mindskiff.py"), "return", "--destination", "new",
                    "--migration", str(transfer_path.parent), "--branch-home", str(branch_home),
                    "--project", str(project), "--allow-projection", "--backup-dir", str(op_root / "ops"),
                    "--timeout", str(timeout)]
@@ -138,13 +138,13 @@ def execute_case(alias, target, run_root, homes, ids, project, cli, rows, timeou
     if repeated_raw != branch_raw:
         raise RuntimeError("repeat branch changed native history bytes")
 
-    # Verify the branch can be read again through MindCore's public source
+    # Verify the branch can be read again through MindSkiff's public source
     # path. This matters especially for Codex, whose local rollout file can
     # contain only a parent pointer while inherited turns are served by the
     # app-server history API.
     export_root = case_root / "branch-export"
     export_home = export_root / "dsh-home"
-    export_cmd = [sys.executable, str(ROOT / "mindcore.py"), "transfer",
+    export_cmd = [sys.executable, str(ROOT / "mindskiff.py"), "transfer",
                   *source_options(alias, branch_home, branch_id, project, cli), "--to", EXPORT_TARGET,
                   "--target-home", str(export_home), "--codex-home", str(export_root / "codex-home"),
                   "--backup-dir", str(export_root / "ops"), "--timeout", str(timeout)]

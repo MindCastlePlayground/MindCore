@@ -14,7 +14,7 @@ import tempfile
 from claude_session import ClaudeSession
 from dsh_session import DshSession
 from migration_resume import MigrationResume
-from mindcore import Archive, Codex, PortableMigration
+from mindskiff import Archive, Codex, PortableMigration
 from session_flow import SessionFlow
 from test_compact_matrix import invoke
 from test_transfer_matrix import seed_codex
@@ -39,7 +39,7 @@ def transfer(root, source, home, sid, project, target, marker):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="mindcore-codex-visible-copy-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="mindskiff-codex-visible-copy-") as temporary:
         root = Path(temporary)
         project = root / "project"
         project.mkdir()

@@ -252,7 +252,7 @@ class OpenCodeSession:
     def _return_payload(rows):
         return {
             "text": SessionFlow.context({"format": SessionFlow.HANDOFF, "records": rows}),
-            "description": "MindCore 回迁的续聊记录",
+            "description": "MindSkiff 回迁的续聊记录",
             "metadata": {"source": SessionFlow.OPENCODE_RETURN,
                          "rows": [[row["kind"], row["role"], row["text"]] for row in rows]},
         }

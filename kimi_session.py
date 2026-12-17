@@ -349,7 +349,7 @@ class KimiSession:
         state = {
             "id": session_id, "version": 2, "cwd": str(project), "createdAt": stamp_ms, "updatedAt": stamp_ms,
             "archived": False, "title": title, "titleKind": "generated", "isCustomTitle": False,
-            "lastPrompt": last_prompt or (str(title or "").strip() or "MindCore")[:200],
+            "lastPrompt": last_prompt or (str(title or "").strip() or "MindSkiff")[:200],
             "lastTurnReason": "completed",
             "agents": {"main": {"homedir": str(session_dir / "agents" / "main"), "type": "main", "parentAgentId": None}},
             "custom": {"imported_from": "mindcore", **marker},

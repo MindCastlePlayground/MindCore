@@ -34,9 +34,9 @@ class LoopbackGemini(BaseHTTPRequestHandler):
 
 
 def test_native_resume_reads_compact_and_persists_on_same_session(tmp_path):
-    entrypoint = os.environ.get("MINDCORE_GEMINI_ENTRYPOINT")
+    entrypoint = os.environ.get("MINDSKIFF_GEMINI_ENTRYPOINT")
     if not entrypoint:
-        pytest.skip("set MINDCORE_GEMINI_ENTRYPOINT to Gemini CLI bundle/gemini.js")
+        pytest.skip("set MINDSKIFF_GEMINI_ENTRYPOINT to Gemini CLI bundle/gemini.js")
     node = shutil.which("node")
     assert node and Path(entrypoint).is_file()
     project, home = tmp_path / "project", tmp_path / ".gemini"

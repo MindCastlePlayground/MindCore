@@ -26,7 +26,7 @@ def _desktop_process(exe, project, env):
     import win32process
     import win32service
 
-    name = "MindCoreReceipt-" + secrets.token_hex(12)
+    name = "MindSkiffReceipt-" + secrets.token_hex(12)
     desktop = win32service.CreateDesktop(name, 0, win32con.GENERIC_ALL, None)
     try:
         job = win32job.CreateJobObject(None, "")

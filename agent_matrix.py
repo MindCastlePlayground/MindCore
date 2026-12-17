@@ -299,7 +299,7 @@ def matrix(source=None, target=None, *, local=False):
                     'transport': 'codex-app', 'sender': 'send_message_to_thread',
                     'requires': ['explicit-user-permission', 'local-idle-thread', 'same-project',
                                  'codex_app_turn', 'CODEX_THREAD_ID'],
-                    'collector': 'mindcore', 'sends_automatically': False,
+                    'collector': 'mindskiff', 'sends_automatically': False,
                 } if src == dst == 'codex-desktop' else None,
                 'dialogue': paired_desktops,
                 'discuss': runnable and dst in DISCUSSION_AGENTS,
@@ -337,7 +337,7 @@ def matrix(source=None, target=None, *, local=False):
                 'desktop_visible': 'tested-isolated' if tested_version else 'unverified',
                 'dispatch_desktop_replay': {
                     'tested_version': DISPATCH_DESKTOP_REPLAYS[dst], 'date': '2026-12-13',
-                    'scope': 'target-only', 'sender': 'mindcore-dispatch',
+                    'scope': 'target-only', 'sender': 'mindskiff-dispatch',
                     'modes': ['new', 'resume_job_id'], 'same_session': True,
                     'visible_after_open': True, 'inbox_ack': True,
                     'model': 'opencode-go/kimi-k3', 'channel': 'synthetic-local-gateway',

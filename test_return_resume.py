@@ -157,7 +157,7 @@ def live(root, src, dest):
         migration, delta = transfer(root, src, ['--session', session, '--source-home', home], project, cli,
                                     'FIRST' if split else marker)
         if split:
-            from mindcore import PortableMigration
+            from mindskiff import PortableMigration
             returned(root, migration, src, 'original', session, project, home)
             original_path = PortableMigration.codex_source(home, session, 60)[0]
             before = original_path.read_bytes()

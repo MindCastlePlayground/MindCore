@@ -15,9 +15,9 @@ import zcode_runtime
 
 
 def profile(settings):
-    location = settings.get("home") or os.environ.get("MINDCORE_ZCODE_HOME")
+    location = settings.get("home") or os.environ.get("MINDSKIFF_ZCODE_HOME")
     if not location:
-        raise AgentError("ZCode 后台任务需要配置独立的 MINDCORE_ZCODE_HOME 或 agents.zcode.home")
+        raise AgentError("ZCode 后台任务需要配置独立的 MINDSKIFF_ZCODE_HOME 或 agents.zcode.home")
     home = Path(location).expanduser().resolve()
     if home.name != ".zcode" or home.parent == Path.home().resolve():
         raise AgentError("ZCode 后台任务只允许使用独立用户目录中的 .zcode")

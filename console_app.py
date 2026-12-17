@@ -20,7 +20,7 @@ from pathlib import Path
 from agent_matrix import TEXT_PAIR_TARGETS, matrix, receipt_runners
 from compaction import summary_usage
 from context_handoff import OPENING, TARGETS as CONTEXT_TARGETS
-from mindcore_mcp import DEFAULT_STATE, Jobs, Server
+from mindskiff_mcp import DEFAULT_STATE, Jobs, Server
 from migration_resume import MigrationResume
 
 HERE = Path(__file__).resolve().parent
@@ -412,7 +412,7 @@ class Console:
         for option in options:
             if data.get(option) not in (None, ''):
                 args.append(f'--{option}={data[option]}')
-        return [sys.executable, '-B', str(HERE / 'mindcore.py'), *args, *common], source, target
+        return [sys.executable, '-B', str(HERE / 'mindskiff.py'), *args, *common], source, target
 
     def post(self, op, data):
         if op == 'quota':
@@ -622,7 +622,7 @@ def handler(console):
                 return False
             if write and self.headers.get('Origin') != 'http://' + host:
                 return False
-            return self.headers.get('X-MindCore') == key or (not write and self.path == '/')
+            return self.headers.get('X-MindSkiff') == key or (not write and self.path == '/')
 
         def do_GET(self):
             if not self.authorized():

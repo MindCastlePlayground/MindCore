@@ -44,7 +44,7 @@ def models(job):
     request = urllib.request.Request(
         BASE_URL + "/models", method="GET",
         headers={"Authorization": "Bearer " + api_key(), "Accept": "application/json",
-                 "User-Agent": _USER_AGENT, "x-opencode-session": "mindcore-model-catalog"},
+                 "User-Agent": _USER_AGENT, "x-opencode-session": "mindskiff-model-catalog"},
     )
     try:
         opener = urllib.request.build_opener(_NoRedirect())

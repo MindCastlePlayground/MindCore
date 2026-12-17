@@ -8,7 +8,7 @@ import tempfile
 from cursor_archive import state_report
 from cursor_history import CursorHistory
 from live_acceptance import cli, emit, turn
-from mindcore import PortableMigration
+from mindskiff import PortableMigration
 from test_cursor_archive import native_fixture
 
 
@@ -91,7 +91,7 @@ if __name__ == "__main__":
     parser.add_argument("--compact", choices=("none", "before", "after"), default="none")
     args = parser.parse_args()
     args.model, args.agent, args.timeout = "opencode-go/" + args.go_model, "aider", 180
-    evidence = Path(__file__).resolve().parent / ".mindcore"
+    evidence = Path(__file__).resolve().parent / ".mindskiff"
     evidence.mkdir(exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=evidence, prefix="gbi-"))
     emit(step="start", run=folder.name)

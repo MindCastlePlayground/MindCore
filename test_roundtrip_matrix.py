@@ -11,7 +11,7 @@ from shutil import copytree
 
 from claude_session import ClaudeSession
 from local_agents import inventory
-from mindcore import Codex, PortableMigration
+from mindskiff import Codex, PortableMigration
 from opencode_session import OpenCodeSession
 from grok_app import GrokAppHistory
 from grok_session import GrokSession
@@ -96,7 +96,7 @@ def verify_grok_app_pair(home, session, expected_rows):
 
 
 def run_return(migration, root, project, timeout):
-    command = [sys.executable, str(ROOT / "mindcore.py"), "return", "--migration", str(migration),
+    command = [sys.executable, str(ROOT / "mindskiff.py"), "return", "--migration", str(migration),
                "--backup-dir", str(root / "operations"), "--timeout", str(timeout)]
     log = root / "return.json"
     result = run_cli(command, project, safe_env(root / "fallback"), log, timeout=300)
@@ -192,7 +192,7 @@ def run_case(a, b, item, root, home, session, project, cli, rows, timeout, *, in
     target_home = root / "target"
     if b == "zcode":
         init_zcode_home(target_home)
-    command = [sys.executable, str(ROOT / "mindcore.py"), "transfer",
+    command = [sys.executable, str(ROOT / "mindskiff.py"), "transfer",
                *source_options(a, home, session, project, cli), "--to", b,
                "--target-home", str(target_home), "--codex-home", str(root / "codex"),
                "--backup-dir", str(root / "operations"), "--timeout", str(timeout)]

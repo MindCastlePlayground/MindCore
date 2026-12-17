@@ -39,7 +39,7 @@ class GoCatalogTests(unittest.TestCase):
         request = build.return_value.open.call_args.args[0]
         self.assertEqual(request.full_url, go_provider.BASE_URL + "/models")
         self.assertEqual(request.get_header("Authorization"), "Bearer unit-test-secret")
-        self.assertEqual(request.get_header("X-opencode-session"), "mindcore-model-catalog")
+        self.assertEqual(request.get_header("X-opencode-session"), "mindskiff-model-catalog")
 
     @patch.dict(os.environ, {"OPENCODE_GO_API_KEY": "unit-test-secret"})
     @patch("go_provider.urllib.request.build_opener")

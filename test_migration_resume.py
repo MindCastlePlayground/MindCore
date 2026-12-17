@@ -11,13 +11,13 @@ import pytest
 from agent_runner import Runner
 from dsh_session import DshSession
 from migration_resume import MigrationResume
-from mindcore import Cli
-from mindcore_mcp import Jobs, Server
+from mindskiff import Cli
+from mindskiff_mcp import Jobs, Server
 from session_flow import SessionFlow
 
 
 def _cli(*args):
-    with patch.object(sys, "argv", ["mindcore.py", *map(str, args)]):
+    with patch.object(sys, "argv", ["mindskiff.py", *map(str, args)]):
         return Cli.main()
 
 

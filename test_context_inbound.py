@@ -63,7 +63,7 @@ def _transfer(root: Path, alias: str, origin: dict, target: str):
     codex_home = case / "codex-home"
     codex_home.mkdir()
     migration = case / "migration"
-    command = [sys.executable, "-B", ROOT / "mindcore.py", "transfer", "--from", alias,
+    command = [sys.executable, "-B", ROOT / "mindskiff.py", "transfer", "--from", alias,
                *origin["address"], "--to", target, "--manual-context", "--project",
                str(origin["project"]), "--backup-dir", str(migration), "--codex-home", str(codex_home),
                "--timeout", "60"]
@@ -120,7 +120,7 @@ def _return(case_data: tuple, origin: dict, opencode_cli: Path):
     for label in ("return", "return-repeat"):
         out = case / label
         out.mkdir()
-        command = [sys.executable, "-B", ROOT / "mindcore.py", "return", "--migration", str(migration),
+        command = [sys.executable, "-B", ROOT / "mindskiff.py", "return", "--migration", str(migration),
                    "--backup-dir", str(out), "--timeout", "60", *return_options]
         _command(command, origin["project"], codex_home, case / f"{label}.json")
         target_path, = out.glob("return-*/target.json")
@@ -243,7 +243,7 @@ def _offline_compact_group(target, mode, origins, cli, root, token):
 
 
 def _run_offline_compact(args):
-    root = Path(tempfile.mkdtemp(prefix="mindcore-context-compact-"))
+    root = Path(tempfile.mkdtemp(prefix="mindskiff-context-compact-"))
     project = root / "project"
     project.mkdir()
     token = "DOCKET-" + secrets.token_hex(2).upper()
@@ -285,7 +285,7 @@ def main():
         parser.error("--workers must be between 1 and 6")
     if args.offline_compact:
         return _run_offline_compact(args)
-    root = Path(tempfile.mkdtemp(prefix="mindcore-context-inbound-"))
+    root = Path(tempfile.mkdtemp(prefix="mindskiff-context-inbound-"))
     project = root / "project"
     project.mkdir()
     print(f"run={root} sources={EXPECTED_SOURCES} target={args.target} workers={args.workers}", flush=True)

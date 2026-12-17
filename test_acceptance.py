@@ -5,7 +5,7 @@ from pathlib import Path
 from acceptance import RETURN_SOURCES, apply_result, catalog, exit_status, routes
 from agent_matrix import MANUAL_TARGETS, TEXT_PAIR_TARGETS
 from acceptance_cases import CLIENTS, CLONES, DIRECTED, SOURCE_ALIASES, STORAGE, TARGET_ALIASES, route_plan
-from mindcore import PortableMigration
+from mindskiff import PortableMigration
 
 
 def test_catalog_covers_all_routes_and_requirements():

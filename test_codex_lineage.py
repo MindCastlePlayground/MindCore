@@ -9,7 +9,7 @@ import pytest
 from uuid import uuid4
 
 from session_flow import SessionFlow
-from mindcore import Codex, PortableMigration
+from mindskiff import Codex, PortableMigration
 
 
 def test_copied_index_never_resumes_a_thread_in_another_profile(tmp_path):

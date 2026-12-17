@@ -18,7 +18,7 @@ END = re.compile(r'交接码 (MC-[0-9A-F]{24})\n')
 
 
 def heading(target):
-    return f'MindCore / {target} / 1\n首问 · {OPENING}\n\n'
+    return f'MindSkiff / {target} / 1\n首问 · {OPENING}\n\n'
 
 
 def encode(target, rows, code):

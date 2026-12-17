@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from dsh_session import DshSession
-from mindcore import Cli
+from mindskiff import Cli
 from session_flow import SessionFlow
 
 
@@ -29,7 +29,7 @@ def _seed(root):
 
 
 def _cli(*args):
-    with patch.object(sys, "argv", ["mindcore.py", *map(str, args)]):
+    with patch.object(sys, "argv", ["mindskiff.py", *map(str, args)]):
         return Cli.main()
 
 
@@ -148,7 +148,7 @@ def test_trae_handoff_requires_explicit_manual_mode_and_export_file(tmp_path, ca
     assert not list(operations.glob("transfer-*/target.json"))
 
     *_, migration, _receipt = _migration(tmp_path / "second")
-    with patch.object(sys, "argv", ["mindcore.py", "return", "--migration", str(migration),
+    with patch.object(sys, "argv", ["mindskiff.py", "return", "--migration", str(migration),
                                      "--backup-dir", str(operations)]):
         assert Cli.main() != 0
     assert capsys.readouterr().err

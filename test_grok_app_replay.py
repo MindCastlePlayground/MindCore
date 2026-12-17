@@ -18,7 +18,7 @@ from uuid import uuid4
 import grok_app_runner as runner
 from dsh_session import DshSession
 from grok_app import GrokAppHistory
-from mindcore_mcp import Jobs, Server
+from mindskiff_mcp import Jobs, Server
 from session_flow import SessionFlow
 from test_grok_app_desktop import ROOT, isolated_env, ensure_app_closed
 from test_grok_app_runner import Store
@@ -75,7 +75,7 @@ def via_aider(root, project, home, sid, history, code, gateway, incremental=Fals
     backup = root / "reverse"
 
     def cli(*args):
-        subprocess.run([sys.executable, "-B", ROOT / "mindcore.py", *args, "--backup-dir", backup],
+        subprocess.run([sys.executable, "-B", ROOT / "mindskiff.py", *args, "--backup-dir", backup],
                        cwd=project, check=True, timeout=180)
 
     cli("transfer", "--from", "grok-app", "--source-home", home, "--session", sid, "--to", "aider",
@@ -87,7 +87,7 @@ def via_aider(root, project, home, sid, history, code, gateway, incremental=Fals
     print("Go summary", [call.get("usage") for call in info["compaction"]["calls"]], flush=True)
     second = "NEXT" + secrets.token_hex(4).upper()
     prompt = f"The second checkpoint code is {second}. Remember it, and reply with the FIRST checkpoint code only."
-    profile = {"env": {"MINDCORE_AIDER_HOME": str(root / "aider")}}
+    profile = {"env": {"MINDSKIFF_AIDER_HOME": str(root / "aider")}}
     status, reply, _ = aider_runner.run(
         dict(profile=profile, job_id=str(uuid4()), cwd=str(project), prompt=prompt, timeout=90,
              model="opencode-go/" + gateway.model, resume_session=info["sessionId"]), Store())
@@ -154,8 +154,8 @@ def verify_window(root, title, code, *, dispatch=False):
 def run(summary=False, dispatch=False, window=False, reverse=False, incremental=False, by_receipt=False):
     exe = Path(os.environ["LOCALAPPDATA"]) / "Grok/grok-app.exe"
     ensure_app_closed(exe)
-    (ROOT / ".mindcore").mkdir(exist_ok=True)
-    root = Path(tempfile.mkdtemp(dir=ROOT / ".mindcore", prefix="gaui-")).resolve()
+    (ROOT / ".mindskiff").mkdir(exist_ok=True)
+    root = Path(tempfile.mkdtemp(dir=ROOT / ".mindskiff", prefix="gaui-")).resolve()
     h = root / "app-data"
     p = root / "demo"
     p.mkdir()
@@ -172,7 +172,7 @@ def run(summary=False, dispatch=False, window=False, reverse=False, incremental=
 
     def cli(*args):
         subprocess.run(
-            [sys.executable, "-B", ROOT / "mindcore.py", *args, "--backup-dir", root / "migrations"],
+            [sys.executable, "-B", ROOT / "mindskiff.py", *args, "--backup-dir", root / "migrations"],
             check=True,
             cwd=p,
             timeout=180,

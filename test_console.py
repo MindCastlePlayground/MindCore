@@ -7,8 +7,8 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 from agent_runner import AgentError
-from mindcore import Cli, PortableMigration
-from mindcore_mcp import Jobs
+from mindskiff import Cli, PortableMigration
+from mindskiff_mcp import Jobs
 from console_app import forecast, Console, handler, summary_stats
 from session_flow import SessionFlow
 import test_cursor_history
@@ -18,7 +18,7 @@ import test_cursor_history
 def test_console_receipt_continuation_is_bound_and_private(tmp_path, destination):
     from pathlib import Path
     from dsh_session import DshSession
-    from mindcore_mcp import Server
+    from mindskiff_mcp import Server
     from test_migration_resume import _cli, _transfer
 
     project, _, migration, receipt = _transfer(tmp_path, 'dsh')
@@ -366,7 +366,7 @@ def test_takeout_requires_bound_file_and_only_accepts_chat_id(tmp_path):
 
 def test_tasks_are_linked_and_concurrency_is_bounded(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
-    monkeypatch.delenv('MINDCORE_MAX_JOBS', raising=False)
+    monkeypatch.delenv('MINDSKIFF_MAX_JOBS', raising=False)
     store = Jobs(tmp_path/'jobs.db')
     def create(idx, **attrs):
         return store.create(dict(cwd=str(tmp_path/str(idx)),caller='master',agent='dsh', **attrs))[0]
@@ -383,7 +383,7 @@ def test_tasks_are_linked_and_concurrency_is_bounded(tmp_path, monkeypatch):
     assert [state for state, job in claimed] == [store.RUNNING] * 4
     with pytest.raises(AgentError):
         create(5)
-    monkeypatch.setenv('MINDCORE_MAX_JOBS', '6')
+    monkeypatch.setenv('MINDSKIFF_MAX_JOBS', '6')
     store = Jobs(tmp_path/'jobs.db')
     assert store.claim(create(5))[0] == store.RUNNING
     assert store.claim(create(6))[0] == store.RUNNING
@@ -420,7 +420,7 @@ def test_grok_ide_to_agydesktop_and_roots(tmp_path):
     project.mkdir()
     library=tmp_path/'lib'
     library.mkdir()
-    args=['mindcore.py','transfer','--from','grok-ide','--source-home',str(home),'--session',cid,
+    args=['mindskiff.py','transfer','--from','grok-ide','--source-home',str(home),'--session',cid,
           '--to','agy-desktop','--target-home',str(tmp_path/'agy'),'--backup-dir',str(tmp_path),
           '--project',str(project),'--root',str(library)]
     with patch.object(sys,'argv',args):
@@ -519,7 +519,7 @@ def test_grok_ide_transfer_result_explains_return_scope(tmp_path, issues, return
     _grok_console_receipt(backups, project, home, issues=issues, return_point=return_point)
     with patch('agent_matrix.inventory', return_value={'grok-ide': {}, 'dsh': {}}):
         view = Console(Jobs(tmp_path / 'jobs.db'), project, backups, grok_ide_home=home)
-    view.command = lambda *args: (['mindcore.py', 'transfer'], 'grok-ide', 'dsh')
+    view.command = lambda *args: (['mindskiff.py', 'transfer'], 'grok-ide', 'dsh')
     result = type('Completed', (), {'returncode': 0, 'stdout': '本次操作记录 transfer-grok-test'.encode()})
     with patch('console_app.subprocess.run', return_value=result):
         response = view.post('transfer', {})
@@ -555,7 +555,7 @@ def test_grok_ide_target_receipts_are_bound_to_console_profile(tmp_path):
     assert command[command.index('--target-home') + 1] == str(home.resolve())
     with pytest.raises(ValueError, match='未找到可回迁'):
         view.command('return', {'name': 'transfer-target-other', 'destination': 'original'})
-    view.command = lambda *args: (['mindcore.py', 'transfer'], 'dsh', 'grok-ide')
+    view.command = lambda *args: (['mindskiff.py', 'transfer'], 'dsh', 'grok-ide')
     result = type('Completed', (), {'returncode': 0,
                                     'stdout': '本次操作记录 transfer-target-valid'.encode()})
     with patch('console_app.subprocess.run', return_value=result):

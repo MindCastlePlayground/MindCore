@@ -227,7 +227,7 @@ def test_incomplete_host_remains_export_only(setup, corrupt):
 @pytest.mark.parametrize("mode", ["before", "after"])
 def test_host_target_checks_profile_before_charging(mode, setup, monkeypatch):
     from argparse import Namespace
-    from mindcore import PortableMigration
+    from mindskiff import PortableMigration
     from compaction import Compaction
 
     home = setup[0]

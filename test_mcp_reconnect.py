@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from agent_runner import AgentError, Runner
-from mindcore_mcp import Jobs, Server
+from mindskiff_mcp import Jobs, Server
 
 
 ROOT = Path(__file__).resolve().parent
@@ -36,7 +36,7 @@ def run_rpc(state, root, calls, config=None):
         for index, (name, arguments) in enumerate(calls, start=1)
     ]
     wire = ''.join(json.dumps(request, ensure_ascii=False) + '\n' for request in requests)
-    command = [sys.executable, str(ROOT / 'mindcore_mcp.py'), '--state', str(state),
+    command = [sys.executable, str(ROOT / 'mindskiff_mcp.py'), '--state', str(state),
                'serve', '--root', str(root)]
     if config:
         command.extend(('--config', str(config)))
@@ -54,7 +54,7 @@ def payload(result):
 
 
 def test_concurrent_dispatch_respects_shared_limit_and_releases_slot(tmp_path, monkeypatch):
-    monkeypatch.delenv("MINDCORE_MAX_JOBS", raising=False)
+    monkeypatch.delenv("MINDSKIFF_MAX_JOBS", raising=False)
     jobs = Jobs(tmp_path / "jobs.sqlite")
     start = Barrier(6)
 
@@ -78,10 +78,10 @@ def test_concurrent_dispatch_respects_shared_limit_and_releases_slot(tmp_path, m
 
 def test_higher_limit_does_not_allow_overlapping_directories(tmp_path, monkeypatch):
     for invalid in ("0", "65"):
-        monkeypatch.setenv("MINDCORE_MAX_JOBS", invalid)
-        with pytest.raises(ValueError, match="MINDCORE_MAX_JOBS"):
+        monkeypatch.setenv("MINDSKIFF_MAX_JOBS", invalid)
+        with pytest.raises(ValueError, match="MINDSKIFF_MAX_JOBS"):
             Jobs(tmp_path / "jobs.sqlite")
-    monkeypatch.setenv("MINDCORE_MAX_JOBS", "6")
+    monkeypatch.setenv("MINDSKIFF_MAX_JOBS", "6")
     jobs = Jobs(tmp_path / "jobs.sqlite")
     for i in range(5):
         job_id, _ = jobs.create({"agent": "agy", "cwd": str(tmp_path / str(i))})
@@ -185,7 +185,7 @@ def test_matrix_mcp_schema_accepts_local_boolean(tmp_path):
     tools = server.handle('tools/list', {})['tools']
     matrix_tool = next(tool for tool in tools if tool['name'] == 'matrix')
     assert matrix_tool['inputSchema']['properties']['local'] == {'type': 'boolean'}
-    with patch('mindcore_mcp.matrix', return_value=[{'source': 'fixture'}]) as matrix_call:
+    with patch('mindskiff_mcp.matrix', return_value=[{'source': 'fixture'}]) as matrix_call:
         response = server.handle('tools/call', {'name': 'matrix', 'arguments': {'local': True}})
     assert payload(response) == [{'source': 'fixture'}]
     matrix_call.assert_called_once_with(local=True)
@@ -199,7 +199,7 @@ def test_compact_mcp_exposes_and_enforces_allowlist(tmp_path):
         response = server.handle('tools/call', {'name': name, 'arguments': arguments})
         assert response['isError'] is True
         assert '精简 MCP 未公开' in payload(response)['error']
-    with patch('mindcore_mcp.matrix', return_value=[]) as matrix_call:
+    with patch('mindskiff_mcp.matrix', return_value=[]) as matrix_call:
         assert server.invoke('matrix', {'local': False}) == []
     matrix_call.assert_called_once_with(local=False)
 

@@ -9,7 +9,7 @@ from agy_session import AgySession
 
 class AgyReturnTests(unittest.TestCase):
     def test_native_compaction_only_changes_sqlite_writer_header(self):
-        with tempfile.TemporaryDirectory(prefix="mindcore-agy-header-") as temp:
+        with tempfile.TemporaryDirectory(prefix="mindskiff-agy-header-") as temp:
             root = Path(temp)
             row = {"kind": "message", "role": "user", "text": "synthetic"}
             session, path = AgySession.import_rows(root / "home", root, [row], "header-case", "fixture")
@@ -32,7 +32,7 @@ class AgyReturnTests(unittest.TestCase):
             self.assertEqual(AgySession.snapshot(path), appended)
 
     def test_append_preserves_unknown_rows_checkpoint_and_conversation_id(self):
-        with tempfile.TemporaryDirectory(prefix="mindcore-agy-return-") as temp:
+        with tempfile.TemporaryDirectory(prefix="mindskiff-agy-return-") as temp:
             root = Path(temp)
             home = root / "home"
             project = root / "project"

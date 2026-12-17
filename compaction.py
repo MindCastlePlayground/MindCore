@@ -112,7 +112,7 @@ class TextTurn:
             overrides = Runner.store_paths(kind, home)
             profile['env'] = {**profile.get('env', {}), **overrides}
             profile['store_paths'] = overrides
-        with tempfile.TemporaryDirectory(prefix='mindcore-compact-') as cwd:
+        with tempfile.TemporaryDirectory(prefix='mindskiff-compact-') as cwd:
             job = {'agent': agent, 'profile': profile, 'cwd': cwd, 'model': model, 'prompt': prompt,
                    'job_id': 'compaction', 'text_only': True}
             store = cls(timeout)

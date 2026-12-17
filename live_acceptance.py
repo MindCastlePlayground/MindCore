@@ -15,7 +15,7 @@ from compaction import Compaction, TextTurn
 from dsh_session import DshSession
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
-from mindcore import PortableMigration
+from mindskiff import PortableMigration
 
 
 ROOT = Path(__file__).resolve().parent
@@ -26,7 +26,7 @@ def emit(**fields):
 
 
 def cli(action, *args):
-    result = subprocess.run([sys.executable, '-B', str(ROOT / 'mindcore.py'), action, *map(str, args)],
+    result = subprocess.run([sys.executable, '-B', str(ROOT / 'mindskiff.py'), action, *map(str, args)],
                             stdin=subprocess.DEVNULL, capture_output=True, timeout=480)
     if result.returncode:
         # CLI error bodies and endpoint diagnostics may include arbitrary provider content.
@@ -50,7 +50,7 @@ def turn(args, project, home, text, session=None):
         else:
             var = {'claude': 'CLAUDE_CONFIG_DIR', 'codex': 'CODEX_HOME', 'dsh': 'DSH_HOME',
                    'kimi': 'KIMI_CODE_HOME', 'grok': 'GROK_HOME', 'gemini': 'GEMINI_CLI_HOME',
-                   'aider': 'MINDCORE_AIDER_HOME'}
+                   'aider': 'MINDSKIFF_AIDER_HOME'}
             env = {var[kind]: str(home if kind != 'gemini' else home.parent)}
         profile['env'] = {**profile.get('env', {}), **env}
     if kind == 'codex':
@@ -58,7 +58,7 @@ def turn(args, project, home, text, session=None):
     if kind == 'claude':
         profile['args'] = ['--tools', '']
     job = {'agent': args.agent, 'profile': profile, 'cwd': str(project), 'model': args.model, 'prompt': text,
-           'job_id': 'mindcore-acceptance', 'wake_notification': True, 'resume_session': session}
+           'job_id': 'mindskiff-acceptance', 'wake_notification': True, 'resume_session': session}
     store = TextTurn(args.timeout)
     status, reply, reason = Runner.run(job, store)
     if status != 'completed' or not store.session_id:
@@ -72,7 +72,7 @@ def consume_queue(args, folder, project, home, remember, marker):
     """The challenge is present only in the delta returned from DSH."""
     executable = OpenCodeSession.executable(desktop=args.agent == 'opencode-desktop')
     origin = [SessionFlow.row('u', 'user', 'Reply only READY.'), SessionFlow.row('a', 'assistant', 'READY')]
-    session, _ = OpenCodeSession.import_rows(home, project, origin, str(folder), 'MindCore queue',
+    session, _ = OpenCodeSession.import_rows(home, project, origin, str(folder), 'MindSkiff queue',
                                             args.model, folder, executable)
     cli('transfer', '--from', args.agent, '--source-home', home, '--session', session, '--project', project,
         '--to', 'dsh', '--target-home', folder / 'dsh', '--backup-dir', folder, '--opencode-cli', executable)
@@ -162,11 +162,11 @@ def test(args, folder):
         home = folder / 'antigravity'
     if args.agent == 'workbuddy':
         if not args.model or not args.registered_target or args.isolate or args.model.startswith('opencode-go/'):
-            raise ValueError('WorkBuddy needs --registered-target, MINDCORE_WORKBUDDY_HOME and a configured --model. For Go use test_workbuddy_replay.py.')
+            raise ValueError('WorkBuddy needs --registered-target, MINDSKIFF_WORKBUDDY_HOME and a configured --model. For Go use test_workbuddy_replay.py.')
         home = Path(Runner.profile('workbuddy', Runner.DEFAULTS['workbuddy'])['home'])
     elif args.agent == 'zcode':
         if not args.model or not args.registered_target or args.isolate or args.model.startswith('opencode-go/'):
-            raise ValueError('ZCode needs --registered-target, MINDCORE_ZCODE_HOME and a configured --model provider/model. For Go use test_zcode_replay.py.')
+            raise ValueError('ZCode needs --registered-target, MINDSKIFF_ZCODE_HOME and a configured --model provider/model. For Go use test_zcode_replay.py.')
         home = Path(Runner.profile('zcode', Runner.DEFAULTS['zcode'])['home'])
     elif home:
         home.mkdir()
@@ -188,7 +188,7 @@ def test(args, folder):
         rows = [SessionFlow.row('u2', 'user',
                                 f'{remember}\n' + 'archived test data ' * 2000),
                 SessionFlow.row('a2', 'assistant', 'OK')]
-    source, path = ClaudeSession.import_rows(folder / 'origin', project, rows, str(folder), 'MindCore acceptance')
+    source, path = ClaudeSession.import_rows(folder / 'origin', project, rows, str(folder), 'MindSkiff acceptance')
     before = path.read_bytes()
     extra = []
     if args.compact != 'none':
@@ -304,7 +304,7 @@ def main():
                                or not (args.model or '').startswith('opencode-go/')
                                or args.transfer or args.registered_target or args.compact != 'none' or args.long):
         parser.error('--consume-queue requires isolated OpenCode and an explicit opencode-go/ model')
-    root = ROOT / '.mindcore' / 'live'
+    root = ROOT / '.mindskiff' / 'live'
     root.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix=args.agent + '-', dir=root))
     emit(agent=args.agent, model=args.model or 'native', run=folder.name, transfer=args.transfer)

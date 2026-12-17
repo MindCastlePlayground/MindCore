@@ -183,7 +183,7 @@ def test_writable_home_rejects_default_shared_remote_and_running_profiles(tmp_pa
 
 def test_project_conflict_precedes_paid_summary(tmp_path, monkeypatch):
     import sys
-    from mindcore import Cli, Compaction
+    from mindskiff import Cli, Compaction
     source = tmp_path / "source"
     project = tmp_path / "project"
     sid, _, _ = paired_fixture(source, project)
@@ -193,7 +193,7 @@ def test_project_conflict_precedes_paid_summary(tmp_path, monkeypatch):
     projects.write_bytes(json.dumps(json.loads(projects.read_bytes()) * 2).encode())
     monkeypatch.setattr(Compaction, "project", lambda *_: pytest.fail("unexpected model request"))
     monkeypatch.setattr(sys, "argv", [
-        "mindcore.py", "transfer", "--from", "grok-app", "--source-home", str(source),
+        "mindskiff.py", "transfer", "--from", "grok-app", "--source-home", str(source),
         "--session", sid, "--project", str(project), "--to", "grok-app", "--target-home", str(target),
         "--compact", "before", "--compact-provider", "opencode-go", "--compact-model", "kimi-k3",
         "--backup-dir", str(tmp_path / "backups")])

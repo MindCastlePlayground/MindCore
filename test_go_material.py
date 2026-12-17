@@ -8,7 +8,7 @@ from go_material import TARGETS, build_prompt, check_response, run_material_chec
 class GoMaterialTests(unittest.TestCase):
     def test_manual_context_replays_the_attachment_and_only_gemini_returns(self):
         def local_answer(prompt, **kwargs):
-            self.assertTrue(prompt.startswith("MindCore / "))
+            self.assertTrue(prompt.startswith("MindSkiff / "))
             token = re.search(r"DOCKET-[A-F0-9]+", prompt).group()
             code = re.search(r"MC-[A-F0-9]{24}", prompt).group()
             challenge = re.search(r"本轮校验串 ([A-F0-9]{16})", prompt)

@@ -175,7 +175,7 @@ class TraeHistory:
                 }],
             })
         payload = {
-            "responderUsername": "MindCore",
+            "responderUsername": "MindSkiff",
             "responderAvatarIconUri": None,
             "initialLocation": "chat",
             "requests": requests,

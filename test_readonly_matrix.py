@@ -169,7 +169,7 @@ class ReadonlyMatrixTests(unittest.TestCase):
                             "--timeout", "60"]
                     if target in {"opencode", "opencode-desktop"}:
                         args.extend(["--model", OPEN_CODE_MODEL, "--opencode-cli", str(cli)])
-                    command = [sys.executable, str(ROOT / "mindcore.py"), "transfer", *args]
+                    command = [sys.executable, str(ROOT / "mindskiff.py"), "transfer", *args]
                     log = case_root / "transfer.json"
                     result = run_cli(command, project, safe_env(case_root / "fallback-codex"),
                                      log, timeout=600)

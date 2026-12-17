@@ -17,7 +17,7 @@ from acceptance_cases import (
     FORWARD, KIMI_DESKTOP_CHECK, KIMI_TARGET_CHECK, OPENCODE_CONSUME_CHECK, OPENCODE_QUEUE_CHECK, RETURN,
     STORAGE_ALIAS, UNIT, Scenario, direction_block, route_plan,
 )
-from mindcore import PortableMigration
+from mindskiff import PortableMigration
 from opencode_session import OpenCodeSession
 from session_flow import SessionFlow
 from test_transfer_matrix import STORAGE, TARGET_ALIASES
@@ -256,7 +256,7 @@ def main():
     if args.workers < 1 or (args.list and args.require_complete):
         parser.error("--workers must be positive; --require-complete requires a test run")
     now = datetime.now(timezone.utc)
-    path = (args.output or ROOT / ".mindcore" / "acceptance" / now.strftime("%Y%m%dT%H%M%S%fZ") / "matrix.json").resolve()
+    path = (args.output or ROOT / ".mindskiff" / "acceptance" / now.strftime("%Y%m%dT%H%M%S%fZ") / "matrix.json").resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = catalog(args.source, args.target)
     runner = Runner(args, rows, path.parent / ("evidence-" + now.strftime("%Y%m%dT%H%M%S%fZ")))

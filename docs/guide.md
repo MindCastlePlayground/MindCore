@@ -2,9 +2,9 @@
 
 [首页与安装](../README.md) · [本机入口](#本机入口与委派) · [迁移兼容性](#跨-agent-迁移单个会话) · [回迁](#把续聊内容迁回原会话) · [后台任务](#用-mcp-派发后台任务) · [当前限制](#当前限制)
 
-下文使用源码命令。v0.3.1 及更早版本使用旧的 MindCore 命令，当前版本仍兼容旧命令。安装 wheel 后，可在任意项目中用 `mindskiff` 代替 `python mindskiff.py`，用 `mindskiff-mcp` 代替 `python mindskiff_mcp.py`。Windows 便携版使用解压目录下的 `mindskiff.cmd` 和 `mindskiff-mcp.cmd`。
+下文使用源码命令。安装 wheel 后，可在任意项目中用 `mindskiff` 代替 `python mindskiff.py`，用 `mindskiff-mcp` 代替 `python mindskiff_mcp.py`。Windows 便携版使用解压目录下的 `mindskiff.cmd` 和 `mindskiff-mcp.cmd`。
 
-安装版和便携版把任务库放在用户目录下的 `.mindcore/jobs.sqlite`，源码版仍使用仓库下的同名文件。切换版本时，用 `mindskiff console --state <原库路径>` 和 `mindskiff-mcp --state <原库路径> serve --root .` 指向同一份旧库。迁移记录另存于 `--backup-dir` 指定的目录。中控台需要使用相同的项目和备份目录才能看到原记录。
+安装版和便携版把任务库放在用户目录下的 `.mindskiff/jobs.sqlite`，源码版仍使用仓库下的同名文件。切换版本时，用 `mindskiff console --state <原库路径>` 和 `mindskiff-mcp --state <原库路径> serve --root .` 指向同一份旧库。迁移记录另存于 `--backup-dir` 指定的目录。中控台需要使用相同的项目和备份目录才能看到原记录。
 
 ## 快速开始
 
@@ -17,11 +17,11 @@ python mindskiff.py --help
 python mindskiff_mcp.py --help
 ```
 
-将下面的源会话 ID 换成要迁移的 Codex 会话。示例会保留源会话，并把备份和迁移记录保存在 `.mindcore/backups`。
+将下面的源会话 ID 换成要迁移的 Codex 会话。示例会保留源会话，并把备份和迁移记录保存在 `.mindskiff/backups`。
 
 ```powershell
 $threadId = '填入 Codex 会话 ID'
-python mindskiff.py transfer --from codex --session $threadId --to claude-code --backup-dir .mindcore/backups
+python mindskiff.py transfer --from codex --session $threadId --to claude-code --backup-dir .mindskiff/backups
 ```
 
 ## 本机入口与委派
@@ -30,7 +30,7 @@ python mindskiff.py transfer --from codex --session $threadId --to claude-code -
 python mindskiff.py inventory
 python mindskiff.py matrix --local --from kimi-code
 python mindskiff.py matrix --local --to codex-desktop --json
-python mindskiff.py console --project . --backup-dir .mindcore\backups
+python mindskiff.py console --project . --backup-dir .mindskiff\backups
 ```
 
 浏览器打开 `http://127.0.0.1:8767/`，可按 ID 迁出、选择压缩端、从项目记录回迁、查看委派树和操作记录。任务按共用的 `--state` 数据库展示，流转记录按项目筛选。额度池由人填报，可关联多个入口。预期用量按周期进度计算，耗尽时间按本周期的平均消耗估算。未知读数单列。按 Ctrl+C 关闭中控台。
@@ -49,7 +49,7 @@ python mindskiff.py job inbox --caller review
 python mindskiff.py job ack $jobId --caller review
 ```
 
-保存新建任务返回的 `job_id`。续接同一任务须沿用调用方和工作目录，也可直接指定 `--session`。用 `--parent-job-id` 记录上级委派。默认并行上限为 4，可用 `MINDCORE_MAX_JOBS` 设为 1 至 64。已排队、运行中或等待授权的任务会占用名额和相应工作目录。名额已满或目录相同、上下级重叠时，普通新建请求会被拒绝。独立任务可分配在不同工作树。需要取消时用 `job cancel`，授权请求用 `job review_permission --help` 查看参数。
+保存新建任务返回的 `job_id`。续接同一任务须沿用调用方和工作目录，也可直接指定 `--session`。用 `--parent-job-id` 记录上级委派。默认并行上限为 4，可用 `MINDSKIFF_MAX_JOBS` 设为 1 至 64。已排队、运行中或等待授权的任务会占用名额和相应工作目录。名额已满或目录相同、上下级重叠时，普通新建请求会被拒绝。独立任务可分配在不同工作树。需要取消时用 `job cancel`，授权请求用 `job review_permission --help` 查看参数。
 
 本机 `grok-app` 是 [Grok App 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50)。使用前打开应用，在已信任的项目根目录中执行 `call --mode new --to grok-app`。续接时传侧栏的 App 会话 ID，或沿用同一调用方和任务 ID。工作目录须匹配，沿用应用模型。应用忙时可能排队，取消等待不会撤回已送达的任务。MindSkiff 只取本次提示之后的新答复，不会把上一轮消息或截断的预览当作结果。已通过真实宿主的[本地 API](https://github.com/RongleCat/grok-app/blob/v0.2.50/docs/llm-wiki/session-api.md)验证新建、按任务 ID 续接和结果确认。重开后可在侧栏找到两轮委派。应用只展示每条后台请求的第一行，建议首行写清任务。新建委派未指定标题时取首行前 80 个字符，完整请求保留在原始记录中。使用独立配置时，给 MindSkiff 设置同一个 `GROK_APP_HOME`，或在运行配置中指定 `agents.grok-app.home`。
 
@@ -107,7 +107,7 @@ python mindskiff.py call --mode resume --to kimi-code --migration $back --model 
 python mindskiff.py call --to codex-desktop --mode live --session $targetId --codex-app-turn $lastTurnId --cwd $project --caller $caller --text $task
 ```
 
-3. 记录 `job_id`。返回 `sent_by_mindcore=false` 和 `host_action=send_message_to_thread` 时，任务尚未发送。确认任务仍在等待，目标线程仍空闲且轮次未变，再由桌面工具向同一 ID 投递一次 `$task` 原文，沿用目标模型。目标有变就取消收件。
+3. 记录 `job_id`。返回 `sent_by_mindskiff=false` 和 `host_action=send_message_to_thread` 时，任务尚未发送。确认任务仍在等待，目标线程仍空闲且轮次未变，再由桌面工具向同一 ID 投递一次 `$task` 原文，沿用目标模型。目标有变就取消收件。
 4. 用 `job status` 查结果，核对返回的轮次与桌面一致，再通过 `job inbox` 和 `job ack` 收件、确认。默认等待 300 秒。取消仅停止等待，超时或发送结果不明时请先检查原线程，避免重复计费。
 
 收件只接受登记后紧接着的新一轮。发起线程、任务原文和目标线程均须匹配，最终答复与该轮结束事件一致才会记为完成。当前只验证了[本机两条合成线程](../ACCEPTANCE.md#codex-host)，独立命令行无法替桌面宿主发送。
@@ -118,7 +118,7 @@ python mindskiff.py call --to codex-desktop --mode live --session $targetId --co
 
 ```powershell
 python mindskiff.py call --mode new --to kimi-code --model opencode-go/kimi-k3 --text '检查 README 的启动步骤'
-python mindskiff.py transfer --from dsh --session $dshId --to codex --model opencode-go/gpt-6-luna --backup-dir .mindcore\backups
+python mindskiff.py transfer --from dsh --session $dshId --to codex --model opencode-go/gpt-6-luna --backup-dir .mindskiff\backups
 python mindskiff.py call --mode resume --to codex --session $codexId --model opencode-go/gpt-6-luna --text '继续此前任务'
 ```
 
@@ -153,7 +153,7 @@ python mindskiff.py matrix --local --from workbuddy --to zcode
 先结束待迁移的 Claude 会话，避免它在备份和导入之间继续写入。
 
 ```powershell
-python mindskiff.py migrate --project 'H:\路径\项目' --backup-dir .mindcore\backups
+python mindskiff.py migrate --project 'H:\路径\项目' --backup-dir .mindskiff\backups
 ```
 
 - `--session` 接受一个 Claude 会话 UUID。省略时处理所选项目目录下的根会话。
@@ -167,7 +167,7 @@ python mindskiff.py migrate --project 'H:\路径\项目' --backup-dir .mindcore\
 ## 修复 Codex 旧格式历史
 
 ```powershell
-python mindskiff.py repair --thread $threadId --backup-dir .mindcore\backups
+python mindskiff.py repair --thread $threadId --backup-dir .mindskiff\backups
 ```
 
 工具先备份指定线程的完整 rollout，再调用原生转换，检查分页和转换前后的历史内容、线程 ID、标题及工作目录。遇到写入锁时，先结束该线程的活动或关闭加载它的窗口，再重新运行。转换成功后在 Codex 打开原线程即可查看历史。工具的验收范围是历史读取，模型续聊需在 Codex 中发起。
@@ -177,13 +177,13 @@ python mindskiff.py repair --thread $threadId --backup-dir .mindcore\backups
 在源会话空闲时执行。用 `--target-home` 指定一个独立目录可先试迁移。
 
 ```powershell
-python mindskiff.py transfer --from codex --session $threadId --to claude-code --backup-dir .mindcore\backups
+python mindskiff.py transfer --from codex --session $threadId --to claude-code --backup-dir .mindskiff\backups
 ```
 
 命令输出 Claude Code 会话 ID。到源项目目录运行 `claude --resume <会话ID>` 即可打开。通过 `--session` 读取时默认沿用源会话的工作目录。用 `--project` 可指定目标项目，源目录缺失时必须指定。读取隔离配置时，用 `--source-home` 指定源 Agent 的数据目录。Codex 原有的 `--thread` 写法仍可使用。
 
 ```powershell
-python mindskiff.py transfer --from opencode --source-file $exportJson --to codex --project $project --backup-dir .mindcore\backups
+python mindskiff.py transfer --from opencode --source-file $exportJson --to codex --project $project --backup-dir .mindskiff\backups
 ```
 
 `--source-file` 接受下表中的本地数据。终端和本次操作目录的 `target.json` 会列出目标会话 ID。TRAE IDE 手动交接显示文件位置和内容指纹。选择[手动交接材料](#manual-context)时只生成 `context.txt` 和本地回执。
@@ -198,7 +198,7 @@ python mindskiff.py transfer --from opencode --source-file $exportJson --to code
 | DSH CLI / Desktop | v4 会话 ID、JSONL 或 `session.v4.jsonl.zstd` | `dsh` / `dsh-desktop`，写入 `DSH_HOME` 的 v4 会话目录 |
 | Antigravity CLI (`agy`) | 会话 UUID 或 `conversations/<ID>.db` | `agy`，默认库用 `agy --conversation <ID>` 打开 |
 | Antigravity Desktop | 独立的 `~/.gemini/antigravity/conversations/<ID>.db` | `agy-desktop`，与 CLI 分库。[已通过 ACP 在独立库续聊](../ACCEPTANCE.md#agy-acp)，桌面窗口待验 |
-| Aider | MindSkiff 管理的历史文件标识，或 `--source-file` 指定 Markdown | `aider`，默认写入 `~/.mindcore/aider` 下的独立文件 |
+| Aider | MindSkiff 管理的历史文件标识，或 `--source-file` 指定 Markdown | `aider`，默认写入 `~/.mindskiff/aider` 下的独立文件 |
 | Void | `void`，以线程 ID 选中 `void.chatThreadStorageII` 中的一条，或读取单线程 JSON。指定 `--project` | 默认配置只读。关闭独立配置后可按原线程回迁，也可回到新线程 |
 | Grok Build IDE | `grok-ide`，Cursor 目录中的 composer ID 或备份 ZIP | 日常配置和旧 ZIP 只读。已关闭的独立配置可[接收开头摘要及完整问答、回原 ID 或新分支](#grok-ide)。按原 ID 恢复快照另有命令 |
 | Grok Build Agents Window | `grok-agents`，`~/.grok/agent-host-daemon/sessions` 下的会话 ID 或备份 ZIP | 按原生顺序迁出。已关闭的独立配置可[接收开头摘要及完整问答](#grok-agents)，Agent Host v2 原生状态完整时可回原 ID 或新分支。日常目录和单独的备份只读 |
@@ -213,7 +213,7 @@ python mindskiff.py transfer --from opencode --source-file $exportJson --to code
 | Gemini CLI | 会话 UUID、旧版 JSON 或新版 JSONL | `gemini-cli`，使用支持 JSONL 的版本，在项目目录用 `gemini --resume <ID>` 打开 |
 
 ```powershell
-python mindskiff.py transfer --from claude-desktop --session $localSessionId --to codex --backup-dir .mindcore\backups
+python mindskiff.py transfer --from claude-desktop --session $localSessionId --to codex --backup-dir .mindskiff\backups
 ```
 
 <a id="grok-ide"></a>
@@ -238,10 +238,10 @@ python mindskiff.py restore-grok-ide --snapshot <第二次迁出的操作目录>
 **在 Grok Build Agents Window 中交接。** 使用独立目录，先关闭占用它的窗口和 Agent Host。`$hostHome` 指向包含 `agent-host-daemon` 的目录，首次迁入也可以指定空目录。它与 IDE 的 `User` 目录分开。中控台用 `console --grok-agents-home <独立目录>` 绑定，若要与 IDE 互迁，同时传入 `--grok-ide-home <独立 IDE 配置>`。
 
 ```powershell
-python mindskiff.py transfer --from dsh --session $sid --to grok-agents --target-home $hostHome --project . --backup-dir .mindcore\backups
-python mindskiff.py transfer --from grok-agents --source-home $hostHome --session $agentHostId --to aider --project . --target-home $aiderHome --backup-dir .mindcore\backups
-python mindskiff.py return --migration $migration --backup-dir .mindcore\backups
-python mindskiff.py return --migration $migration --destination new --allow-projection --backup-dir .mindcore\backups
+python mindskiff.py transfer --from dsh --session $sid --to grok-agents --target-home $hostHome --project . --backup-dir .mindskiff\backups
+python mindskiff.py transfer --from grok-agents --source-home $hostHome --session $agentHostId --to aider --project . --target-home $aiderHome --backup-dir .mindskiff\backups
+python mindskiff.py return --migration $migration --backup-dir .mindskiff\backups
+python mindskiff.py return --migration $migration --destination new --allow-projection --backup-dir .mindskiff\backups
 ```
 
 `$agentHostId` 取第一条命令输出的会话 ID。用第二条命令输出的操作目录作为 `$migration`。在 Aider 完成续聊后，最后两条命令任选其一。
@@ -254,7 +254,7 @@ python mindskiff.py return --migration $migration --destination new --allow-proj
 以下示例让 Agents Window 先接收材料，再用 Go 做摘要。历史预算为 4,096，正式会话创建前会检查摘要和近文能否放得下。要改用 DSH 的原生额度，在迁移命令里使用 `--compact before` 并去掉 `--compact-provider` 和 `--compact-model`。
 
 ```powershell
-python mindskiff.py transfer --from dsh --session $sid --to grok-agents --target-home $hostHome --project . --compact after --compact-provider opencode-go --compact-model kimi-k3 --context-window 8192 --reserve-tokens 4096 --compact-window 16384 --keep-recent 2 --backup-dir .mindcore\backups
+python mindskiff.py transfer --from dsh --session $sid --to grok-agents --target-home $hostHome --project . --compact after --compact-provider opencode-go --compact-model kimi-k3 --context-window 8192 --reserve-tokens 4096 --compact-window 16384 --keep-recent 2 --backup-dir .mindskiff\backups
 ```
 
 <a id="trae-file"></a>
@@ -262,15 +262,15 @@ python mindskiff.py transfer --from dsh --session $sid --to grok-agents --target
 **通过 TRAE IDE 交接文件。** 此路径要求目标工作台已启用 VS Code Chat 的导入、导出命令。本机 3.5.28 的未登录测试窗口没有这两个命令，登录后是否提供待验。请先在命令面板确认。已验证[文件格式和模拟回迁](../ACCEPTANCE.md#trae-file)。生成文件后还需要人手动导入，TRAE Agent、SOLO 和桌面会话列表待验。
 
 ```powershell
-python mindskiff.py transfer --from dsh --session $sid --to trae-ide --manual-chat-file --project . --backup-dir .mindcore\backups
+python mindskiff.py transfer --from dsh --session $sid --to trae-ide --manual-chat-file --project . --backup-dir .mindskiff\backups
 ```
 
 1. 将输出的操作目录记作 `$migration`。导入里面的 `chat.json`，保留这份原件。文件可包含开头摘要和完整公开问答，省略附件和思考内容。默认不调用模型。若要在发送端压缩，追加 `--compact before`。也可用 `--compact after --compact-provider opencode-go --compact-model kimi-k3` 在暂存后分块摘要，再生成文件。后者消耗 Go 额度。无需指定目标目录或续聊模型。
 2. 完成续聊后，另存为项目内的 `continued.chat.json`。中控台在原交接记录上选择“回迁”，填写该文件的项目内相对路径。CLI 可任选下面一条命令回原会话或新分支。
 
 ```powershell
-python mindskiff.py return --migration $migration --chat-export .\continued.chat.json --backup-dir .mindcore\backups
-python mindskiff.py return --migration $migration --chat-export .\continued.chat.json --destination new --allow-projection --backup-dir .mindcore\backups
+python mindskiff.py return --migration $migration --chat-export .\continued.chat.json --backup-dir .mindskiff\backups
+python mindskiff.py return --migration $migration --chat-export .\continued.chat.json --destination new --allow-projection --backup-dir .mindskiff\backups
 ```
 
 回迁会核对交接原件、请求 ID 和原有问答。请求缺失、重复、顺序变化或回复中断都会阻止写回。有新增时在本次回迁目录的 `continuation` 保存重新导出的原件。只把新增完整问答交给来源，重复执行不会重复追加。来源为 TRAE 导出或 Gemini Takeout 时只能生成文件，无法自动写回。`trae-export:sha256:…` 标识文件内容，不能用于恢复 TRAE 桌面会话。
@@ -278,8 +278,8 @@ python mindskiff.py return --migration $migration --chat-export .\continued.chat
 **在 Grok App 中接手。** 使用 [Grok App 0.2.50](https://github.com/RongleCat/grok-app/tree/v0.2.50) 和本地 Grok Build CLI。先退出应用。`--target-home` 可指向空目录，或已关闭且采用 `independent` 模式的原生配置。以下示例在当前 PowerShell 中设置应用目录。
 
 ```powershell
-$profileDir = Join-Path $env:LOCALAPPDATA 'MindCore\GrokApp'
-python mindskiff.py transfer --from dsh --session $dshSessionId --project $PWD.Path --to grok-app --target-home $profileDir --backup-dir .mindcore\backups
+$profileDir = Join-Path $env:LOCALAPPDATA 'MindSkiff\GrokApp'
+python mindskiff.py transfer --from dsh --session $dshSessionId --project $PWD.Path --to grok-app --target-home $profileDir --backup-dir .mindskiff\backups
 if ($LASTEXITCODE -eq 0) {
     $env:GROK_APP_HOME = $profileDir
     & "$env:LOCALAPPDATA\Grok\grok-app.exe"
@@ -295,8 +295,8 @@ Void 的配置目录要和实际启动的 `--user-data-dir` 一致。迁入前�
 **从 Gemini App 取出一条聊天。** 在 [Google Takeout](https://support.google.com/gemini/answer/16920332) 的 My Activity 中选 Gemini Apps，选择 JSON 格式。解压后在本机保管 `MyActivity.json`，无需把整个文件放进项目。把聊天链接 `https://gemini.google.com/app/abc123` 末段的 `abc123` 替换为实际 ID。
 
 ```powershell
-python mindskiff.py transfer --from gemini-app --source-file "D:\Exports\MyActivity.json" --takeout-chat abc123 --to dsh --project . --backup-dir .mindcore\history
-python mindskiff.py console --project . --backup-dir .mindcore\history --gemini-takeout "D:\Exports\MyActivity.json"
+python mindskiff.py transfer --from gemini-app --source-file "D:\Exports\MyActivity.json" --takeout-chat abc123 --to dsh --project . --backup-dir .mindskiff\history
+python mindskiff.py console --project . --backup-dir .mindskiff\history --gemini-takeout "D:\Exports\MyActivity.json"
 ```
 
 中控台只接受启动时绑定的文件。选择 `gemini-app` 后填写聊天 ID。MindSkiff 分块读取文件，按 `titleUrl` 选中 `/app/<ID>` 或 `/app/c/<ID>`，仅将匹配活动的原始对象归档。正文按含时区的时间排序，支持 [Request 和 Response 字段](https://portable-ai-memory.org/providers/google/)或[英文 Prompted 标题和 safeHtmlItem 回复](https://github.com/Coryrichter94/gemini-to-obsidian/blob/main/gemini-to-obsidian.py)。识别不了内容、缺回复或时间并列时停止。导出前就遗漏或截短的内容无法还原。附件和工具记录不进入模型。要在迁出前压缩，须显式选择 Go。Gemini App 暂不支持写回。
@@ -309,12 +309,12 @@ python mindskiff.py console --project . --backup-dir .mindcore\history --gemini-
 
 ```powershell
 $cache = Join-Path $env:APPDATA 'Grok Bot\sand-client-persistence'
-python mindskiff.py transfer --from grok-bot --source-home $cache --session $sidebarId --to dsh --project . --backup-dir .mindcore\backups
+python mindskiff.py transfer --from grok-bot --source-home $cache --session $sidebarId --to dsh --project . --backup-dir .mindskiff\backups
 ```
 
 只将本机缓存中的用户和助手文字交给目标。早期消息可能缺失，附件、组件及事件的原始记录仅保留在本次快照中。快照不包含其他聊天或完整侧栏索引。群聊、找不到唯一末条记录、缓存读取期间变化或没有完整问答时停止。要求完整问答的目标还会检查投影后的问答顺序。详见[本机验证](../ACCEPTANCE.md#bot-cache)。
 
-若助手先发了欢迎语，Codex 原生导入会从第一条用户消息开始，丢掉欢迎语。MindSkiff 会在首轮加入一条标有“MindCore 导入说明”的提示，保留后续所有发言。再次迁出时只在原生导入首轮和欢迎语校验值都匹配时去掉这条说明。TRAE 手动文件要求一问一答，遇到开场白或连续回复会停止。
+若助手先发了欢迎语，Codex 原生导入会从第一条用户消息开始，丢掉欢迎语。MindSkiff 会在首轮加入一条标有“导入说明”的提示，保留后续所有发言。再次迁出时只在原生导入首轮和欢迎语校验值都匹配时去掉这条说明。TRAE 手动文件要求一问一答，遇到开场白或连续回复会停止。
 
 <a id="manual-context"></a>
 
@@ -323,7 +323,7 @@ python mindskiff.py transfer --from grok-bot --source-home $cache --session $sid
 目标是 `gemini-app`、`grok-bot` 或 `trae-solo` 时，中控台提供“生成交接材料”。命令行须显式加 `--manual-context`。它会在操作目录中生成 `context.txt`，不自动上传、创建原生会话或向已打开的窗口发消息。`matrix --local --json` 把这条路径列在 `manual_context`，与原生能力分开。
 
 ```powershell
-python mindskiff.py transfer --from dsh --session $sid --to gemini-app --manual-context --project . --backup-dir .mindcore\history
+python mindskiff.py transfer --from dsh --session $sid --to gemini-app --manual-context --project . --backup-dir .mindskiff\history
 ```
 
 1. 用终端或中控台显示的路径打开 **`context.txt`**。文件按顺序保留问答和可读摘要。正文是明文，可能含有你输入的密钥或私人信息。检查后只附加这一份文件，保留本机原件，勿上传整个操作目录。
@@ -331,7 +331,7 @@ python mindskiff.py transfer --from dsh --session $sid --to gemini-app --manual-
 3. **从 Gemini 带回增量**时，按[上面的说明](#gemini-takeout)重新导出并解压。把 `$migration` 设为生成材料时的 `transfer-…` 目录，把 `abc123` 换成接收方新聊天链接的末段。中控台用 `--gemini-takeout` 绑定这份文件，再从流转记录点“回迁”。
 
 ```powershell
-python mindskiff.py return --migration $migration --chat-export "D:\Exports\MyActivity.json" --takeout-chat abc123 --backup-dir .mindcore\history
+python mindskiff.py return --migration $migration --chat-export "D:\Exports\MyActivity.json" --takeout-chat abc123 --backup-dir .mindskiff\history
 ```
 
 只处理交接码之后的完整问答。首次校验通过且有新增内容时，回执目录会写入 `gemini-chat.txt`，此后仅接受该聊天 ID。换到新分支用 `--destination new`，需要投影的来源另加 `--allow-projection`。来源本身只读时只能带出材料。Grok Bot 和 TRAE SOLO 尚无对应的回迁入口。
@@ -341,14 +341,14 @@ python mindskiff.py return --migration $migration --chat-export "D:\Exports\MyAc
 **WorkBuddy 5.4.4** 的随包运行时按项目路径和会话 UUID 查找日志。迁入前关闭使用该配置的窗口。中控台用 `console --workbuddy-home <目录>`，命令行示例如下。
 
 ```powershell
-$wbHome = Join-Path $PWD '.mindcore\workbuddy-test\.workbuddy'
-python mindskiff.py transfer --from dsh --session $sid --to workbuddy --target-home $wbHome --project . --backup-dir .mindcore\backups
-python mindskiff.py transfer --from workbuddy --source-home $wbHome --session $wbId --to dsh --project . --backup-dir .mindcore\backups
+$wbHome = Join-Path $PWD '.mindskiff\workbuddy-test\.workbuddy'
+python mindskiff.py transfer --from dsh --session $sid --to workbuddy --target-home $wbHome --project . --backup-dir .mindskiff\backups
+python mindskiff.py transfer --from workbuddy --source-home $wbHome --session $wbId --to dsh --project . --backup-dir .mindskiff\backups
 ```
 
 第二条命令的 `$wbId` 取自首条回执。若要把新增内容送回原 DSH，会话续聊后直接使用首条回执执行 `return`。工具、图片引用、内部压缩指令和思考保留在源日志中，迁入内容包含公开正文和带标记的摘要。迁出后原件被修改时停止追加。
 
-后台新建和续接使用 Node.js 运行安装包中的 `resources/app.asar.unpacked/cli/bin/codebuddy`。找不到安装目录时用 `MINDCORE_WORKBUDDY_ENTRYPOINT` 指定文件。用 `MINDCORE_WORKBUDDY_HOME` 或 `agents.workbuddy.home` 指定独立的 `.workbuddy`，明确选择 `models.json` 中已启用的模型 ID。密钥使用独立进程环境变量 `MINDCORE_WORKBUDDY_API_KEY`，请勿把密钥明文写进配置。任务仅处理文本，禁用工具。原生压缩须指定同端独立配置和 `--compact-model`。Go 压缩须另选 `--compact-provider opencode-go`。合成验收使用专用回环，仅将已核准的测试文字发给 Go。
+后台新建和续接使用 Node.js 运行安装包中的 `resources/app.asar.unpacked/cli/bin/codebuddy`。找不到安装目录时用 `MINDSKIFF_WORKBUDDY_ENTRYPOINT` 指定文件。用 `MINDSKIFF_WORKBUDDY_HOME` 或 `agents.workbuddy.home` 指定独立的 `.workbuddy`，明确选择 `models.json` 中已启用的模型 ID。密钥使用独立进程环境变量 `MINDSKIFF_WORKBUDDY_API_KEY`，请勿把密钥明文写进配置。任务仅处理文本，禁用工具。原生压缩须指定同端独立配置和 `--compact-model`。Go 压缩须另选 `--compact-provider opencode-go`。合成验收使用专用回环，仅将已核准的测试文字发给 Go。
 
 随包运行时能按 ID 续聊。独立空配置启动后，桌面索引没有自动收录预写的 JSONL。如果该独立配置已有同账号、同项目的桌面会话，可以关闭应用后，选取其中一条的 UUID 作为 `$existingId`，为有完整末轮回答的会话单独登记索引。
 
@@ -358,32 +358,32 @@ python mindskiff.py workbuddy-index --home $wbHome --session $wbId --same-projec
 
 登记沿用参考会话的账号和项目，不复制权限。账号为空、项目不符、数据库仍有日志或目标 ID 已删除时会停止。重复登记同一归属的 ID 不覆盖已有条目。索引写入与登录后的侧栏显示分开验证，当前尚未验证后者，也不支持向已打开的窗口原位投递。备份可能保留原生工具记录、思考和本地路径，请按敏感文件保管。
 
-**ZCode 需要独立配置。** 关闭占用该配置的窗口，使用 `--target-home` 指向独立用户目录下的 `.zcode`。空库由安装包自带的 `app-server` 初始化，需要 Node.js。Windows 上自动查找安装位置，找不到时可设 `MINDCORE_ZCODE_ENTRYPOINT` 指向 `resources/glm/zcode.cjs`。只读迁出时无需指定目录。要回原 ID，迁出时用 `--source-home` 指定支持写入的独立库。中控台用 `console --zcode-home <目录>`。
+**ZCode 需要独立配置。** 关闭占用该配置的窗口，使用 `--target-home` 指向独立用户目录下的 `.zcode`。空库由安装包自带的 `app-server` 初始化，需要 Node.js。Windows 上自动查找安装位置，找不到时可设 `MINDSKIFF_ZCODE_ENTRYPOINT` 指向 `resources/glm/zcode.cjs`。只读迁出时无需指定目录。要回原 ID，迁出时用 `--source-home` 指定支持写入的独立库。中控台用 `console --zcode-home <目录>`。
 
 ```powershell
-python mindskiff.py transfer --from dsh --session $sid --to zcode --target-home $zcodeHome --project . --model $providerModel --backup-dir .mindcore\backups
+python mindskiff.py transfer --from dsh --session $sid --to zcode --target-home $zcodeHome --project . --model $providerModel --backup-dir .mindskiff\backups
 ```
 
 `--model` 和新分支的 `--branch-model` 使用该配置已有的 `provider/model`，登记的推理级别是 `high`。留空只导入历史，续聊前需选模型。原始模型选择、工具记录和推理片段继续留在迁出快照，接收端只载入正文和可识别的助手摘要。运行时 0.18.4 还会把环境和工具提示存成用户消息。MindSkiff 根据原生可见性标记过滤这些内容，原始记录仍在快照里。已删除的会话不能按 ID 读取或追加。
 
 **在 ZCode 桌面找回迁入的对话。** 本机安装的 3.14.5 只验过随包运行时 0.16.9，服务端要求桌面至少为 3.15.1。另用 [4.2.0](https://zcode.z.ai/cn/docs/install) 独立副本实测，打开与迁入时相同的用户配置，在「新项目」里选择迁入时的项目目录。已有项目可直接展开。首次登记后若列表仍空，退出并重开桌面。在项目下按原会话标题打开，核对历史和模型后再提问。完整历史和仅摘要都通过[续聊、重启和返回原 DSH 会话](../ACCEPTANCE.md#zcode-window)。
 
-后台委派用 `MINDCORE_ZCODE_HOME` 或服务配置 `agents.zcode.home` 指定独立的 `.zcode`。通过 ZCode App Server 新建会话时请求 `plan`。0.16.9 仍可能回报 `build`，所以新建和续接都单独限制工具，只允许 `Read`、`Glob`、`Grep`，临时摘要还会禁用这三项。新任务显式填写匹配该配置默认值的 `provider/model`。续接时指定同项目与原模型，按任务 ID 续接可沿用上次模型。原生压缩需在对应端指定独立目录及 `--compact-model provider/model`。使用 Go 压缩时单独指定 `--compact-provider opencode-go` 和 Go 模型名。ZCode 的 Go 续聊回环仅用于合成验收。参见 [ZCode 运行隔离](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/13-automation.md)和[配置说明](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/03-config.md)。
+后台委派用 `MINDSKIFF_ZCODE_HOME` 或服务配置 `agents.zcode.home` 指定独立的 `.zcode`。通过 ZCode App Server 新建会话时请求 `plan`。0.16.9 仍可能回报 `build`，所以新建和续接都单独限制工具，只允许 `Read`、`Glob`、`Grep`，临时摘要还会禁用这三项。新任务显式填写匹配该配置默认值的 `provider/model`。续接时指定同项目与原模型，按任务 ID 续接可沿用上次模型。原生压缩需在对应端指定独立目录及 `--compact-model provider/model`。使用 Go 压缩时单独指定 `--compact-provider opencode-go` 和 Go 模型名。ZCode 的 Go 续聊回环仅用于合成验收。参见 [ZCode 运行隔离](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/13-automation.md)和[配置说明](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/03-config.md)。
 
 **Void 续聊前检查模型窗口。** 本机版本对未识别的自定义模型默认使用 4096 的上下文窗口，同时预留 4096 给输出。即使窗口里能看到整段摘要，模型实际收到的历史也可能被截断。在 Void 的模型列表中打开对应模型的 Advanced Settings，按模型能力设置 `contextWindow` 和 `reservedOutputTokenSpace`。MindSkiff 的 `--context-window` 只约束迁入材料，不会改动客户端设置。若迁入内容只有摘要，Void 历史菜单会显示 `""`。第一次提问后，菜单显示真实问题。
 
 ```powershell
-python mindskiff.py transfer --from dsh --session $sid --project . --to void --target-home $voidProfile --backup-dir .mindcore\backups
-python mindskiff.py transfer --from grok-agents --session $agentHostId --to codex --project . --backup-dir .mindcore\backups
-python mindskiff.py transfer --from trae-ide --source-file .\exports\demo.chat.json --to dsh --project . --backup-dir .mindcore\backups
+python mindskiff.py transfer --from dsh --session $sid --project . --to void --target-home $voidProfile --backup-dir .mindskiff\backups
+python mindskiff.py transfer --from grok-agents --session $agentHostId --to codex --project . --backup-dir .mindskiff\backups
+python mindskiff.py transfer --from trae-ide --source-file .\exports\demo.chat.json --to dsh --project . --backup-dir .mindskiff\backups
 ```
 
 使用 `local_` ID 时，MindSkiff 会按桌面索引查找 Claude Code 的 JSONL。Windows 自动查找范围包括 `Claude-3p`、`Claude-Data`、漫游配置及商店应用目录。多份索引指向同一文件和项目时可直接迁出，标题不一致时不沿用标题。若指向不同会话或无法核对，请指定包含 `claude-code-sessions` 的桌面数据目录。例如使用第三方推理配置时，可以这样操作
 
 ```powershell
 $desktopHome = Join-Path $env:LOCALAPPDATA 'Claude-3p'
-python mindskiff.py transfer --from claude-desktop --session $localId --source-home $desktopHome --to dsh --backup-dir .mindcore/backups
-python mindskiff.py console --project . --backup-dir .mindcore/backups --claude-desktop-home $desktopHome
+python mindskiff.py transfer --from claude-desktop --session $localId --source-home $desktopHome --to dsh --backup-dir .mindskiff/backups
+python mindskiff.py console --project . --backup-dir .mindskiff/backups --claude-desktop-home $desktopHome
 ```
 
 `$localId` 填入完整的 `local_…` 标识。CLI 的 `--claude-home` 指向实际保存 JSONL 的 Claude Code 目录。使用普通 UUID 时，`--source-home` 直接指向 Claude Code 数据目录，中控台的桌面目录选项对普通 UUID 无效。
@@ -401,7 +401,7 @@ Kimi Code CLI 和 Desktop 共享本地会话。在 CLI 用 `kimi session list` �
 迁入 OpenCode CLI 或 Desktop 时，须用 `--model provider/model` 指定续聊模型。MindSkiff 在发起付费压缩前校验这一格式。请填客户端中的实际模型名。默认通过 `opencode debug paths db` 定位当前环境的数据库。导入后可在使用该数据库的 CLI 打开会话，也可以在 Desktop 顶栏按标题搜索并打开。指定 `--target-home` 时，`data`、`state`、`config`、`cache` 对应 OpenCode 的 XDG 目录，数据库在 `db/opencode.db`。用 `--source-home` 读取这种隔离目录，或让客户端指向该数据库。Windows 下，标准安装的 OpenCode Desktop 可以使用随应用附带的 CLI。自定义安装时可传 `--opencode-cli <原生可执行文件>`。[OpenCode 数据库路径说明](https://opencode.ai/docs/cli#paths)
 
 ```powershell
-python mindskiff.py transfer --from claude-code --session $claudeId --to opencode-desktop --model $model --backup-dir .mindcore\backups
+python mindskiff.py transfer --from claude-code --session $claudeId --to opencode-desktop --model $model --backup-dir .mindskiff\backups
 ```
 
 Antigravity CLI 默认使用 `~/.gemini/antigravity-cli`。本机目录名含 `1.1.22`，实际 `agy --version` 返回 `1.5.10`。迁移时用 `--source-home` 或 `--target-home` 指定会话目录。`agy acp --help` 支持用 `--gemini-dir` 指向父目录，再用 `--app-data-dir` 指定子目录名。MindSkiff 启动 ACP 时会把显式指定的目录转换成这两个参数。
@@ -425,8 +425,8 @@ Grok Build 默认使用 `~/.grok`，也接受 `GROK_HOME`。Grok 的原生压缩
 Gemini CLI 的源目录和目标目录默认为 `~/.gemini`。设置 `GEMINI_CLI_HOME` 时，使用该目录下的 `.gemini`。要通过原生 CLI 压缩或按回执续聊，独立库须按 `<独立目录>/.gemini` 命名。从独立日志或缺少项目索引的旧目录读取时，传入 `--project` 指定工作区。压缩摘要和空压缩点保存为 Gemini 历史记录，以便重开后仍可读且可进入模型上下文。旧版完整 JSON 可迁出。需要回迁时，先用新版 Gemini CLI 打开旧会话，生成 JSONL 后再启动迁移。[Gemini CLI 会话管理](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/session-management.md)
 
 ```powershell
-python mindskiff.py transfer --from agy --session $agyId --to grok --backup-dir .mindcore\backups
-python mindskiff.py transfer --from grok --session $grokId --to codex --backup-dir .mindcore\backups
+python mindskiff.py transfer --from agy --session $agyId --to grok --backup-dir .mindskiff\backups
+python mindskiff.py transfer --from grok --session $grokId --to codex --backup-dir .mindskiff\backups
 ```
 
 迁移保留用户和助手正文、压缩位置及可读摘要。Codex 应用转发到其他会话的用户消息也会按原顺序迁移。Codex 本地压缩摘要会与同一轮次的重复输出合并，只有加密内容的压缩段会携带压缩位置。Claude Code 的原生 `/compact` 边界和摘要合为一条压缩记录，命令回显保留在源备份里。Claude 客户端标为 `<synthetic>` 的 `No response requested.` 占位行保留在原件中，新迁移会从正文中去掉这一行。同名用户发言和模型回复照常保留。旧回执沿用旧规则，重新迁移可创建修正后的记录。各客户端按其原生格式呈现压缩记录。源文件中的工具事件、图片和私有思考随原文件保存在本次操作目录的 `source` 下。相同源文件和目标项目重跑，沿用同一备份目录可复用已有导入。缺少 Codex 转发消息或包含重复压缩摘要的旧导入，可以重跑原迁移生成修正后的会话。
@@ -436,8 +436,8 @@ python mindskiff.py transfer --from grok --session $grokId --to codex --backup-d
 `--project` 选定目标主目录。Codex 的工作区根目录和可重复的 `--root` 一起写入 `target.json` 的 `projectMapping`。DSH 等单目录目标只登记主目录，`unmounted` 列出未挂载目录。再次迁出 Codex 分支请按 `--session` 读取，工具按分支点归档每层父线程的字节前缀，保留子线程原文件。
 
 ```powershell
-python mindskiff.py transfer --from codex --session $threadId --to dsh --compact before --context-window 32768 --reserve-tokens 8192 --backup-dir .mindcore\backups
-python mindskiff.py transfer --from dsh --session $dshId --to codex --compact after --compact-provider opencode-go --compact-model kimi-k3 --context-window 16384 --reserve-tokens 4096 --backup-dir .mindcore\backups
+python mindskiff.py transfer --from codex --session $threadId --to dsh --compact before --context-window 32768 --reserve-tokens 8192 --backup-dir .mindskiff\backups
+python mindskiff.py transfer --from dsh --session $dshId --to codex --compact after --compact-provider opencode-go --compact-model kimi-k3 --context-window 16384 --reserve-tokens 4096 --backup-dir .mindskiff\backups
 ```
 
 - `none` 为默认值，不发起摘要推理。CLI 只有显式指定 `--context-window` 才拦截超出预算的原文，兼容旧脚本。中控台默认传 32768。
@@ -461,7 +461,7 @@ python mindskiff.py transfer --from dsh --session $dshId --to codex --compact af
 从 Claude Code、Claude Desktop 的 Code 会话、Codex、OpenCode 2.x、DSH v4、Kimi Code、Antigravity CLI / Desktop、Grok Build CLI、Void、ZCode、WorkBuddy 的独立配置、Aider 或 Gemini CLI JSONL 迁出后，记下 `transfer` 输出的“本次操作记录”目录。关闭原会话和目标会话后，用该目录把新增正文和压缩段回迁到原会话。
 
 ```powershell
-python mindskiff.py return --migration $transferDir --backup-dir .mindcore\backups
+python mindskiff.py return --migration $transferDir --backup-dir .mindskiff\backups
 ```
 
 程序会读取目标会话，核对迁出时的历史前缀，然后把新增部分写回原会话。按会话 ID 迁出时，程序会记住原日志位置或数据目录。从独立 Claude、DSH 或 Kimi Code 日志副本迁出时，用 `--original-file <原会话日志>` 后回迁。DSH 使用原生 `session.v4.jsonl.zstd`，Kimi Code 使用原会话的 `agents/main/wire.jsonl`。Codex 数据目录变更后可用 `--codex-home` 指定。
@@ -475,7 +475,7 @@ Codex 回迁按原有顺序写入用户、助手和 compact 摘要，保留原�
 **让回迁的问答也出现在 Codex 轮次列表。** 关闭目标线程，保留迁出时的备份目录。若接手端新增的都是完整问答，在中控台打开“回迁”，选择原会话或原生分支，勾选“在 Codex 聊天记录中逐轮显示新增问答”。也可运行下列命令。选择原生分支时另加 `--destination new`。
 
 ```powershell
-python -B mindskiff.py return --migration "<迁移目录>" --backup-dir ".mindcore\returns" --codex-visible-turns
+python -B mindskiff.py return --migration "<迁移目录>" --backup-dir ".mindskiff\returns" --codex-visible-turns
 ```
 
 MindSkiff 先由 Codex 写入模型历史，再向带序号的本地分页日志追加对应的显示事件，重新加载并逐条核对，回执的 `verifiedTurnIds` 列出已核对的轮次。已做过普通回迁且原端还没继续发言时，用相同迁移目录加这个选项可补显示，模型不会重复收到正文。重复执行会沿用已有轮次。已在 Codex CLI 0.177.1 和桌面宿主按 ID 读取时验证，窗口侧栏和实时刷新待验。
@@ -487,7 +487,7 @@ OpenCode 把回迁内容排进原会话的持久输入队列，保留正文角�
 ### 回到新会话
 
 ```powershell
-python mindskiff.py return --migration $transferDir --destination new --backup-dir .mindcore\backups
+python mindskiff.py return --migration $transferDir --destination new --backup-dir .mindskiff\backups
 ```
 
 默认 `original` 只追加目标端的增量。选择 `new` 时，Codex 在原数据目录用原生分支，Claude 按快照复制事件、重建 ID 链并带上会话专属资产。受保护字段在新 ID 下能否继续生效仍取决于原服务。其他来源须显式加 `--allow-projection`，仅继承可迁移的正文和压缩段。OpenCode 还须加 `--branch-model provider/model`。可用 `--branch-home` 指定新数据目录。没有增量时不创建空分支。
@@ -501,7 +501,7 @@ python mindskiff.py return --migration $transferDir --destination new --backup-d
 也可以在命令行执行
 
 ```powershell
-python mindskiff.py return --migration $transferDir --destination new --codex-visible-copy --backup-dir .mindcore\backups
+python mindskiff.py return --migration $transferDir --destination new --codex-visible-copy --backup-dir .mindskiff\backups
 ```
 
 MindSkiff 通过 Codex 原生导入接口，把迁出快照的公开正文、压缩段和接手端累计新增问答写入独立会话。它会核对分页历史和模型可读记录。可用 `--branch-home` 指定目标 Codex 数据目录。副本沿用原提供方，不能指定 `--branch-model`。保留迁出快照目录，用相同的项目、数据目录和增量重试会沿用副本 ID。要继续该副本，请用本次回迁目录作为 `call --mode resume --migration` 的参数。
@@ -513,10 +513,10 @@ MindSkiff 通过 Codex 原生导入接口，把迁出快照的公开正文、压
 早期迁移记录可继续使用快照方式。用 `session_flow.py capture` 分别保存续聊前后的目标会话。以下以迁到 Claude Code 为例，`$claudeLog` 指同一个目标 JSONL。
 
 ```powershell
-python session_flow.py capture --provider claude-code --source $claudeLog --output .mindcore\before
+python session_flow.py capture --provider claude-code --source $claudeLog --output .mindskiff\before
 # 在 Claude Code 中续聊，结束该会话后再取第二份快照
-python session_flow.py capture --provider claude-code --source $claudeLog --output .mindcore\after
-python mindskiff.py return --original $codexSnapshot --foreign-start .mindcore\before\session.json --returned .mindcore\after\session.json --backup-dir .mindcore\backups
+python session_flow.py capture --provider claude-code --source $claudeLog --output .mindskiff\after
+python mindskiff.py return --original $codexSnapshot --foreign-start .mindskiff\before\session.json --returned .mindskiff\after\session.json --backup-dir .mindskiff\backups
 ```
 
 `return` 用 `target.json` 核对迁出时生成的目标会话 ID，并检查两个目标快照的前缀。
@@ -524,7 +524,7 @@ python mindskiff.py return --original $codexSnapshot --foreign-start .mindcore\b
 如果原会话是 Claude Code，先关闭该会话，用 `--original-file` 指定它的原生 JSONL。`$claudeSnapshot` 指迁出时生成的 `source/session.json`，`$originalClaudeLog` 指同一会话的实际历史文件。
 
 ```powershell
-python mindskiff.py return --original $claudeSnapshot --original-file $originalClaudeLog --foreign-start .mindcore\before\session.json --returned .mindcore\after\session.json --backup-dir .mindcore\backups
+python mindskiff.py return --original $claudeSnapshot --original-file $originalClaudeLog --foreign-start .mindskiff\before\session.json --returned .mindskiff\after\session.json --backup-dir .mindskiff\backups
 ```
 
 Claude Code 的增量会接在原历史链上，可用原 ID 执行 `claude --resume <ID>`。回迁逐字节保留原历史，包括已有的签名思考、加密记录和原生压缩段。使用原会话的账号和模型配置续聊。外部 Agent 生成的增量仅携带可读历史和压缩摘要。
@@ -540,9 +540,9 @@ python -B session_flow.py verify --snapshot "<回迁目录>\continuation\session
 ## 生成按需加载的委派技能
 
 ```powershell
-python mindskiff.py plugin --host codex --output .mindcore\packages\codex
-python mindskiff.py plugin --host claude --output .mindcore\packages\claude
-python mindskiff.py plugin --host dsh --output .mindcore\packages\mindcore-delegation
+python mindskiff.py plugin --host codex --output .mindskiff\packages\codex
+python mindskiff.py plugin --host claude --output .mindskiff\packages\claude
+python mindskiff.py plugin --host dsh --output .mindskiff\packages\mindskiff-delegation
 ```
 
 按 [Codex 插件格式](https://developers.openai.com/plugins/build/plugins) 和 [Claude Code 插件格式](https://code.claude.com/docs/en/plugins) 生成清单和技能。DSH 生成文件系统技能目录。输出包含本机 Python 和本仓库绝对路径，须由宿主加载。命令只创建新目录，不更改客户端设置。
@@ -554,9 +554,9 @@ python mindskiff.py plugin --host dsh --output .mindcore\packages\mindcore-deleg
 以 Codex 的 `config.toml` 为例。
 
 ```toml
-[mcp_servers.mindcore]
+[mcp_servers.mindskiff]
 command = "python"
-args = ["C:/work/MindSkiff/mindskiff_mcp.py", "--state", "C:/work/MindSkiff/.mindcore/jobs.sqlite", "serve", "--root", "C:/work/project"]
+args = ["C:/work/MindSkiff/mindskiff_mcp.py", "--state", "C:/work/MindSkiff/.mindskiff/jobs.sqlite", "serve", "--root", "C:/work/project"]
 ```
 
 在 `serve` 后加 `--compact-tools`，只公开 `matrix`、`models`、`threads`、`dispatch`、`wait`、`status`、`steer`、`review_permission`、`cancel`、`inbox`、`ack`。可用 `matrix(local=true, source=…, target=…)` 按需查询单条路径。完整模式另有 `agents` 和 `wake`。
@@ -580,12 +580,12 @@ args = ["C:/work/MindSkiff/mindskiff_mcp.py", "--state", "C:/work/MindSkiff/.min
 
 ```javascript
 const cwd = "C:/work/project"
-await mcp__mindcore__models({agent: "agy", cwd, model: "gemini-4-hydrogen"})
-const job = await mcp__mindcore__dispatch({
+await mcp__mindskiff__models({agent: "agy", cwd, model: "gemini-4-hydrogen"})
+const job = await mcp__mindskiff__dispatch({
   agent: "agy", mode: "new", cwd, model: "gemini-4-hydrogen",
   effort: "high", prompt: "检查 README 的启动步骤"
 })
-await mcp__mindcore__status({job_id: job.job_id, wait_seconds: 15})
+await mcp__mindskiff__status({job_id: job.job_id, wait_seconds: 15})
 ```
 
 也可在项目目录用 CLI 调用。
@@ -611,20 +611,20 @@ Codex、Codex Desktop 的 App Server 和 agy 的 ACP 支持 `mode="discuss"`。�
 
 ```javascript
 const caller = "review-notifications"
-const first = await mcp__mindcore__dispatch({
+const first = await mcp__mindskiff__dispatch({
   agent: "agy", mode: "discuss", caller,
   model: "gemini-4-neon", effort: "high",
   prompt: "从超时日志提出一个可证伪的假设。",
   evidence: ["C:/shared/events.log"]
 })
-const result = await mcp__mindcore__wait({job_id: first.job_id, caller, ack: true})
+const result = await mcp__mindskiff__wait({job_id: first.job_id, caller, ack: true})
 if (result.status === "completed") {
-  const next = await mcp__mindcore__dispatch({
+  const next = await mcp__mindskiff__dispatch({
     agent: "agy", caller, resume_job_id: first.job_id,
     prompt: "结合新的业务约定修订结论。",
     evidence: ["C:/shared/README.md"]
   })
-  await mcp__mindcore__wait({job_id: next.job_id, caller, ack: true})
+  await mcp__mindskiff__wait({job_id: next.job_id, caller, ack: true})
 }
 ```
 

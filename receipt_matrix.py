@@ -19,7 +19,7 @@ from unittest.mock import patch
 import go_provider
 
 from agent_matrix import PROFILE_MODELS, READ_ONLY, RECEIPT_DB, continuation_model, matrix
-from mindcore import PortableMigration
+from mindskiff import PortableMigration
 from session_flow import SessionFlow
 from test_compact_matrix import invoke
 from test_receipt_replay import WorkerFailure, isolated_target, turns

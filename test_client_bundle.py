@@ -17,7 +17,7 @@ class ClientBundleTests(unittest.TestCase):
         self.assertEqual((args.host, args.output), ("codex", Path("package")))
 
     def test_generates_native_hosts_and_refuses_overwrite(self):
-        base = Path(__file__).resolve().parent / ".mindcore"
+        base = Path(__file__).resolve().parent / ".mindskiff"
         base.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="client-bundle-", dir=base) as temporary:
             root = Path(temporary)
@@ -43,7 +43,7 @@ class ClientBundleTests(unittest.TestCase):
                     self.assertIn(required, content)
                 if manifest_rel:
                     manifest = json.loads((output / manifest_rel).read_text(encoding="utf-8"))
-                    self.assertEqual(manifest["name"], "mindcore-delegation")
+                    self.assertEqual(manifest["name"], "mindskiff-delegation")
                     self.assertEqual(manifest["version"], "1.0.0")
                 else:
                     self.assertFalse((output / ".dsh-plugin").exists())

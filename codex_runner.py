@@ -9,7 +9,7 @@ from collections import deque
 from pathlib import Path
 
 from agent_runner import AgentError, Runner, failure
-from mindcore import Codex, Migration, RpcError
+from mindskiff import Codex, Migration, RpcError
 from native_models import codex_options
 
 

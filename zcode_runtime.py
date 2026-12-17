@@ -11,7 +11,7 @@ import tempfile
 
 
 def entrypoint():
-    override = os.environ.get("MINDCORE_ZCODE_ENTRYPOINT")
+    override = os.environ.get("MINDSKIFF_ZCODE_ENTRYPOINT")
     if override:
         return Path(override).expanduser().resolve(strict=True)
     if os.name == "nt":
@@ -35,7 +35,7 @@ def entrypoint():
                             continue
             except OSError:
                 continue
-    raise FileNotFoundError("找不到 ZCode 运行时，请设置 MINDCORE_ZCODE_ENTRYPOINT 指向安装包中的 zcode.cjs")
+    raise FileNotFoundError("找不到 ZCode 运行时，请设置 MINDSKIFF_ZCODE_ENTRYPOINT 指向安装包中的 zcode.cjs")
 
 
 def command(home):
@@ -75,7 +75,7 @@ def ensure_database(home):
         return database
     if database.resolve() == (Path.home() / ".zcode/cli/db/db.sqlite").resolve():
         raise ValueError("不能初始化 ZCode 日常配置")
-    with tempfile.TemporaryDirectory(prefix="mindcore-zcode-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="mindskiff-zcode-") as tmp:
         isolated = Path(tmp) / ".zcode"
         try:
             result = subprocess.run([*command(isolated), "app-server"], cwd=tmp,

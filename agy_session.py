@@ -282,7 +282,7 @@ class AgySession:
 
     @classmethod
     def _returned_steps_match(cls, actual, rows, session, trajectory, start):
-        """Validate the full native step encoding, including MindCore's step ID."""
+        """Validate the full native step encoding, including MindSkiff's step ID."""
         if len(actual) != len(rows):
             return False
         for offset, (record, row) in enumerate(zip(actual, rows)):

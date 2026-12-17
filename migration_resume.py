@@ -132,7 +132,7 @@ class MigrationResume:
                 raise AgentError('迁入会话文件不在回执指定的库中')
 
     def verify(self, profile):
-        from mindcore import PortableMigration
+        from mindskiff import PortableMigration
         point = self.point
         snapshot = Path(point['sourceSnapshot']) if self.returned else self.folder / 'source' / 'session.json'
         if not snapshot.is_absolute():

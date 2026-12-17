@@ -1,4 +1,4 @@
-"""Write MindCore history into DeepSeek Harness' native v4 session log."""
+"""Write MindSkiff history into DeepSeek Harness' native v4 session log."""
 
 import hashlib
 import json

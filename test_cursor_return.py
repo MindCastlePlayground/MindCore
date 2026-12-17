@@ -16,7 +16,7 @@ from cursor_history import CursorHistory
 from cursor_state import decode_head
 from cursor_return import _extend_index, import_rows, prepare_import, return_original
 from dsh_session import DshSession
-from mindcore import Cli
+from mindskiff import Cli
 from session_flow import SessionFlow
 
 
@@ -51,7 +51,7 @@ class CursorReturnTests(unittest.TestCase):
 
     def cli(self, args):
         output = io.StringIO()
-        with patch.object(sys, "argv", ["mindcore.py", *map(str, args)]), \
+        with patch.object(sys, "argv", ["mindskiff.py", *map(str, args)]), \
                 redirect_stdout(output), redirect_stderr(output):
             return Cli.main(), output.getvalue()
 
@@ -264,7 +264,7 @@ class CursorReturnTests(unittest.TestCase):
         common = ["transfer", "--from", "dsh", "--session", source_id,
                   "--source-home", dsh_home, "--project", self.project, "--to", "grok-ide",
                   "--target-home", self.home, "--compact", "after", "--backup-dir", self.backups]
-        with patch("mindcore.Compaction.project", side_effect=AssertionError("model was called")):
+        with patch("mindskiff.Compaction.project", side_effect=AssertionError("model was called")):
             code, message = self.cli(common)
         self.assertEqual(code, 1)
         self.assertIn("暂无原生摘要接口", message)
@@ -279,7 +279,7 @@ class CursorReturnTests(unittest.TestCase):
         common.extend(["--compact-provider", "opencode-go", "--compact-model", "kimi-k3"])
         for mode in ("before", "after"):
             common[common.index("--compact") + 1] = mode
-            with self.subTest(mode=mode), patch("mindcore.Compaction.project") as model:
+            with self.subTest(mode=mode), patch("mindskiff.Compaction.project") as model:
                 code, message = self.cli(common)
                 model.assert_not_called()
                 self.assertEqual(code, 1)

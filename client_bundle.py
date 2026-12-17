@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 HOSTS = ("codex", "claude", "dsh")
-SKILL_NAME = "mindcore-delegation"
+SKILL_NAME = "mindskiff-delegation"
 
 
 def _ps_quote(value: str) -> str:
@@ -95,7 +95,7 @@ def execute(args: argparse.Namespace) -> int:
             (output / ".codex-plugin").mkdir()
             (output / "skills" / SKILL_NAME).mkdir(parents=True)
             manifest = {
-                "name": "mindcore-delegation",
+                "name": SKILL_NAME,
                 "version": "1.0.0",
                 "description": "按需委派本地 Agent 和管理 MindSkiff 后台任务。",
                 "skills": "./skills/",
@@ -108,7 +108,7 @@ def execute(args: argparse.Namespace) -> int:
             (output / ".claude-plugin").mkdir()
             (output / "skills" / SKILL_NAME).mkdir(parents=True)
             manifest = {
-                "name": "mindcore-delegation",
+                "name": SKILL_NAME,
                 "version": "1.0.0",
                 "description": "按需委派本地 Agent 和管理 MindSkiff 后台任务。",
             }

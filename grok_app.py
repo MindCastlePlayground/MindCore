@@ -144,7 +144,7 @@ class GrokAppHistory:
     def parse(cls, raw, native_hint=None):
         snap = json.loads(raw)
         if not isinstance(snap, dict) or snap.get("format") != cls.FORMAT:
-            raise ValueError("需要 MindCore 导出的单条 Grok App 会话快照")
+            raise ValueError("需要 MindSkiff 导出的单条 Grok App 会话快照")
         session = cls._id(snap.get("sessionId"))
         if native_hint is not None and native_hint != session:
             raise ValueError("Grok App 会话 ID 不匹配")
@@ -332,7 +332,7 @@ class GrokAppHistory:
             if not journal.exists():
                 GrokSession._atomic_write(journal, _encode(cls._messages(session, 0, rows, stamp)))
             index.append({"id": session, "agentSessionId": cli_id, "projectId": pid,
-                          "title": title or "MindCore", "createdAt": stamp, "updatedAt": stamp,
+                          "title": title or "MindSkiff", "createdAt": stamp, "updatedAt": stamp,
                           "modelId": None, "source": "mindcore"})
             GrokSession._atomic_write(root / "sessions_index.json", _encode(index))
         return session, journal
